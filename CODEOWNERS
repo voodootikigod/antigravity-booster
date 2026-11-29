@@ -25,3 +25,5 @@
 /lib/adlc-bridge.mjs @voodootikigod
 /lib/run-integrity.mjs @voodootikigod
 /scripts/update-adlc-digests.mjs @voodootikigod
+/scripts/rails-guard-ci.mjs @voodootikigod
+/scripts/check-bundle-externals.mjs @voodootikigod
