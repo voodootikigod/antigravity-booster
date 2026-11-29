@@ -4709,13 +4709,13 @@ function diffRunIntegrity(before, after) {
 }
 function configuredHooksPath(cwd) {
   try {
-    return execFileSync5("git", ["config", "--get", "core.hooksPath"], {
+    return execFileSync5("git", ["-c", "core.fsmonitor=", "config", "--get", "core.hooksPath"], {
       cwd,
       encoding: "utf8",
       timeout: GIT_TIMEOUT_MS3,
       stdio: ["ignore", "pipe", "pipe"],
       env: sanitizedGitEnv()
-    }).trim();
+    }).replace(/\r?\n$/, "");
   } catch {
     return null;
   }
@@ -4848,7 +4848,7 @@ function isProcessAlive(pid, expectedStartTime = null) {
   return true;
 }
 function git(repo, ...args) {
-  return execFileSync6("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sanitizedGitEnv() });
+  return execFileSync6("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=", "-c", "diff.external=", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sanitizedGitEnv() });
 }
 function ensureGitignore(repo) {
   const path6 = join19(repo, ".gitignore");
@@ -5113,7 +5113,7 @@ function clearRescueWorktreeLock(repo, ticketId) {
     throw err;
   }
 }
-function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
+function assertSafeWorktreesSubdir(repo, subName, { create = false } = {}) {
   validateWorktreeRoot(repo);
   const rawResolved = resolve8(repo);
   let canonicalRepo;
@@ -5129,40 +5129,48 @@ function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
       throw new Error(`Security violation: .worktrees must be a regular directory: ${wtRoot}`);
     }
   } else if (!create) {
-    return { canonicalRepo, stashDir: join19(wtRoot, ".agb_home_stash"), exists: false };
+    return { canonicalRepo, subDir: join19(wtRoot, subName), exists: false };
   } else {
     mkdirSync7(wtRoot, { recursive: true, mode: 448 });
   }
-  const stashDir = join19(wtRoot, ".agb_home_stash");
-  const sSt = lstatSync7(stashDir, { throwIfNoEntry: false });
+  const subDir = join19(wtRoot, subName);
+  const sSt = lstatSync7(subDir, { throwIfNoEntry: false });
   if (sSt) {
     if (sSt.isSymbolicLink()) {
-      throw new Error(`Security violation: .worktrees/.agb_home_stash is a symbolic link: ${stashDir}`);
+      throw new Error(`Security violation: .worktrees/${subName} is a symbolic link: ${subDir}`);
     }
     if (!sSt.isDirectory()) {
-      throw new Error(`Security violation: .worktrees/.agb_home_stash is not a directory: ${stashDir}`);
+      throw new Error(`Security violation: .worktrees/${subName} is not a directory: ${subDir}`);
     }
   } else if (!create) {
-    return { canonicalRepo, stashDir, exists: false };
+    return { canonicalRepo, subDir, exists: false };
   } else {
-    mkdirSync7(stashDir, { recursive: true, mode: 448 });
+    mkdirSync7(subDir, { recursive: true, mode: 448 });
   }
   if (create && process.platform !== "win32") {
     try {
-      chmodSync2(stashDir, 448);
+      chmodSync2(subDir, 448);
     } catch {
     }
   }
-  const postSt = lstatSync7(stashDir, { throwIfNoEntry: false });
+  const postSt = lstatSync7(subDir, { throwIfNoEntry: false });
   if (!postSt || postSt.isSymbolicLink() || !postSt.isDirectory()) {
-    throw new Error(`Security violation: .worktrees/.agb_home_stash must be a regular directory: ${stashDir}`);
+    throw new Error(`Security violation: .worktrees/${subName} must be a regular directory: ${subDir}`);
   }
-  const realStash = realpathSync3(stashDir);
-  const rel = relative5(canonicalRepo, realStash);
+  const realSub = realpathSync3(subDir);
+  const rel = relative5(canonicalRepo, realSub);
   if (!rel || rel === "." || rel.startsWith("..") || isAbsolute4(rel)) {
-    throw new Error(`Security violation: .worktrees/.agb_home_stash escapes repository root: ${stashDir}`);
+    throw new Error(`Security violation: .worktrees/${subName} escapes repository root: ${subDir}`);
   }
-  return { canonicalRepo, stashDir, exists: true };
+  return { canonicalRepo, subDir, exists: true };
+}
+function assertSafeAgbHomeStashDir(repo, opts = {}) {
+  const { canonicalRepo, subDir, exists } = assertSafeWorktreesSubdir(repo, ".agb_home_stash", opts);
+  return { canonicalRepo, stashDir: subDir, exists };
+}
+function assertSafeAttemptGitBaseDir(repo, opts = {}) {
+  const { canonicalRepo, subDir, exists } = assertSafeWorktreesSubdir(repo, ".attempt_git", opts);
+  return { canonicalRepo, attemptGitBase: subDir, exists };
 }
 function isContainedTicketWorktree(canonicalRepo, worktree, ticketId) {
   if (!worktree || typeof worktree !== "string") return false;
@@ -5178,14 +5186,14 @@ function isContainedTicketWorktree(canonicalRepo, worktree, ticketId) {
 }
 function forceRemoveTree(targetPath) {
   if (!targetPath || typeof targetPath !== "string") return false;
-  const st = lstatSync7(targetPath, { throwIfNoEntry: false });
+  const st = lstatSync7(targetPath, { bigint: true, throwIfNoEntry: false });
   if (!st) return false;
   if (st.isSymbolicLink()) {
     unlinkSync3(targetPath);
     return true;
   }
   if (!st.isDirectory()) {
-    if (process.platform === "win32" && st.isFile() && (st.nlink ?? 1) <= 1) {
+    if (process.platform === "win32" && st.isFile() && (st.nlink ?? 1n) <= 1n) {
       try {
         chmodSync2(targetPath, 384);
       } catch {
@@ -5198,9 +5206,11 @@ function forceRemoveTree(targetPath) {
   const stack = [{ dir: targetPath, st }];
   while (stack.length > 0) {
     const { dir, st: dirSt } = stack.pop();
-    const key2 = `${dirSt.dev}:${dirSt.ino}`;
-    if (visited.has(key2)) continue;
-    visited.add(key2);
+    if (dirSt.ino > 0n) {
+      const key2 = `${dirSt.dev}:${dirSt.ino}`;
+      if (visited.has(key2)) continue;
+      visited.add(key2);
+    }
     try {
       chmodSync2(dir, 448);
     } catch {
@@ -5214,11 +5224,11 @@ function forceRemoveTree(targetPath) {
     for (const name of entries) {
       if (!name || name === "." || name === "..") continue;
       const child = join19(dir, name);
-      const cst = lstatSync7(child, { throwIfNoEntry: false });
+      const cst = lstatSync7(child, { bigint: true, throwIfNoEntry: false });
       if (!cst || cst.isSymbolicLink()) continue;
       if (cst.isDirectory()) {
         stack.push({ dir: child, st: cst });
-      } else if (process.platform === "win32" && cst.isFile() && (cst.nlink ?? 1) <= 1) {
+      } else if (process.platform === "win32" && cst.isFile() && (cst.nlink ?? 1n) <= 1n) {
         try {
           chmodSync2(child, 384);
         } catch {
@@ -5427,31 +5437,28 @@ function createWorktree(repo, ticketId, base = "main", { allowResetRescue = fals
     git(repo, "branch", "-D", branch);
   } catch {
   }
-  const attemptGitDir = join19(repo, ".worktrees", ".attempt_git", name);
-  if (existsSync18(attemptGitDir)) {
-    let canonicalRepo;
-    try {
-      canonicalRepo = realpathSync3(repo);
-    } catch {
-      canonicalRepo = resolve8(repo);
-    }
-    let realAttempt;
-    try {
-      realAttempt = realpathSync3(attemptGitDir);
-    } catch {
-      realAttempt = attemptGitDir;
-    }
-    const rel = relative5(canonicalRepo, realAttempt);
-    if (!rel || rel === "." || rel.startsWith("..") || isAbsolute4(rel)) {
-      throw new Error(`Security violation: attempt gitdir escapes repository root: ${attemptGitDir}`);
-    }
-    const st = lstatSync7(attemptGitDir);
-    if (st.isSymbolicLink()) {
-      throw new Error(`Security violation: attempt gitdir is a symbolic link: ${attemptGitDir}`);
-    }
-    try {
-      forceRemoveTree(attemptGitDir);
-    } catch {
+  const { canonicalRepo, attemptGitBase, exists: hasAttemptBase } = assertSafeAttemptGitBaseDir(repo);
+  if (hasAttemptBase) {
+    const attemptGitDir = join19(attemptGitBase, name);
+    const st = lstatSync7(attemptGitDir, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isSymbolicLink()) {
+        throw new Error(`Security violation: attempt gitdir is a symbolic link: ${attemptGitDir}`);
+      }
+      let realAttempt;
+      try {
+        realAttempt = realpathSync3(attemptGitDir);
+      } catch {
+        realAttempt = attemptGitDir;
+      }
+      const rel = relative5(canonicalRepo, realAttempt);
+      if (!rel || rel === "." || rel.startsWith("..") || isAbsolute4(rel)) {
+        throw new Error(`Security violation: attempt gitdir escapes repository root: ${attemptGitDir}`);
+      }
+      try {
+        forceRemoveTree(attemptGitDir);
+      } catch {
+      }
     }
   }
   try {
@@ -5732,8 +5739,8 @@ function reapIntegrationWorktrees(repo) {
     }
   } catch {
   }
-  const attemptGitBase = join19(dir, ".attempt_git");
-  if (existsSync18(attemptGitBase)) {
+  const { attemptGitBase, exists: hasAttemptBase } = assertSafeAttemptGitBaseDir(repo);
+  if (hasAttemptBase) {
     try {
       const attemptEntries = readdirSync7(attemptGitBase, { withFileTypes: true });
       for (const ent of attemptEntries) {
@@ -14601,23 +14608,38 @@ async function prepareBuilderContainment({
                     if (isSafeWorktreeExternalGitDir(realAllowedDir, realTargetGitDir, repo)) {
                       targetGitDir = resolvedTarget;
                       launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
-                      const hooksDir = join25(realTargetGitDir, "hooks");
-                      if (!existsSync23(hooksDir)) {
-                        try {
-                          mkdirSync11(hooksDir, { recursive: true });
-                        } catch {
+                      for (const roSubDir of ["hooks", "info"]) {
+                        const subPath = join25(realTargetGitDir, roSubDir);
+                        if (!existsSync23(subPath)) {
+                          try {
+                            mkdirSync11(subPath, { recursive: true });
+                          } catch {
+                          }
+                        }
+                        if (existsSync23(subPath)) {
+                          let realSub;
+                          try {
+                            realSub = realpathSync7(subPath);
+                          } catch {
+                            realSub = subPath;
+                          }
+                          launchArgs.push("--ro-bind", realSub, realSub);
+                          if (realSub !== subPath) {
+                            launchArgs.push("--ro-bind", realSub, subPath);
+                          }
                         }
                       }
-                      if (existsSync23(hooksDir)) {
-                        let realHooksDir;
+                      const objInfoDir = join25(realTargetGitDir, "objects", "info");
+                      if (existsSync23(objInfoDir)) {
+                        let realObjInfo;
                         try {
-                          realHooksDir = realpathSync7(hooksDir);
+                          realObjInfo = realpathSync7(objInfoDir);
                         } catch {
-                          realHooksDir = hooksDir;
+                          realObjInfo = objInfoDir;
                         }
-                        launchArgs.push("--ro-bind", realHooksDir, realHooksDir);
-                        if (realHooksDir !== hooksDir) {
-                          launchArgs.push("--ro-bind", realHooksDir, hooksDir);
+                        launchArgs.push("--ro-bind", realObjInfo, realObjInfo);
+                        if (realObjInfo !== objInfoDir) {
+                          launchArgs.push("--ro-bind", realObjInfo, objInfoDir);
                         }
                       }
                       const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
@@ -15016,24 +15038,36 @@ async function prepareBuilderContainment({
                   }
                   if (!/[\r\n\0]/.test(realTargetGitDir) && isSafeWorktreeExternalGitDir(allowedDir, realTargetGitDir, repo)) {
                     const escapedTarget = realTargetGitDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-                    const hooksDir = join25(realTargetGitDir, "hooks");
-                    if (!existsSync23(hooksDir)) {
-                      try {
-                        mkdirSync11(hooksDir, { recursive: true });
-                      } catch {
+                    for (const roSubDir of ["hooks", "info"]) {
+                      const subPath = join25(realTargetGitDir, roSubDir);
+                      if (!existsSync23(subPath)) {
+                        try {
+                          mkdirSync11(subPath, { recursive: true });
+                        } catch {
+                        }
                       }
                     }
                     let realHooksDir;
                     try {
-                      realHooksDir = realpathSync7(hooksDir);
+                      realHooksDir = realpathSync7(join25(realTargetGitDir, "hooks"));
                     } catch {
-                      realHooksDir = hooksDir;
+                      realHooksDir = join25(realTargetGitDir, "hooks");
+                    }
+                    let realInfoDir;
+                    try {
+                      realInfoDir = realpathSync7(join25(realTargetGitDir, "info"));
+                    } catch {
+                      realInfoDir = join25(realTargetGitDir, "info");
                     }
                     const escapedHooks = realHooksDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+                    const escapedInfo = realInfoDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
                     extraGitPaths += `
 (allow file-read* (subpath "${escapedTarget}"))
 (allow file-write* (subpath "${escapedTarget}"))
-(deny file-write* (subpath "${escapedHooks}"))`;
+(deny file-write* (subpath "${escapedHooks}"))
+(deny file-write* (subpath "${escapedInfo}"))
+(deny file-write* (subpath "${escapedTarget}/commondir"))
+(deny file-write* (subpath "${escapedTarget}/objects/info"))`;
                     const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
                     if (existsSync23(altFile)) {
                       let realAltFile;
@@ -34405,10 +34439,15 @@ function safeWriteWorktreeFile(filePath, content) {
   }
 }
 function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
-  const gitEnv = sanitizedGitEnv();
-  const g = (cwd, ...args) => execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
+  const gitEnv = {
+    ...sanitizedGitEnv(),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5
+  };
+  const g = (cwd, ...args) => execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
   const baseSha = g(repo, "rev-parse", baseRef);
-  const gitDir = join47(repo, ".worktrees", ".attempt_git", path4.basename(worktreePath));
+  const { attemptGitBase } = assertSafeAttemptGitBaseDir(repo, { create: true });
+  const gitDir = join47(attemptGitBase, path4.basename(worktreePath));
   if (lstatSync27(gitDir, { throwIfNoEntry: false })) {
     try {
       forceRemoveTree(gitDir);
@@ -34419,30 +34458,33 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
     }
   }
   mkdirSync25(gitDir, { recursive: true });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "init", "-q", "--bare", "-b", "candidate", gitDir], { env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "init", "-q", "--bare", "--template=", "-b", "candidate", gitDir], { env: gitEnv });
   const altDir = join47(gitDir, "objects", "info");
   mkdirSync25(altDir, { recursive: true });
   writeFileSync26(join47(altDir, "alternates"), join47(getGitCommonDir(repo), "objects") + "\n");
-  const hooksDir = join47(gitDir, "hooks");
-  if (lstatSync27(hooksDir, { throwIfNoEntry: false })) {
-    try {
-      forceRemoveTree(hooksDir);
-    } catch {
+  for (const cleanSub of ["hooks", "info"]) {
+    const subDir = join47(gitDir, cleanSub);
+    if (lstatSync27(subDir, { throwIfNoEntry: false })) {
+      try {
+        forceRemoveTree(subDir);
+      } catch {
+      }
     }
+    mkdirSync25(subDir, { recursive: true });
   }
-  mkdirSync25(hooksDir, { recursive: true });
   const gitEntry = join47(worktreePath, ".git");
   safeWriteWorktreeFile(gitEntry, `gitdir: ${gitDir}
 `);
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "core.bare", "false"], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "reset", "--hard", baseSha], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "core.worktreeConfig", "true"], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "core.hooksPath", NULL_HOOKS_PATH5], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "--git-dir", gitDir, "config", "core.hooksPath", NULL_HOOKS_PATH5], { env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "user.name", "agb-builder"], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "user.email", "agb@local"], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "config", "commit.gpgsign", "false"], { cwd: worktreePath, env: gitEnv });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "update-ref", `refs/heads/${baseRef}`, baseSha], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.bare", "false"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "reset", "--hard", baseSha], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.worktreeConfig", "true"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.hooksPath", NULL_HOOKS_PATH5], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "--git-dir", gitDir, "config", "core.hooksPath", NULL_HOOKS_PATH5], { env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "--git-dir", gitDir, "config", "gc.auto", "0"], { env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "user.name", "agb-builder"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "user.email", "agb@local"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "commit.gpgsign", "false"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "update-ref", `refs/heads/${baseRef}`, baseSha], { cwd: worktreePath, env: gitEnv });
   return { baseSha, gitDir };
 }
 var SAFE_ATTEMPT_GIT_CONFIG_KEYS = /* @__PURE__ */ new Set([
@@ -34456,10 +34498,20 @@ var SAFE_ATTEMPT_GIT_CONFIG_KEYS = /* @__PURE__ */ new Set([
   "core.worktreeconfig",
   "core.hookspath",
   "extensions.worktreeconfig",
+  "extensions.objectformat",
+  "extensions.refstorage",
   "user.name",
   "user.email",
   "commit.gpgsign",
   "gc.auto"
+]);
+var FORBIDDEN_ATTEMPT_GIT_ENTRIES = /* @__PURE__ */ new Set([
+  "commondir",
+  "shallow",
+  "modules",
+  "worktrees",
+  "branches",
+  "remotes"
 ]);
 function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   const gitEntry = join47(worktreePath, ".git");
@@ -34480,6 +34532,18 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   const resolvedExpected = resolve33(expectedGitDir);
   if (resolvedTarget !== resolvedExpected) {
     throw new Error(`Security violation: worktree .git pointer at ${gitEntry} redirected to ${resolvedTarget}, expected ${resolvedExpected}`);
+  }
+  const targetDirSt = lstatSync27(resolvedTarget, { throwIfNoEntry: false });
+  if (!targetDirSt || targetDirSt.isSymbolicLink() || !targetDirSt.isDirectory()) {
+    throw new Error(`Security violation: attempt git database at ${resolvedTarget} is not a regular directory`);
+  }
+  for (const topEnt of readdirSync20(resolvedTarget)) {
+    if (FORBIDDEN_ATTEMPT_GIT_ENTRIES.has(topEnt)) {
+      throw new Error(`Security violation: forbidden git layout entry '${topEnt}' in attempt git database`);
+    }
+    if (lstatSync27(join47(resolvedTarget, topEnt), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`Security violation: symbolic link '${topEnt}' found in attempt git database`);
+    }
   }
   const hooksDir = join47(resolvedTarget, "hooks");
   const hooksSt = lstatSync27(hooksDir, { throwIfNoEntry: false });
@@ -34507,12 +34571,53 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
       }
     }
   }
-  const altPath = join47(resolvedTarget, "objects", "info", "alternates");
-  const altSt = lstatSync27(altPath, { throwIfNoEntry: false });
-  if (altSt && (altSt.isSymbolicLink() || !altSt.isFile())) {
-    throw new Error(`Security violation: objects/info/alternates is not a regular file`);
+  const objDir = join47(resolvedTarget, "objects");
+  const objSt = lstatSync27(objDir, { throwIfNoEntry: false });
+  if (objSt && (objSt.isSymbolicLink() || !objSt.isDirectory())) {
+    throw new Error(`Security violation: objects path in attempt git database is not a regular directory`);
   }
-  const gitEnv = sanitizedGitEnv();
+  const objInfoDir = join47(objDir, "info");
+  const objInfoSt = lstatSync27(objInfoDir, { throwIfNoEntry: false });
+  if (objInfoSt && (objInfoSt.isSymbolicLink() || !objInfoSt.isDirectory())) {
+    throw new Error(`Security violation: objects/info path in attempt git database is not a regular directory`);
+  }
+  const altPath = join47(objInfoDir, "alternates");
+  const altSt = lstatSync27(altPath, { throwIfNoEntry: false });
+  if (altSt) {
+    if (altSt.isSymbolicLink() || !altSt.isFile()) {
+      throw new Error(`Security violation: objects/info/alternates is not a regular file`);
+    }
+    if (basename12(dirname27(resolvedTarget)) === ".attempt_git" && basename12(dirname27(dirname27(resolvedTarget))) === ".worktrees") {
+      const inferredRepo = dirname27(dirname27(dirname27(resolvedTarget)));
+      let expectedObjectsDir;
+      try {
+        expectedObjectsDir = realpathSync18(join47(getGitCommonDir(inferredRepo), "objects"));
+      } catch {
+        throw new Error(`Security violation: unable to resolve repository common objects directory for alternates check`);
+      }
+      const altLines = readFileSync38(altPath, "utf8").split("\n");
+      for (const rawLine of altLines) {
+        const trimmed2 = rawLine.trim();
+        if (!trimmed2 || trimmed2.startsWith("#")) continue;
+        let realAlt;
+        try {
+          realAlt = realpathSync18(resolve33(objDir, trimmed2));
+        } catch {
+          throw new Error(`Security violation: unresolvable objects/info/alternates entry: ${trimmed2}`);
+        }
+        if (realAlt !== expectedObjectsDir) {
+          throw new Error(`Security violation: unauthorized objects/info/alternates target: ${realAlt}`);
+        }
+      }
+    }
+  }
+  const gitEnv = {
+    ...sanitizedGitEnv(),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5,
+    GIT_COMMON_DIR: resolvedTarget
+  };
+  let sawHooksPath = false;
   for (const cfgName of ["config", "config.worktree"]) {
     const cfgPath = join47(resolvedTarget, cfgName);
     const cfgSt = lstatSync27(cfgPath, { throwIfNoEntry: false });
@@ -34524,7 +34629,7 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
     try {
       rawList = execFileSync19(
         "git",
-        ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "config", "--file", cfgPath, "--list", "-z"],
+        ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "--file", cfgPath, "--list", "-z"],
         { encoding: "utf8", env: gitEnv }
       );
     } catch (err) {
@@ -34534,26 +34639,33 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
       if (!entry) continue;
       const nl = entry.indexOf("\n");
       const key2 = (nl === -1 ? entry : entry.slice(0, nl)).trim().toLowerCase();
-      const val = nl === -1 ? "" : entry.slice(nl + 1).trim();
+      const val = nl === -1 ? "" : entry.slice(nl + 1);
       if (!SAFE_ATTEMPT_GIT_CONFIG_KEYS.has(key2)) {
         throw new Error(`Security violation: unauthorized git config key in attempt database: ${key2}`);
       }
-      if (key2 === "core.hookspath" && val !== "/dev/null" && val !== "NUL") {
-        throw new Error(`Security violation: core.hooksPath tampered with: ${val}`);
+      if (key2 === "core.hookspath") {
+        if (val !== NULL_HOOKS_PATH5) {
+          throw new Error(`Security violation: core.hooksPath tampered with: ${JSON.stringify(val)}`);
+        }
+        sawHooksPath = true;
       }
     }
   }
+  if (!sawHooksPath) {
+    throw new Error(`Security violation: core.hooksPath missing from attempt git database`);
+  }
+  let hp = "";
   try {
-    const hp = execFileSync19(
+    hp = execFileSync19(
       "git",
-      ["-c", "core.fsmonitor=false", "config", "--get", "core.hooksPath"],
+      ["-c", "core.fsmonitor=", "config", "--get", "core.hooksPath"],
       { cwd: worktreePath, encoding: "utf8", env: gitEnv }
-    ).trim();
-    if (hp && hp !== "/dev/null" && hp !== "NUL") {
-      throw new Error(`Security violation: core.hooksPath tampered with: ${hp}`);
-    }
-  } catch (err) {
-    if (err.message?.includes("Security violation")) throw err;
+    ).replace(/\r?\n$/, "");
+  } catch {
+    throw new Error(`Security violation: core.hooksPath unset or unreadable in worktree`);
+  }
+  if (hp !== NULL_HOOKS_PATH5) {
+    throw new Error(`Security violation: core.hooksPath tampered with: ${JSON.stringify(hp)}`);
   }
   return true;
 }
@@ -34846,13 +34958,20 @@ function formatStepClock(ts) {
 }
 function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
   if (!worktreePath || !expectedGitDir || !existsSync44(worktreePath)) return "";
+  const pinnedGitDir = resolve33(expectedGitDir);
+  const pinnedWorkTree = resolve33(worktreePath);
   try {
     if (lstatSync27(worktreePath).isSymbolicLink()) return "";
-    verifyWorktreeGitPointer(worktreePath, expectedGitDir);
+    verifyWorktreeGitPointer(worktreePath, pinnedGitDir);
   } catch {
     return "";
   }
-  const gitEnv = sanitizedGitEnv();
+  const gitEnv = {
+    ...sanitizedGitEnv(),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5,
+    GIT_COMMON_DIR: pinnedGitDir
+  };
   const chunks = [];
   try {
     const trackedDiff = execFileSync19(
@@ -34861,10 +34980,16 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
         "-c",
         `core.hooksPath=${NULL_HOOKS_PATH5}`,
         "-c",
-        "core.fsmonitor=false",
+        "core.fsmonitor=",
         "-c",
         "diff.external=",
+        "--git-dir",
+        pinnedGitDir,
+        "--work-tree",
+        pinnedWorkTree,
         "diff",
+        "--no-ext-diff",
+        "--no-textconv",
         baseRef,
         "--",
         ".",
@@ -34873,7 +34998,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
         ":(exclude).agb_home",
         ":(exclude).agb_home/**"
       ],
-      { cwd: worktreePath, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
+      { cwd: pinnedWorkTree, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
     );
     if (trackedDiff) chunks.push(trackedDiff);
   } catch {
@@ -34885,14 +35010,18 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
         "-c",
         `core.hooksPath=${NULL_HOOKS_PATH5}`,
         "-c",
-        "core.fsmonitor=false",
+        "core.fsmonitor=",
         "-c",
         "diff.external=",
+        "--git-dir",
+        pinnedGitDir,
+        "--work-tree",
+        pinnedWorkTree,
         "ls-files",
         "--others",
         "--exclude-standard"
       ],
-      { cwd: worktreePath, encoding: "utf8", maxBuffer: 1024 * 1024, env: gitEnv }
+      { cwd: pinnedWorkTree, encoding: "utf8", maxBuffer: 1024 * 1024, env: gitEnv }
     );
     const untrackedFiles = untrackedOut.split("\n").map((f) => f.trim()).filter(Boolean).filter(
       (f) => f !== "AGENTS.md" && !f.startsWith(".adlc/") && f !== ".adlc" && !f.startsWith(".agb_home/") && f !== ".agb_home" && !f.startsWith("node_modules/") && f !== "node_modules" && !f.startsWith(".worktrees/") && !f.startsWith(".booster/")
@@ -35375,7 +35504,7 @@ Fix: ${agyCheck.fix}`);
       try {
         execFileSync19(
           "git",
-          ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "checkout", "--", "."],
+          ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "checkout", "--", "."],
           { cwd: wt, env: sanitizedGitEnv(), stdio: "ignore" }
         );
       } catch {
@@ -36226,7 +36355,7 @@ Fix: ${agyCheck.fix}`);
         if (hasSym) {
           const symAfter = runSymbolScopeVerification(t, branchDiff(worktree, baseRefSha), { repo: worktree });
           if (!symAfter.ok) {
-            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
+            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
             return { ok: false, rolledBack: true, changedFiles: currentChanged };
           }
         }
@@ -36236,7 +36365,7 @@ Fix: ${agyCheck.fix}`);
             return { ok: false, operationalError: true, error: postRailCheck.violations.join(", ") };
           }
           if (postRailCheck.violations.length > 0) {
-            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
+            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
             return { ok: false, rolledBack: true, changedFiles: currentChanged };
           }
         }
@@ -36251,7 +36380,7 @@ Fix: ${agyCheck.fix}`);
               verifyGateScriptIntegrity(candPkg, baselinePkg, cmd2);
             }
           } catch {
-            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
+            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "reset", "--hard", preAutofixSha], { cwd: worktree, env: sanitizedGitEnv() });
             return { ok: false, rolledBack: true, changedFiles: currentChanged };
           }
         }
@@ -36459,7 +36588,7 @@ Operator rescue guidance: ${decision.guidance}` : "";
             safeWriteWorktreeFile(join47(worktree, "AGENTS.md"), charterMd);
             const restoreWorktreeBaseRef = () => {
               try {
-                execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, baseRefSha], { cwd: worktree, env: sanitizedGitEnv() });
+                execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, baseRefSha], { cwd: worktree, env: sanitizedGitEnv() });
               } catch {
               }
             };
@@ -37261,9 +37390,9 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
             } catch {
             }
           }
-          const gitDir = join47(repo, ".worktrees", ".attempt_git", basename12(worktree));
           try {
-            forceRemoveTree(gitDir);
+            const { attemptGitBase, exists: hasAttemptBase } = assertSafeAttemptGitBaseDir(repo);
+            if (hasAttemptBase) forceRemoveTree(join47(attemptGitBase, basename12(worktree)));
           } catch {
           }
           try {
@@ -37319,16 +37448,16 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
         const headBefore = currentHead(repo);
         discardProjection(worktree);
         restoreWorktreeCommittedState(worktree);
-        execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, headBefore], { cwd: worktree, env: gitEnv });
+        execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, headBefore], { cwd: worktree, env: gitEnv });
         try {
-          execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "rebase", base], { cwd: worktree, env: gitEnv });
+          execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rebase", base], { cwd: worktree, env: gitEnv });
         } catch (err) {
           try {
-            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "rebase", "--abort"], { cwd: worktree, env: gitEnv });
+            execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rebase", "--abort"], { cwd: worktree, env: gitEnv });
           } catch {
           }
           try {
-            const candSha = execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=false", "-c", "diff.external=", "rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8", env: gitEnv }).trim();
+            const candSha = execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8", env: gitEnv }).trim();
             if (candSha) {
               execFileSync19("git", ["update-ref", `refs/quarantine/agb-${t.id.toLowerCase()}-failed-conflict`, candSha], { cwd: repo, env: gitEnv });
             }
@@ -37613,9 +37742,9 @@ ${postDarkCheck.error}`);
           } catch {
           }
         }
-        const gitDir = join47(repo, ".worktrees", ".attempt_git", path4.basename(worktree));
         try {
-          forceRemoveTree(gitDir);
+          const { attemptGitBase, exists: hasAttemptBase } = assertSafeAttemptGitBaseDir(repo);
+          if (hasAttemptBase) forceRemoveTree(join47(attemptGitBase, path4.basename(worktree)));
         } catch {
         }
         let rootTreeUpdated = false;

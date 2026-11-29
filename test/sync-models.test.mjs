@@ -103,6 +103,15 @@ test('auditModels and buildModelsReferencePayload classify agy 1.5.20 sunset-ove
     const payload = buildModelsReferencePayload(live);
     assert.equal(payload.catalog.length, ALL_MODELS.length, 'models.json catalog only emits canonical MAPPED models');
     assert.equal(payload.catalog.every((c) => c.status === 'MAPPED'), true);
+
+    // Case-insensitive slug-only and displayName-only alias lookups both resolve to ALIAS.
+    const mixedCaseAudit = auditModels([
+      { slug: 'GEMINI-3.7-FLASH-HIGH', displayName: 'Unmapped Enterprise Label' },
+      { slug: 'custom-vendor-slug', displayName: 'GEMINI 4 NEON (HIGH)' },
+    ]);
+    assert.equal(mixedCaseAudit.unmappedCount, 0);
+    assert.equal(mixedCaseAudit.report[0].status, 'ALIAS');
+    assert.equal(mixedCaseAudit.report[1].status, 'ALIAS');
   } finally {
     console.warn = origWarn;
   }

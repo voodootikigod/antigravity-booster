@@ -25,9 +25,10 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
-  forceRemoveTree, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
+  forceRemoveTree, assertSafeAttemptGitBaseDir, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
+import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_scheduler_test_${process.pid}.json`);
@@ -2928,7 +2929,44 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     mkdirSync(join(gitDir3, 'info'), { recursive: true });
     writeFileSync(join(gitDir3, 'info', 'attributes'), '* filter=pwn\n');
     assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir3), /unauthorized info\/attributes/);
+
+    // 3b. Round-4 Git layout hardening: commondir, whitespace-padded core.hooksPath, unset core.hooksPath,
+    //     rogue alternates, and symlinked .worktrees/.attempt_git are all rejected.
+    const { gitDir: gitDir4 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    writeFileSync(join(gitDir4, 'commondir'), `${wt2}\n`);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir4), /forbidden git layout entry 'commondir'/);
+
+    const { gitDir: gitDir5 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    const paddedNull = process.platform === 'win32' ? ' NUL' : ' /dev/null';
+    execFileSync('git', ['config', '--file', join(gitDir5, 'config'), 'core.hooksPath', paddedNull]);
+    execFileSync('git', ['config', '--file', join(gitDir5, 'config.worktree'), 'core.hooksPath', paddedNull]);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir5), /core\.hooksPath tampered/);
+    const baseIntegrity = snapshotRunIntegrity({ cwd: repo });
+    if (baseIntegrity.ok) {
+      const checkIntegrity = verifyRunIntegrity(baseIntegrity.snapshot, {
+        cwd: repo,
+        worktree: wt2,
+        worktreeHooksPath: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      });
+      assert.equal(checkIntegrity.ok, false, 'verifyRunIntegrity rejects leading-space core.hooksPath');
+    }
+
+    const { gitDir: gitDir6 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    execFileSync('git', ['config', '--file', join(gitDir6, 'config'), '--unset-all', 'core.hooksPath']);
+    if (existsSync(join(gitDir6, 'config.worktree'))) {
+      try { execFileSync('git', ['config', '--file', join(gitDir6, 'config.worktree'), '--unset-all', 'core.hooksPath']); } catch {}
+    }
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir6), /core\.hooksPath missing/);
+
+    const { gitDir: gitDir7 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    writeFileSync(join(gitDir7, 'objects', 'info', 'alternates'), `${hostDir}\n`);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir7), /unauthorized objects\/info\/alternates target/);
+
     try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
+    forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
+    symlinkSync(hostDir, join(repo, '.worktrees', '.attempt_git'));
+    assert.throws(() => assertSafeAttemptGitBaseDir(repo), /Security violation: \.worktrees\/\.attempt_git is a symbolic link/);
+    forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
 
     // 4. Non-terminal { purgeHome: true } reset (model-unavailable-once) does not lock finalSnapshotCaptured,
     //    so subsequent terminal failure still captures Strike-2 rescue snapshot in .booster/rescue-latest/.
