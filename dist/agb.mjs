@@ -22615,6 +22615,101 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   } catch {
     realWorktree = worktreePath;
   }
+  let headSymlinks = null;
+  let headAllPaths = null;
+  const symlinkBlobCache = /* @__PURE__ */ new Map();
+  const isAbsoluteSymlinkTarget = (t) => path2.isAbsolute(t) || t.startsWith("/") || t.startsWith("\\") || /^[a-zA-Z]:/.test(t);
+  const readHeadSymlinkBlob = (sha) => {
+    if (symlinkBlobCache.has(sha)) return symlinkBlobCache.get(sha);
+    const target = execFileSync15(
+      "git",
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "cat-file", "blob", sha],
+      { cwd: worktreePath, encoding: "utf8", env: gitEnv }
+    );
+    symlinkBlobCache.set(sha, target);
+    return target;
+  };
+  const ensureHeadTreeState = () => {
+    if (headSymlinks && headAllPaths) return;
+    headSymlinks = /* @__PURE__ */ new Map();
+    headAllPaths = /* @__PURE__ */ new Set();
+    const lsOut = execFileSync15(
+      "git",
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-tree", "-r", "-t", "-z", "HEAD"],
+      { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
+    );
+    for (const lRec of lsOut.split("\0")) {
+      if (!lRec) continue;
+      const tab = lRec.indexOf("	");
+      if (tab === -1) continue;
+      const entryRel = lRec.slice(tab + 1);
+      headAllPaths.add(entryRel);
+      if (lRec.startsWith("120000 ")) {
+        const parts = lRec.slice(0, tab).trim().split(/\s+/);
+        headSymlinks.set(entryRel, parts[2] || "");
+      }
+    }
+  };
+  const resolveCommittedSymlinkTarget = (entryPath, initialTarget) => {
+    if (!initialTarget || initialTarget.includes("\0")) {
+      return { ok: false, error: `Invalid committed symlink target: ${entryPath}` };
+    }
+    if (isAbsoluteSymlinkTarget(initialTarget)) {
+      return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
+    }
+    ensureHeadTreeState();
+    const curSegments = entryPath.split("/").slice(0, -1).filter(Boolean);
+    const pending = initialTarget.replace(/\\/g, "/").split("/");
+    let hops = 1;
+    while (pending.length > 0) {
+      const seg = pending.shift();
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (curSegments.length === 0) {
+          return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
+        }
+        curSegments.pop();
+        continue;
+      }
+      curSegments.push(seg);
+      const candidateRel = curSegments.join("/");
+      if (headSymlinks.has(candidateRel)) {
+        hops += 1;
+        if (hops > 40) {
+          return { ok: false, error: `Dangling symlink rejected (symlink loop): ${entryPath} -> ${initialTarget}` };
+        }
+        let nextTarget = "";
+        try {
+          nextTarget = readHeadSymlinkBlob(headSymlinks.get(candidateRel));
+        } catch (err) {
+          return { ok: false, error: `Cannot inspect committed symlink blob ${candidateRel}: ${err.message}` };
+        }
+        if (!nextTarget || nextTarget.includes("\0")) {
+          return { ok: false, error: `Invalid committed symlink target: ${candidateRel}` };
+        }
+        if (isAbsoluteSymlinkTarget(nextTarget)) {
+          return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
+        }
+        curSegments.pop();
+        pending.unshift(...nextTarget.replace(/\\/g, "/").split("/"));
+      }
+    }
+    const finalRel = curSegments.join("/");
+    if (finalRel && !headAllPaths.has(finalRel)) {
+      return { ok: false, error: `Dangling symlink rejected: ${entryPath} -> ${initialTarget}` };
+    }
+    const finalDiskPath = finalRel ? join38(realWorktree, ...curSegments) : realWorktree;
+    let realFinalDisk;
+    try {
+      realFinalDisk = realpathSync14(finalDiskPath);
+    } catch {
+      return { ok: false, error: `Dangling symlink rejected: ${entryPath} -> ${initialTarget}` };
+    }
+    if (!realFinalDisk.startsWith(realWorktree + path2.sep) && realFinalDisk !== realWorktree) {
+      return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
+    }
+    return { ok: true };
+  };
   const changedPaths = [];
   for (const rec of records) {
     const pathsToCheck = rec.status === "R" || rec.status === "C" ? [rec.src, rec.dest] : [rec.path];
@@ -22646,29 +22741,13 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
         if (treeEntry?.newMode === "120000") {
           let committedTarget = "";
           try {
-            committedTarget = execFileSync15(
-              "git",
-              ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "cat-file", "blob", treeEntry.newSha],
-              { cwd: worktreePath, encoding: "utf8", env: gitEnv }
-            );
+            committedTarget = readHeadSymlinkBlob(treeEntry.newSha);
           } catch (err) {
             return { ok: false, kind: "scope_violation", error: `Cannot inspect committed symlink blob ${p}: ${err.message}` };
           }
-          if (!committedTarget || committedTarget.includes("\0")) {
-            return { ok: false, kind: "scope_violation", error: `Invalid committed symlink target: ${p}` };
-          }
-          const resolvedBlobTarget = resolve22(path2.dirname(join38(realWorktree, p)), committedTarget);
-          if (!resolvedBlobTarget.startsWith(realWorktree + path2.sep) && resolvedBlobTarget !== realWorktree) {
-            return { ok: false, kind: "scope_violation", error: `Physical containment escape (symlink target): ${p} -> ${committedTarget}` };
-          }
-          let realBlobTarget;
-          try {
-            realBlobTarget = realpathSync14(resolvedBlobTarget);
-          } catch {
-            return { ok: false, kind: "scope_violation", error: `Dangling symlink rejected: ${p} -> ${committedTarget}` };
-          }
-          if (!realBlobTarget.startsWith(realWorktree + path2.sep) && realBlobTarget !== realWorktree) {
-            return { ok: false, kind: "scope_violation", error: `Physical containment escape (symlink target): ${p} -> ${committedTarget}` };
+          const symCheck = resolveCommittedSymlinkTarget(p, committedTarget);
+          if (!symCheck.ok) {
+            return { ok: false, kind: "scope_violation", error: symCheck.error };
           }
         }
         const fullPath = join38(worktreePath, p);
@@ -22705,6 +22784,59 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   }
   if (changedPaths.length === 0) {
     return { ok: false, kind: "empty_diff", error: "zero changes against baseline commit" };
+  }
+  const indexFlagsOut = execFileSync15(
+    "git",
+    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-files", "-v", "-z"],
+    { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
+  );
+  for (const fRec of indexFlagsOut.split("\0")) {
+    if (!fRec) continue;
+    const tag = fRec[0];
+    const flaggedPath = fRec.slice(2);
+    if (isExcludedProjectionPath(flaggedPath)) continue;
+    if (tag === "S" || tag >= "a" && tag <= "z") {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Working tree desynchronized from committed HEAD (skip-worktree or assume-unchanged index flag): ${flaggedPath}`
+      };
+    }
+  }
+  const wtDriftOut = execFileSync15(
+    "git",
+    [
+      "-c",
+      `core.hooksPath=${NULL_HOOKS_PATH3}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--ignore-submodules=all",
+      "--name-only",
+      "-z",
+      "HEAD",
+      "--",
+      ".",
+      ":(exclude)AGENTS.md",
+      ":(exclude).adlc/tickets",
+      ":(exclude).agb_home",
+      ":(exclude).agb_home/**"
+    ],
+    { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
+  );
+  const driftedPaths = wtDriftOut.split("\0").filter(Boolean);
+  if (driftedPaths.length > 0) {
+    return {
+      ok: false,
+      kind: "scope_violation",
+      error: `Working tree desynchronized from committed HEAD: ${driftedPaths.join(", ")}`
+    };
   }
   return { ok: true, changedFiles: [...new Set(changedPaths)] };
 }
@@ -34888,6 +35020,23 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
         throw new Error(`Security violation: submodule gitlink (160000) staged in attempt index: ${subPath}`);
       }
     }
+    let flagsRaw = "";
+    try {
+      flagsRaw = execFileSync19(
+        "git",
+        ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "--git-dir", resolvedTarget, "ls-files", "-v", "-z"],
+        { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
+      );
+    } catch (err) {
+      throw new Error(`Security violation: unreadable attempt git index status flags: ${err.message}`);
+    }
+    for (const fRec of flagsRaw.split("\0")) {
+      if (!fRec) continue;
+      const tag = fRec[0];
+      if (tag === "S" || tag >= "a" && tag <= "z") {
+        throw new Error(`Security violation: skip-worktree or assume-unchanged flag set in attempt index: ${fRec.slice(2) || "<unknown>"}`);
+      }
+    }
   }
   return true;
 }
@@ -35883,7 +36032,7 @@ Fix: ${agyCheck.fix}`);
       try {
         execFileSync19(
           "git",
-          ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "checkout", "--", "."],
+          ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", "checkout", "-f", "HEAD", "--", "."],
           { cwd: wt, env: sanitizedGitEnv(), stdio: "ignore" }
         );
       } catch {

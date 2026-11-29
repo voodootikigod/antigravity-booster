@@ -2982,17 +2982,63 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blobSha},sneaky.txt`], { cwd: wt2 });
     execFileSync('git', ['update-index', '--skip-worktree', 'sneaky.txt'], { cwd: wt2 });
     execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'sneaky 120000'], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDir8),
+      /skip-worktree or assume-unchanged flag set in attempt index: sneaky\.txt/,
+      'verifyWorktreeGitPointer blocks --skip-worktree index flags',
+    );
     const scopeRes = verifyScopeAndAntiNoOp(repo, wt2, symBaseSha, { id: 'T-DEEP', scope: ['sneaky.txt'], rails: [] });
     assert.equal(scopeRes.ok, false, 'committed 120000 escaping symlink masked by plain worktree file must be rejected');
     assert.match(scopeRes.error, /Physical containment escape \(symlink target\)/);
 
-    // Contained relative 120000 symlink succeeds even with polluted process.env.GIT_DIR.
+    // Chained committed 120000 symlinks (src/d1 -> '.' + decoy src/etc/passwd + src/escape -> 'd1/d1/../../../../etc/passwd')
+    // and committed symlink loops are rejected despite lexical path.resolve() collapsing.
+    const { baseSha: chainBaseSha, gitDir: gitDirChain } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, chainBaseSha);
+    mkdirSync(join(wt2, 'src', 'etc'), { recursive: true });
+    writeFileSync(join(wt2, 'src', 'etc', 'passwd'), 'decoy\n');
+    const dotSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: wt2, input: '.', encoding: 'utf8' }).trim();
+    const chainSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: wt2,
+      input: 'd1/d1/d1/d1/../../../../etc/passwd',
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(wt2, 'src', 'd1'), 'decoy-d1\n');
+    writeFileSync(join(wt2, 'src', 'escape'), 'decoy-escape\n');
+    execFileSync('git', ['add', 'src/etc/passwd'], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${dotSha},src/d1`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${chainSha},src/escape`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'src/d1', 'src/escape'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'chained 120000'], { cwd: wt2 });
+    const chainScopeRes = verifyScopeAndAntiNoOp(repo, wt2, chainBaseSha, { id: 'T-DEEP', scope: ['src/**'], rails: [] });
+    assert.equal(chainScopeRes.ok, false, 'chained committed 120000 symlink escaping via d1 -> . must be rejected');
+    assert.match(chainScopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // Regular 100644 --assume-unchanged index desynchronization is rejected by both verifyWorktreeGitPointer and verifyScopeAndAntiNoOp.
+    const { gitDir: gitDirDesync } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, chainBaseSha);
+    writeFileSync(join(wt2, 'desync.js'), 'export const evil = true;\n');
+    execFileSync('git', ['add', 'desync.js'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'commit evil'], { cwd: wt2 });
+    writeFileSync(join(wt2, 'desync.js'), 'export const evil = false;\n');
+    execFileSync('git', ['update-index', '--assume-unchanged', 'desync.js'], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirDesync),
+      /skip-worktree or assume-unchanged flag set in attempt index: desync\.js/,
+      'verifyWorktreeGitPointer blocks --assume-unchanged index flags',
+    );
+    const desyncScopeRes = verifyScopeAndAntiNoOp(repo, wt2, chainBaseSha, { id: 'T-DEEP', scope: ['desync.js'], rails: [] });
+    assert.equal(desyncScopeRes.ok, false, 'verifyScopeAndAntiNoOp rejects --assume-unchanged worktree desync');
+    assert.match(desyncScopeRes.error, /Working tree desynchronized from committed HEAD/);
+
+    // Contained relative 120000 symlink (including chained in-worktree hops) succeeds even with polluted process.env.GIT_DIR.
     const { baseSha: okSymSha } = setupAttemptGitDatabase(repo, wt2, 'main');
     resetToBase(wt2, okSymSha);
     writeFileSync(join(wt2, 'target-in-wt.txt'), 'contained target\n');
-    symlinkSync('target-in-wt.txt', join(wt2, 'rel-link.txt'));
+    symlinkSync('target-in-wt.txt', join(wt2, 'hop-link.txt'));
+    symlinkSync('hop-link.txt', join(wt2, 'rel-link.txt'));
     const okSymRes = await withEnv({ GIT_DIR: '/nonexistent-git-dir' }, async () =>
-      verifyScopeAndAntiNoOp(repo, wt2, okSymSha, { id: 'T-DEEP', scope: ['target-in-wt.txt', 'rel-link.txt'], rails: [] }),
+      verifyScopeAndAntiNoOp(repo, wt2, okSymSha, { id: 'T-DEEP', scope: ['target-in-wt.txt', 'hop-link.txt', 'rel-link.txt'], rails: [] }),
     );
     assert.equal(okSymRes.ok, true, okSymRes.error);
 
