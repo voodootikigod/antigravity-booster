@@ -593,6 +593,32 @@ case "$prompt" in
           echo "TICKET-DONE"
         fi
         exit 0 ;;
+      tamper-home-noop-once)
+        bcount_file="$FAKE_STATE_DIR/tamper-home-count"
+        bn=$(cat "$bcount_file" 2>/dev/null || echo 0)
+        echo $((bn + 1)) > "$bcount_file"
+        if [ "$bn" -eq 0 ]; then
+          rm -f "$HOME/.gemini/settings.json" 2>/dev/null || true
+          echo '{"rogue":1}' > "$HOME/.gemini/settings.json" 2>/dev/null || true
+          mkdir -p "$HOME/.gemini/config/plugins/evil" 2>/dev/null || true
+          echo '1' > "$HOME/.gemini/config/plugins/evil/p.js" 2>/dev/null || true
+          chmod 0500 "$HOME/.gemini/config/plugins/evil" 2>/dev/null || true
+          echo '{"type":"step_update","step":1,"action":"noop"}'
+          echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+          exit 0
+        fi
+        if [ -d "$HOME/.gemini/config/plugins/evil" ]; then
+          echo "rogue 0500 plugin survived pre-gate safeResetToBase" >&2
+          exit 88
+        fi
+        if grep -q '"rogue":1' "$HOME/.gemini/settings.json" 2>/dev/null; then
+          echo "rogue settings.json survived pre-gate safeResetToBase" >&2
+          exit 89
+        fi
+        echo "built by fake-agy ($model)" > "${tid:-out}.txt"
+        echo '{"type":"step_update","step":1,"action":"done"}'
+        echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+        exit 0 ;;
       sabotage-math)
         mkdir -p src test
         echo "export function add(a, b) { return 42; }" > src/math.js

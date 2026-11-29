@@ -245,6 +245,32 @@ var init_digest = __esm({
   }
 });
 
+// lib/run-integrity.mjs
+function sanitizedGitEnv(baseEnv = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (!/^git_/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+var init_run_integrity = __esm({
+  "lib/run-integrity.mjs"() {
+    init_digest();
+    init_plugin_paths();
+  }
+});
+
+// lib/worktrees.mjs
+var NULL_HOOKS_PATH, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES;
+var init_worktrees = __esm({
+  "lib/worktrees.mjs"() {
+    init_run_integrity();
+    NULL_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+    MAX_CONV_FILE_BYTES = 16 * 1024 * 1024;
+    MAX_CONV_TOTAL_BYTES = 64 * 1024 * 1024;
+  }
+});
+
 // lib/semver.mjs
 var NUM, PRE_ID, BUILD_ID, RE;
 var init_semver = __esm({
@@ -803,7 +829,7 @@ var init_doctor_models = __esm({
     init_models();
     KNOWN_COMPAT_MODEL_SLUGS = Object.freeze(
       [...Object.keys(ENTERPRISE_MODEL_ALIASES), ...Object.keys(RETIRED_MODEL_MAP)].filter(
-        (k) => k.includes("-") && !k.includes(" ")
+        (k) => !k.includes(" ")
       )
     );
     execFileAsync = promisify(execFile);
@@ -832,30 +858,6 @@ var init_role_settings = __esm({
 var init_doctor_settings = __esm({
   "lib/doctor-settings.mjs"() {
     init_role_settings();
-  }
-});
-
-// lib/run-integrity.mjs
-function sanitizedGitEnv(baseEnv = process.env) {
-  const out = {};
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (!/^git_/i.test(k)) out[k] = v;
-  }
-  return out;
-}
-var init_run_integrity = __esm({
-  "lib/run-integrity.mjs"() {
-    init_digest();
-    init_plugin_paths();
-  }
-});
-
-// lib/worktrees.mjs
-var NULL_HOOKS_PATH;
-var init_worktrees = __esm({
-  "lib/worktrees.mjs"() {
-    init_run_integrity();
-    NULL_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
   }
 });
 
@@ -997,6 +999,7 @@ var MAX_STREAM_LINE_BYTES, MAX_STREAM_TOTAL_BYTES, MAX_CONSECUTIVE_GARBAGE_BYTES
 var init_agy = __esm({
   "lib/agy.mjs"() {
     init_plugin_paths();
+    init_worktrees();
     init_doctor2();
     init_pools();
     init_models();

@@ -158,6 +158,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "dist/**",
         "test/fixtures/fake-agy",
         "test/agy-1-5-9-print.test.mjs",
+        "test/builder-stream-json.test.mjs",
         "test/scheduler.test.mjs"
       ],
       "rails": [
@@ -185,7 +186,9 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "maintainer-skills/modernize/scripts/audit.mjs",
         ".claude/skills/modernize/**",
         ".agents/skills/modernize/**",
+        "evals/runner.mjs",
         "evals/v13-enhancements-bench.mjs",
+        "docs/research/roadmap-agy-1.5.20-adlc-1.13.0.md",
         "dist/**",
         "test/fixtures/fake-agy",
         "test/doctor.test.mjs",

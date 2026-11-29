@@ -7,6 +7,7 @@ import {
   CACHED_MODELS_OUTPUT,
   parseAgyModelsOutput,
   auditModels,
+  buildModelsReferencePayload,
   syncModels,
 } from '../scripts/sync-models.mjs';
 import { parseAgyModels, compareModelCatalog, checkModelCatalog } from '../lib/doctor-models.mjs';
@@ -77,4 +78,32 @@ test('checkModelCatalog honors AGB_SYNC_MODELS_OFFLINE=1 with explicit offline/i
   assert.equal(withPromise.level, 'info');
   assert.match(withPromise.detail, /offline/i);
   assert.doesNotMatch(withPromise.detail, /models match/);
+});
+
+test('auditModels and buildModelsReferencePayload classify agy 1.5.20 sunset-overlap and enterprise slugs as ALIAS without polluting models.json', () => {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const live = parseAgyModelsOutput([
+      CACHED_MODELS_OUTPUT,
+      'gemini-4-argon-high\tGemini 4 Argon (High)',
+      'gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)',
+      'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
+      'gemini-3.7-flash-high\tGemini 3.7 Flash (High)',
+    ].join('\n'));
+    const audit = auditModels(live);
+    assert.equal(audit.unmappedCount, 0);
+    assert.deepEqual(audit.unmapped, []);
+    assert.deepEqual(audit.unrecognized, []);
+    assert.equal(warnings.length, 0, 'auditModels must not emit retirement stderr warnings');
+    assert.equal(audit.report.find((r) => r.slug === 'gemini-4-argon-high')?.status, 'ALIAS');
+    assert.equal(audit.report.find((r) => r.slug === 'gemini-3.7-flash-high')?.status, 'ALIAS');
+
+    const payload = buildModelsReferencePayload(live);
+    assert.equal(payload.catalog.length, ALL_MODELS.length, 'models.json catalog only emits canonical MAPPED models');
+    assert.equal(payload.catalog.every((c) => c.status === 'MAPPED'), true);
+  } finally {
+    console.warn = origWarn;
+  }
 });

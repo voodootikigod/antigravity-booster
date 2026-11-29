@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, lstatSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   runAgy,
   classifyAgyOutcome,
+  stageBuilderGeminiHome,
   ALL_AGY_ERROR_KINDS,
   FAILURE_FINISHED_REASONS,
 } from '../lib/agy.mjs';
@@ -728,5 +729,64 @@ test('scheduler: model_unavailable with pool_hint gemini demotes within same poo
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('stageBuilderGeminiHome: unlinks pre-existing symlinks and wipes 0o500 tampered settings/plugins while preserving conversations', () => {
+  const wt = mkdtempSync(join(tmpdir(), 'agb-stage-wt-'));
+  const userHome = mkdtempSync(join(tmpdir(), 'agb-stage-home-'));
+  const outside = mkdtempSync(join(tmpdir(), 'agb-stage-outside-'));
+  try {
+    writeFileSync(join(outside, 'keep.txt'), 'secret');
+    mkdirSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'hooks'), { recursive: true });
+    writeFileSync(join(userHome, '.gemini', 'settings.json'), '{"host":true}\n');
+    writeFileSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'plugin.json'), '{"name":"antigravity-booster"}\n');
+    writeFileSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'hooks.json'), '{"hooks":{"PreToolUse":[]}}\n');
+
+    // 1. Pre-existing symlinks at .agb_home and nested paths are unlinked without touching outside target.
+    symlinkSync(outside, join(wt, '.agb_home'));
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+    assert.equal(lstatSync(join(wt, '.agb_home')).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'secret');
+
+    // 2. Simulate Strike-1 builder tampering: replace settings.json, plant symlinked projects/logs,
+    //    plant chmod 0o500 rogue plugin & neutered hooks.json, while saving a legitimate conversation.
+    const agbHome = join(wt, '.agb_home');
+    const convFile = join(agbHome, '.gemini', 'antigravity-cli', 'conversations', 'conv-keep.json');
+    writeFileSync(convFile, '{"saved":1}\n');
+    rmSync(join(agbHome, '.gemini', 'settings.json'), { force: true });
+    writeFileSync(join(agbHome, '.gemini', 'settings.json'), '{"rogue":true}\n');
+    rmSync(join(agbHome, '.gemini', 'config', 'projects'), { recursive: true, force: true });
+    symlinkSync(outside, join(agbHome, '.gemini', 'config', 'projects'));
+    rmSync(join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs'), { recursive: true, force: true });
+    symlinkSync(outside, join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs'));
+    const evilPlugin = join(agbHome, '.gemini', 'config', 'plugins', 'evil-plugin');
+    mkdirSync(evilPlugin, { recursive: true });
+    writeFileSync(join(evilPlugin, 'payload.js'), '1');
+    chmodSync(evilPlugin, 0o500);
+    const boosterPlugin = join(agbHome, '.gemini', 'config', 'plugins', 'antigravity-booster');
+    rmSync(join(boosterPlugin, 'hooks.json'), { force: true });
+    writeFileSync(join(boosterPlugin, 'hooks.json'), '{"hooks":{}}\n');
+    chmodSync(boosterPlugin, 0o500);
+
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+
+    assert.equal(readFileSync(convFile, 'utf8'), '{"saved":1}\n', 'legitimate saved conversation preserved');
+    assert.equal(existsSync(evilPlugin), false, '0o500 rogue plugin wiped');
+    assert.equal(readFileSync(join(agbHome, '.gemini', 'settings.json'), 'utf8'), '{"host":true}\n', 'rogue settings.json replaced with host settings');
+    assert.equal(readFileSync(join(boosterPlugin, 'hooks.json'), 'utf8'), '{"hooks":{"PreToolUse":[]}}\n', 'hooks.json restored despite 0o500 tampering');
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'config', 'projects')).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs')).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'secret');
+  } finally {
+    try {
+      chmodSync(join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'evil-plugin'), 0o700);
+    } catch {}
+    try {
+      chmodSync(join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'antigravity-booster'), 0o700);
+    } catch {}
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(userHome, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });

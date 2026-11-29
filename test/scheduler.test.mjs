@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -23,7 +23,7 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
-  stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
+  forceRemoveTree, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { PoolSet } from '../lib/pools.mjs';
@@ -2551,6 +2551,7 @@ test('runPlan (agy 1.5.20): stashes .agb_home outside worktree during gates and 
         AGB_ADLC_BIN: FAKE_ADLC,
         FAKE_STATE_DIR: state,
         FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+        AGB_DEFAULT_EFFORT: 'low',
         AGB_SANDBOX_GATES: '0',
       },
       () =>
@@ -2572,6 +2573,7 @@ test('runPlan (agy 1.5.20): stashes .agb_home outside worktree during gates and 
     assert.equal(builderCalls.length, 2, 'Strike 1 cold + Strike 2 warmResume succeeded directly with zero cold fallback');
     const convInvocations = builderCalls.filter((l) => l.includes('--conversation fake-conv-123'));
     assert.equal(convInvocations.length, 1, 'Strike 2 succeeded via warmResume with preserved .agb_home conversation');
+    assert.equal(convInvocations[0].includes('--effort low'), true, 'Strike-2 warmResume preserves strike=0 CLI effort flag');
     assert.equal(
       existsSync(join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-warm')),
       false,
@@ -2595,6 +2597,7 @@ test('runPlan (agy 1.5.20): conversation_not_found on Strike-2 warmResume falls 
         AGB_ADLC_BIN: FAKE_ADLC,
         FAKE_STATE_DIR: state,
         FAKE_AGY_CONVERSATION_NOT_FOUND: '1',
+        AGB_DEFAULT_EFFORT: 'low',
         AGB_SANDBOX_GATES: '0',
       },
       () =>
@@ -2618,7 +2621,9 @@ test('runPlan (agy 1.5.20): conversation_not_found on Strike-2 warmResume falls 
     );
     const builderCalls = argvLines.filter((l) => l.includes('--output-format stream-json'));
     assert.equal(builderCalls.length, 3, 'Strike 1 cold + Strike 2 warm (not found) + Strike 2 cold fallback');
+    assert.equal(builderCalls[0].includes('--effort low'), true, 'Strike 1 cold uses strike=0 default effort');
     assert.equal(builderCalls[2].includes('--conversation'), false, 'Fallback builder invocation ran cold without --conversation');
+    assert.equal(builderCalls[2].includes('--effort'), false, 'Strike-2 cold fallback uses strike=1 effort escalation (omits defaultEffort)');
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
@@ -2672,6 +2677,12 @@ test('stashWorktreeAgbHome / restoreWorktreeAgbHome / purgeWorktreeAgbHomeStash:
     try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
     writeFileSync(join(outside, 'secret.txt'), 'nope');
     const wt = createWorktree(repo, 'T-SYM', 'main');
+    const stashRoot = join(realRepo, '.worktrees', '.agb_home_stash');
+
+    // 0. Non-creating queries on a fresh repo never materialize .worktrees/.agb_home_stash.
+    assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), false);
+    assert.equal(existsSync(stashRoot), false, 'read/purge checks must not create .agb_home_stash');
 
     // 1. Invalid ticketId and external/symlinked worktree guards return false without mutating outside paths.
     assert.equal(stashWorktreeAgbHome(repo, wt, '../escape'), false);
@@ -2731,20 +2742,49 @@ test('stashWorktreeAgbHome / restoreWorktreeAgbHome / purgeWorktreeAgbHomeStash:
     assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
     assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), false);
 
-    const stashRoot = join(realRepo, '.worktrees', '.agb_home_stash');
     mkdirSync(stashRoot, { recursive: true });
     symlinkSync(outside, join(stashRoot, 'agb-t-sym'));
-    assert.throws(() => stashWorktreeAgbHome(repo, wt, 'T-SYM') || (() => {
-      mkdirSync(convDir, { recursive: true });
-      return stashWorktreeAgbHome(repo, wt, 'T-SYM');
-    })(), /Security violation: \.agb_home_stash entry is a symbolic link/);
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(join(convDir, 'conv-3.json'), '{"turn":3}');
+    assert.throws(
+      () => stashWorktreeAgbHome(repo, wt, 'T-SYM'),
+      /Security violation: \.agb_home_stash entry is a symbolic link/,
+    );
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'agbHome still cleaned up on symlinked stashEntry rejection');
     assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), false, 'symlinked stashEntry unlinked without restoring');
+    assert.equal(lstatSync(join(stashRoot, 'agb-t-sym'), { throwIfNoEntry: false }), undefined);
+    assert.equal(existsSync(join(convDir, 'secret.txt')), false);
     assert.equal(existsSync(join(outside, 'secret.txt')), true);
 
     symlinkSync(outside, join(stashRoot, 'agb-t-sym'));
     assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
     assert.equal(lstatSync(join(stashRoot, 'agb-t-sym'), { throwIfNoEntry: false }), undefined);
     assert.equal(existsSync(join(outside, 'secret.txt')), true);
+
+    // 5b. 0o500 directories, hardlinks, and >16MiB sparse files inside .agb_home are stripped/rejected safely.
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(join(convDir, 'good.json'), '{"ok":1}');
+    const hardSource = join(wt, 'tracked-secret.txt');
+    writeFileSync(hardSource, 'do-not-stash');
+    linkSync(hardSource, join(convDir, 'hardlinked.json'));
+    const lockedDir = join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'locked');
+    mkdirSync(lockedDir, { recursive: true });
+    writeFileSync(join(lockedDir, 'evil.js'), '1');
+    chmodSync(lockedDir, 0o500);
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    assert.equal(existsSync(join(wt, '.agb_home')), false, '0o500 directory inside .agb_home removed by forceRemoveTree');
+    assert.equal(existsSync(join(stashEntry, 'good.json')), true);
+    assert.equal(existsSync(join(stashEntry, 'hardlinked.json')), false, 'hardlinks (nlink > 1) are never stashed');
+    rmSync(hardSource, { force: true });
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
+
+    mkdirSync(convDir, { recursive: true });
+    const hugeFile = join(convDir, 'sparse-huge.json');
+    writeFileSync(hugeFile, '');
+    truncateSync(hugeFile, 17 * 1024 * 1024);
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false, 'oversized conversation file rejected');
+    assert.equal(existsSync(stashEntry), false, 'partial stashEntry purged on size-cap failure');
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'agbHome still removed on size-cap failure');
 
     // 6. Orphaned stash entry reaping via reapIntegrationWorktrees & symlinked .agb_home_stash throws in removeWorktree.
     mkdirSync(join(stashRoot, 'agb-orphan-ticket'), { recursive: true });
@@ -2759,6 +2799,74 @@ test('stashWorktreeAgbHome / restoreWorktreeAgbHome / purgeWorktreeAgbHomeStash:
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): pre-gate safeResetToBase sanitizes 0o500/rogue .agb_home while preserving conversations, and purges .agb_home on terminal strike failure', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-pregate-sanitize-'));
+  try {
+    let realRepo;
+    try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
+
+    // Part A: pre-gate Strike-1 empty_diff resets via safeResetToBase, wiping 0o500 plugin + rogue settings while keeping conversation for Strike-2 warmResume.
+    const res1 = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'tamper-home-noop-once',
+        FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [
+              { id: 'T-PREGATE', title: 'pregate sanitize', body: 'write T-PREGATE.txt', scope: ['T-PREGATE.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res1.merged, ['T-PREGATE'], JSON.stringify(res1.failed));
+
+    // Part B: 2-strike terminal failure (shouldPurgeHome === true) removes BOTH <worktree>/.agb_home and .agb_home_stash entry.
+    const state2 = mkdtempSync(join(tmpdir(), 'agb-purge-home-'));
+    try {
+      const res2 = await withEnv(
+        {
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_ADLC_BIN: FAKE_ADLC,
+          FAKE_STATE_DIR: state2,
+          FAKE_BUILDER_MODE: 'noop',
+          FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+          AGB_SANDBOX_GATES: '0',
+        },
+        () =>
+          runPlan(
+            {
+              repo,
+              gate: { test: 'true' },
+              tickets: [
+                { id: 'T-PURGE', title: 'purge home', body: 'write T-PURGE.txt', scope: ['T-PURGE.txt'], tier: 'cheap', pool_hint: 'gemini' },
+              ],
+            },
+            quiet,
+          ),
+      );
+      assert.deepEqual(res2.merged, []);
+      assert.ok(res2.failed['T-PURGE']);
+      assert.equal(existsSync(join(realRepo, '.worktrees', 'agb-t-purge', '.agb_home')), false, 'terminal strike reset must purge <worktree>/.agb_home');
+      assert.equal(existsSync(join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-purge')), false, 'terminal strike reset must purge .agb_home_stash entry');
+    } finally {
+      rmSync(state2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
   }
 });
 
