@@ -849,6 +849,19 @@ EOF
           echo "TICKET-DONE"
         fi
         exit 0 ;;
+      advance-base-and-rail)
+        echo "did the work" > "${tid:-out}.txt"
+        echo "tampered store rail" > RAIL.txt
+        git add "${tid:-out}.txt" RAIL.txt
+        git commit --no-verify --no-gpg-sign -qm "cand with store rail"
+        git update-ref refs/heads/main HEAD
+        if [ "$output_format" = "stream-json" ]; then
+          echo '{"type":"step_update","step":1,"action":"advance-base"}'
+          echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+        else
+          echo "TICKET-DONE"
+        fi
+        exit 0 ;;
       *)
         echo "did the work" > "${tid:-out}.txt"
         if [ "$output_format" = "stream-json" ]; then

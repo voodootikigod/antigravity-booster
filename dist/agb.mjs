@@ -34807,6 +34807,27 @@ var FORBIDDEN_ATTEMPT_GIT_ENTRIES = /* @__PURE__ */ new Set([
   "remotes",
   "reftable"
 ]);
+var ALLOWED_ATTEMPT_GIT_TOP_ENTRIES = /* @__PURE__ */ new Set([
+  "HEAD",
+  "ORIG_HEAD",
+  "COMMIT_EDITMSG",
+  "MERGE_MSG",
+  "MERGE_RR",
+  "SQUASH_MSG",
+  "FETCH_HEAD",
+  "AUTO_MERGE",
+  "rr-cache",
+  "config",
+  "config.worktree",
+  "description",
+  "hooks",
+  "info",
+  "index",
+  "logs",
+  "objects",
+  "packed-refs",
+  "refs"
+]);
 function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   const gitEntry = join47(worktreePath, ".git");
   if (!existsSync44(gitEntry)) {
@@ -34851,6 +34872,9 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
       if (!rel && FORBIDDEN_ATTEMPT_GIT_ENTRIES.has(entName)) {
         throw new Error(`Security violation: forbidden git layout entry '${entName}' in attempt git database`);
       }
+      if (!rel && !ALLOWED_ATTEMPT_GIT_TOP_ENTRIES.has(entName)) {
+        throw new Error(`Security violation: unauthorized top-level git entry '${entName}' in attempt git database`);
+      }
       const childRel = rel ? `${rel}/${entName}` : entName;
       const childPath = join47(dir, entName);
       let cst;
@@ -34867,6 +34891,11 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
         gitDirStack.push({ dir: childPath, rel: childRel, st: cst });
       } else if (!cst.isFile()) {
         throw new Error(`Security violation: non-regular entry '${childRel}' found in attempt git database`);
+      } else if (childRel.startsWith("refs/heads/")) {
+        const refVal = readFileSync38(childPath, "utf8").trim();
+        if (!/^[0-9a-f]{40,64}$/i.test(refVal)) {
+          throw new Error(`Security violation: invalid loose ref '${childRel}' in attempt git database`);
+        }
       }
     }
   }
@@ -34876,7 +34905,7 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
     throw new Error(`Security violation: HEAD in attempt git database is missing or not a regular file`);
   }
   const headText = readFileSync38(headFilePath, "utf8").trim();
-  if (headText !== "ref: refs/heads/candidate" && !/^[0-9a-f]{40,64}$/i.test(headText)) {
+  if (headText !== "ref: refs/heads/candidate") {
     throw new Error(`Security violation: unauthorized HEAD target in attempt git database: ${headText}`);
   }
   const refsDir = join47(resolvedTarget, "refs");
@@ -34888,6 +34917,14 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
     for (const refNamespace of readdirSync20(refsDir)) {
       if (refNamespace !== "heads" && refNamespace !== "tags") {
         throw new Error(`Security violation: unauthorized refs/${refNamespace} namespace in attempt git database`);
+      }
+      const nsPath = join47(refsDir, refNamespace);
+      const nsSt = lstatSync27(nsPath, { throwIfNoEntry: false });
+      if (!nsSt || nsSt.isSymbolicLink() || !nsSt.isDirectory()) {
+        throw new Error(`Security violation: refs/${refNamespace} in attempt git database is not a regular directory`);
+      }
+      if (refNamespace === "tags" && readdirSync20(nsPath).length > 0) {
+        throw new Error(`Security violation: unauthorized tag in attempt git database`);
       }
     }
   }
@@ -36801,7 +36838,7 @@ Fix: ${agyCheck.fix}`);
           worktree,
           rootRepo: repo,
           testCmd: effectiveProsTestCmd,
-          base,
+          base: baseRef,
           adlcBin: runAdlcBin,
           changedFiles: resolvedChangedFiles,
           decisionEngine: plan.decisionEngine,
@@ -36845,7 +36882,7 @@ Fix: ${agyCheck.fix}`);
           model: precheckModel,
           worktree,
           rootRepo: repo,
-          base,
+          base: baseRef,
           project: finalProject,
           adlcBin: runAdlcBin,
           changedFiles: resolvedChangedFiles,
@@ -36906,7 +36943,7 @@ Fix: ${agyCheck.fix}`);
             logFile: join47(logDir, `${safeId}.jsonl`),
             worktree,
             rootRepo: repo,
-            base,
+            base: baseRef,
             project: finalProject,
             adlcBin: runAdlcBin,
             seed: runSeed,
@@ -38092,11 +38129,15 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
           throw new Error(`repo became dirty mid-run \u2014 skipping ${t.id} \u2014 uncommitted changes are left untouched, but advancing ${base} by ref update under an edited checkout would leave those edits against a moved HEAD; commit or stash them (or set AGB_ALLOW_DIRTY=1)`);
         }
         const headBefore = currentHead(repo);
+        const expectedIntegrateGitDir = ticketGitDirs.get(t.id);
+        if (expectedIntegrateGitDir) {
+          verifyWorktreeGitPointer(worktree, expectedIntegrateGitDir);
+        }
         discardProjection(worktree);
         restoreWorktreeCommittedState(worktree);
-        execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, headBefore], { cwd: worktree, env: gitEnv });
+        execFileSync19("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "update-ref", `refs/heads/${base}`, headBefore], { cwd: worktree, env: gitEnv });
         try {
-          execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rebase", base], { cwd: worktree, env: gitEnv });
+          execFileSync19("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rebase", `refs/heads/${base}`], { cwd: worktree, env: gitEnv });
         } catch (err) {
           try {
             execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "rebase", "--abort"], { cwd: worktree, env: gitEnv });
@@ -38129,6 +38170,13 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
           { cwd: repo, env: gitEnv }
         );
         const rebasedSha = execFileSync19("git", ["rev-parse", tempRef], { cwd: repo, encoding: "utf8", env: gitEnv }).trim();
+        try {
+          execFileSync19("git", ["merge-base", "--is-ancestor", headBefore, rebasedSha], { cwd: repo, env: gitEnv });
+        } catch {
+          const ancestorErr = new Error(`rebase ancestry check failed for ${t.id}: ${rebasedSha} does not descend from ${headBefore}`);
+          ancestorErr.kind = "post_merge_gate_failure";
+          throw ancestorErr;
+        }
         if (rebasedSha === headBefore) {
           const emptyErr = new Error(`anti-no-op gate failed: zero changes against baseline commit ${headBefore}`);
           emptyErr.kind = "empty_diff";
@@ -38158,7 +38206,12 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
         try {
           integrationPath = createIntegrationWorktree(repo, transactionToken, base);
           execFileSync19("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "reset", "--hard", rebasedSha], { cwd: integrationPath, env: gitEnv });
-          const postFetchScope = verifyScopeAndAntiNoOp(repo, integrationPath, headBefore, t, { commitUnstaged: false });
+          const mergeActiveRails = loadActiveRails(repo);
+          if (!mergeActiveRails.ok) {
+            throw new Error(compromiseRun(`ticket store unreadable at merge (${mergeActiveRails.error})`));
+          }
+          const mergeRails = [.../* @__PURE__ */ new Set([...t.rails ?? [], ...railGate.storeRails, ...mergeActiveRails.rails ?? []])];
+          const postFetchScope = verifyScopeAndAntiNoOp(repo, integrationPath, headBefore, { ...t, rails: mergeRails }, { commitUnstaged: false });
           if (!postFetchScope.ok) {
             const scopeErr = new Error(`post-rebase scope/containment verification failed: ${postFetchScope.error}`);
             scopeErr.kind = "post_merge_gate_failure";

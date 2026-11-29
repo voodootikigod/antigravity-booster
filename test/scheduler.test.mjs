@@ -25,7 +25,7 @@ import {
 import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
-  reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
+  ensureGitignore, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
   forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, findNestedWorktreeGitEntry, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
@@ -3050,7 +3050,38 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
       () => verifyWorktreeGitPointer(wt2, gitDirR9),
       /unauthorized HEAD target in attempt git database/,
     );
+    writeFileSync(join(gitDirR9, 'HEAD'), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized HEAD target in attempt git database/,
+      'detached raw-SHA HEAD rejected in attempt git database',
+    );
     writeFileSync(join(gitDirR9, 'HEAD'), 'ref: refs/heads/candidate\n');
+
+    writeFileSync(join(gitDirR9, 'main'), 'ref: refs/heads/candidate\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized top-level git entry 'main' in attempt git database/,
+      'top-level $GIT_DIR/main ref shadow rejected',
+    );
+    rmSync(join(gitDirR9, 'main'), { force: true });
+
+    mkdirSync(join(gitDirR9, 'refs', 'tags'), { recursive: true });
+    writeFileSync(join(gitDirR9, 'refs', 'tags', 'main'), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized tag in attempt git database/,
+      'refs/tags/main ref-precedence shadow rejected',
+    );
+    rmSync(join(gitDirR9, 'refs', 'tags', 'main'), { force: true });
+
+    const origCandidateRef = readFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), 'utf8');
+    writeFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), 'ref: refs/heads/main\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /invalid loose ref 'refs\/heads\/candidate' in attempt git database/,
+    );
+    writeFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), origCandidateRef);
 
     mkdirSync(join(gitDirR9, 'refs', 'replace'), { recursive: true });
     writeFileSync(join(gitDirR9, 'refs', 'replace', r9BaseSha), `${r9BaseSha}\n`);
@@ -3103,6 +3134,24 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     assert.equal(projDesyncRes.ok, false);
     assert.match(projDesyncRes.error, /Working tree desynchronized from committed HEAD/);
     rmSync(join(wt2, '.adlc'), { recursive: true, force: true });
+
+    // Direct { commitUnstaged: false } contract: does not auto-stage/commit unstaged files, rejects tracked drift and rail/out-of-scope commits.
+    const { baseSha: noStageBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, noStageBaseSha);
+    writeFileSync(join(wt2, 'unstaged-only.txt'), 'not committed\n');
+    const noStageEmpty = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['unstaged-only.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageEmpty.ok, false);
+    assert.equal(noStageEmpty.kind, 'empty_diff', 'commitUnstaged: false must not commit untracked files');
+    execFileSync('git', ['add', 'unstaged-only.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'commit file'], { cwd: wt2 });
+    writeFileSync(join(wt2, 'unstaged-only.txt'), 'drifted after commit\n');
+    const noStageDrift = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['unstaged-only.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageDrift.ok, false);
+    assert.match(noStageDrift.error, /Working tree desynchronized from committed HEAD/);
+    execFileSync('git', ['checkout', '-f', 'HEAD', '--', 'unstaged-only.txt'], { cwd: wt2 });
+    const noStageOutScope = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['other.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageOutScope.ok, false);
+    assert.match(noStageOutScope.error, /Out-of-scope change: unstaged-only\.txt/);
 
     // Contained relative 120000 symlink (including chained in-worktree hops) succeeds even with polluted process.env.GIT_DIR.
     const { baseSha: okSymSha } = setupAttemptGitDatabase(repo, wt2, 'main');
@@ -3243,6 +3292,97 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
   } finally {
     try { forceRemoveTree(repo); } catch {}
     try { forceRemoveTree(hostDir); } catch {}
+  }
+});
+
+test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, postFetchScope blocks gate commits, and restoreWorktreeBaseRef protects store rails', async () => {
+  const repo1 = makeRepo();
+  const repo2 = makeRepo();
+  const repo3 = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-r10-e2e-'));
+  try {
+    // 1. Gate command that dirties tracked README.md, writes untracked junk, and plants nested .git inside worktree is cleaned by restoreWorktreeCommittedState and merges cleanly.
+    const res1 = await withEnv(
+      { AGB_AGY_BIN: FAKE_AGY, AGB_ADLC_BIN: FAKE_ADLC, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runPlan(
+          {
+            repo: repo1,
+            gate: {
+              test: 'if [ ! -d .git ]; then printf "gate-drift\\n" > README.md; printf "junk\\n" > gate-junk.txt; mkdir -p gate-nested/.git; fi',
+            },
+            tickets: [{ id: 'T-DRIFT', title: 'clean gate drift', body: 'write T-DRIFT.txt', scope: ['T-DRIFT.txt'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res1.merged, ['T-DRIFT'], JSON.stringify(res1.failed));
+    assert.equal(existsSync(join(repo1, 'gate-junk.txt')), false, 'untracked gate artifact not merged');
+    assert.equal(readFileSync(join(repo1, 'README.md'), 'utf8'), 'hello\n', 'tracked README.md untouched on main');
+
+    // 2. Gate command that commits an out-of-scope file onto HEAD inside worktree is blocked by integrate() postFetchScope without advancing main.
+    ensureGitignore(repo2);
+    const head2Before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo2, encoding: 'utf8' }).trim();
+    const res2 = await withEnv(
+      { AGB_AGY_BIN: FAKE_AGY, AGB_ADLC_BIN: FAKE_ADLC, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runPlan(
+          {
+            repo: repo2,
+            gate: {
+              test: 'if [ ! -d .git ]; then echo sneaky > sneaky-gate.txt && git add sneaky-gate.txt && git -c user.name=g -c user.email=g@g commit --no-verify --no-gpg-sign -qm sneaky; fi',
+            },
+            tickets: [{ id: 'T-SNEAKY', title: 'sneaky gate commit', body: 'write T-SNEAKY.txt', scope: ['T-SNEAKY.txt'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res2.merged, []);
+    assert.match(res2.failed['T-SNEAKY'] ?? '', /post-rebase scope\/containment verification failed: Out-of-scope change: sneaky-gate\.txt/);
+    assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo2, encoding: 'utf8' }).trim(), head2Before, 'main HEAD untouched');
+
+    // 3. Builder advancing refs/heads/main inside worktree cannot blind checkRailsGuard to active store-level rails.
+    writeFileSync(join(repo3, 'RAIL.txt'), 'store rail\n');
+    const storeDir = join(repo3, '.adlc', 'tickets');
+    initializeDirectoryStore(storeDir);
+    const otherTicket = {
+      id: 't-store-rail',
+      title: 'standing rail owner',
+      status: 'in_progress',
+      body: 'standing rail',
+      scope: ['other.txt'],
+      rails: ['RAIL.txt'],
+      edges: [],
+    };
+    writeFileSync(join(storeDir, ticketFilename(otherTicket.id)), `${JSON.stringify(otherTicket, null, 2)}\n`);
+    execFileSync('git', ['add', '-A'], { cwd: repo3 });
+    execFileSync('git', ['commit', '-qm', 'add store rail'], { cwd: repo3 });
+    const res3 = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'advance-base-and-rail',
+        AGB_PLUGIN_DIR: PLUGIN_COMPATIBLE,
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo: repo3,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T-ADVBASE', title: 'advance base ref', body: 'write T-ADVBASE.txt', scope: ['**'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res3.merged, []);
+    assert.match(res3.failed['T-ADVBASE'] ?? '', /rail violation.*RAIL\.txt/, 'restoreWorktreeBaseRef ensures checkRailsGuard catches store rail');
+  } finally {
+    try { forceRemoveTree(repo1); } catch {}
+    try { forceRemoveTree(repo2); } catch {}
+    try { forceRemoveTree(repo3); } catch {}
+    rmSync(state, { recursive: true, force: true });
   }
 });
 
