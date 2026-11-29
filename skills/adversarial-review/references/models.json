@@ -24,7 +24,7 @@
     },
     {
       "slug": "gemini-4-hydrogen-xhigh",
-      "display_name": "Gemini 4 Hydrogen (Xhigh)",
+      "display_name": "Gemini 4 Hydrogen (XHigh)",
       "pool": "gemini-flash",
       "family": "gemini",
       "status": "MAPPED"
@@ -52,7 +52,7 @@
     },
     {
       "slug": "gemini-4-neon-xhigh",
-      "display_name": "Gemini 4 Neon (Xhigh)",
+      "display_name": "Gemini 4 Neon (XHigh)",
       "pool": "gemini-pro",
       "family": "gemini",
       "status": "MAPPED"

@@ -5,7 +5,7 @@ tools: [grep_search, find_by_name, view_file, list_dir]
 subagent: true
 mainAgent: false
 commandExecutionPolicy: sandbox
-model: gemini-4-neon-high
+model: inherit
 ---
 
 You are an ADLC spec auditor. Review proposed specs and tickets to ensure every acceptance criterion has a concrete verification command, explicit dependency edges, frozen rails, and unambiguous disjoint scope.

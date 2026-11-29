@@ -28,12 +28,12 @@ const AGY_429 = 'AGY_ERROR: {"code":429,"status":"RESOURCE_EXHAUSTED"}';
 // Constants
 // ---------------------------------------------------------------------------
 
-test('ALL_AGY_ERROR_KINDS is the exact frozen 17-item list', () => {
-  assert.equal(ALL_AGY_ERROR_KINDS.length, 17);
+test('ALL_AGY_ERROR_KINDS is the exact frozen 18-item list', () => {
+  assert.equal(ALL_AGY_ERROR_KINDS.length, 18);
   assert.ok(Object.isFrozen(ALL_AGY_ERROR_KINDS));
   assert.deepEqual([...ALL_AGY_ERROR_KINDS], [
     'containment_unavailable', 'stream_overflow', 'stream_corruption', 'timeout', 'spawn', 'signal',
-    'interrupted', 'model_unavailable', 'envelope_error', 'server', 'server_shutdown_error', 'cli',
+    'interrupted', 'model_unavailable', 'conversation_not_found', 'envelope_error', 'server', 'server_shutdown_error', 'cli',
     'missing_terminal_result', 'missing_structured_output', 'schema_violation', 'empty', 'unclassified',
   ]);
 });
@@ -222,6 +222,56 @@ test('classifyAgyOutcome: legacy (< 1.5.0) vs >= 1.5.0 text timeout', () => {
 
   const modernExit3 = classifyAgyOutcome({ outputFormat: 'text', code: 3, out: '', err: '[agy] print timeout after 600s' });
   assert.equal(modernExit3.kind, 'timeout');
+});
+
+test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conversation_not_found across all formats', () => {
+  const cid = '00000000-0000-0000-0000-000000000000';
+  const sj = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    terminalResult: {
+      conversation_id: cid,
+      status: 'ERROR',
+      response: '',
+      error: `conversation "${cid}" not found`,
+      finished_reason: 'error',
+    },
+  });
+  assert.equal(sj.ok, false);
+  assert.equal(sj.kind, 'conversation_not_found');
+  assert.match(sj.error, /conversation.*not found/i);
+
+  const sjStderrOnly = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+  });
+  assert.equal(sjStderrOnly.kind, 'conversation_not_found');
+
+  const jsonEnv = classifyAgyOutcome({
+    outputFormat: 'json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    envelope: { status: 'ERROR', error: `conversation "${cid}" not found`, finished_reason: 'error' },
+  });
+  assert.equal(jsonEnv.kind, 'conversation_not_found');
+
+  const textRes = classifyAgyOutcome({
+    outputFormat: 'text',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+  });
+  assert.equal(textRes.kind, 'conversation_not_found');
+
+  // Normal agent prose mentioning "conversation x not found" on a successful turn is NOT an error.
+  const normalSuccess = classifyAgyOutcome({
+    outputFormat: 'text',
+    code: 0,
+    out: `conversation "${cid}" not found in user notes`,
+  });
+  assert.equal(normalSuccess.ok, true);
+  assert.equal(normalSuccess.kind, null);
 });
 
 // ---------------------------------------------------------------------------

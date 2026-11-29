@@ -23,6 +23,7 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
+  stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { PoolSet } from '../lib/pools.mjs';
@@ -2532,6 +2533,108 @@ test('runPlan: mid-run Claude quota depletion reroutes prosecutor acquire to sam
     else process.env.AGB_POOLS_DIR = savedPoolsDir;
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): stashes .agb_home outside worktree during gates and restores saved conversation for Strike-2 warmResume', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-warm-1520-state-'));
+  const gateFlagFile = join(state, 'gate-failed-once');
+  try {
+    const gateCmd = `[ ! -e .agb_home ] || exit 99; if [ ! -f "${gateFlagFile}" ]; then : > "${gateFlagFile}"; exit 1; fi`;
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: gateCmd },
+            tickets: [
+              { id: 'T-WARM', title: 'warm resume 1.5.20', body: 'write T-WARM.txt', scope: ['T-WARM.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+
+    assert.deepEqual(report.merged, ['T-WARM']);
+    const argvLines = readFileSync(join(state, 'agy-argv-seen'), 'utf8').trim().split('\n');
+    const convInvocations = argvLines.filter((l) => l.includes('--conversation fake-conv-123'));
+    assert.equal(convInvocations.length, 1, 'Strike 2 succeeded via warmResume with preserved .agb_home conversation');
+    assert.equal(
+      existsSync(join(repo, '.worktrees', '.agb_home_stash', 'agb-t-warm')),
+      false,
+      '.agb_home_stash entry must be purged after merge',
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): conversation_not_found on Strike-2 warmResume falls back to cold prompt in same lease without burning a strike', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-conv-missing-state-'));
+  const gateFlagFile = join(state, 'gate-failed-once');
+  try {
+    const gateCmd = `if [ ! -f "${gateFlagFile}" ]; then : > "${gateFlagFile}"; exit 1; fi`;
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_AGY_CONVERSATION_NOT_FOUND: '1',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: gateCmd },
+            tickets: [
+              { id: 'T-FALLBACK', title: 'cold fallback 1.5.20', body: 'write T-FALLBACK.txt', scope: ['T-FALLBACK.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+
+    assert.deepEqual(report.merged, ['T-FALLBACK']);
+    const argvLines = readFileSync(join(state, 'agy-argv-seen'), 'utf8').trim().split('\n');
+    assert.ok(
+      argvLines.some((l) => l.includes('--conversation fake-conv-123')),
+      'Strike 2 first attempted warmResume with --conversation',
+    );
+    const builderCalls = argvLines.filter((l) => l.includes('--output-format stream-json'));
+    assert.equal(builderCalls.length, 3, 'Strike 1 cold + Strike 2 warm (not found) + Strike 2 cold fallback');
+    assert.equal(builderCalls[2].includes('--conversation'), false, 'Fallback builder invocation ran cold without --conversation');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('stashWorktreeAgbHome: unlinks symlinked .agb_home and never stashes outside targets', () => {
+  const repo = makeRepo();
+  const outside = mkdtempSync(join(tmpdir(), 'agb-outside-secret-'));
+  try {
+    writeFileSync(join(outside, 'secret.txt'), 'nope');
+    const wt = createWorktree(repo, 'T-SYM', 'main');
+    symlinkSync(outside, join(wt, '.agb_home'));
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'symlinked .agb_home was unlinked');
+    assert.equal(existsSync(join(outside, 'secret.txt')), true, 'outside target untouched');
+    assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), false);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

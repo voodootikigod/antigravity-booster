@@ -18,6 +18,8 @@ test('parseAgyModels and parseAgyModelsOutput parse cached agy models table clea
   const parsed = parseAgyModelsOutput(CACHED_MODELS_OUTPUT);
   assert.equal(parsed.length, ALL_MODELS.length);
   assert.ok(parsed.some((m) => m.slug === 'gemini-4-neon-high' && m.displayName === 'Gemini 4 Neon (High)'));
+  assert.ok(parsed.some((m) => m.slug === 'gemini-4-neon-xhigh' && m.displayName === 'Gemini 4 Neon (XHigh)'));
+  assert.ok(parsed.some((m) => m.slug === 'gemini-4-hydrogen-xhigh' && m.displayName === 'Gemini 4 Hydrogen (XHigh)'));
 });
 
 test('auditModels and compareModelCatalog report zero unmapped models on current catalog', () => {

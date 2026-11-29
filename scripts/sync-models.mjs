@@ -36,6 +36,7 @@ const DISPLAY_BY_SLUG = new Map(
     slug,
     alias
       .replace(/\b[a-z]/g, (c) => c.toUpperCase())
+      .replace(/\(Xhigh\)/g, '(XHigh)')
       .replace(/^Gpt-Oss\b/, 'GPT-OSS')
       .replace(/\b(\d+)b\b/, (_, n) => `${n}B`),
   ])

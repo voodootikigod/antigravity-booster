@@ -66,7 +66,7 @@ function tierCandidates(tier = "mid", poolHint, options) {
     return fam === poolHint;
   });
 }
-var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, PROSECUTORS, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, ROLE_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, RISK_TIERED_PROSECUTOR_CANDIDATES;
+var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, RISK_TIERED_PROSECUTOR_CANDIDATES;
 var init_models = __esm({
   "lib/models.mjs"() {
     MODELS = {
@@ -180,11 +180,6 @@ var init_models = __esm({
         "claude-opus-5-5-high"
       ])
     };
-    PROSECUTORS = {
-      gemini: "claude-sonnet-5-5-high",
-      claude: "gemini-4-neon-high",
-      "gpt-oss": "gemini-4-neon-high"
-    };
     CODE_ARL_LENSES = Object.freeze([
       "correctness_redteam",
       "security",
@@ -211,17 +206,6 @@ var init_models = __esm({
       dag_topology: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" },
       arbiter: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" }
     });
-    ROLE_MODELS = {
-      coldstart: "gemini-4-hydrogen-low",
-      premortem: "gemini-4-neon-high",
-      parallaxReader: "gemini-4-hydrogen-medium",
-      parallaxJudge: "gemini-4-neon-high",
-      brainConvert: "gemini-4-neon-high",
-      brainRepair: "gemini-4-neon-high",
-      arbiter: "gemini-4-neon-high",
-      probeDefault: "Gemini 4 Hydrogen (Low)",
-      reviewFleetAlternates: ["gemini-4-hydrogen-high", "gemini-4-neon-high"]
-    };
     runtimeState = {
       disableOrchestrator: false,
       disabledModels: null
@@ -812,11 +796,16 @@ var init_adlc_bridge = __esm({
 // lib/doctor-models.mjs
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-var execFileAsync;
+var KNOWN_COMPAT_MODEL_SLUGS, execFileAsync;
 var init_doctor_models = __esm({
   "lib/doctor-models.mjs"() {
     init_plugin_paths();
     init_models();
+    KNOWN_COMPAT_MODEL_SLUGS = Object.freeze(
+      [...Object.keys(ENTERPRISE_MODEL_ALIASES), ...Object.keys(RETIRED_MODEL_MAP)].filter(
+        (k) => k.includes("-") && !k.includes(" ")
+      )
+    );
     execFileAsync = promisify(execFile);
   }
 });
@@ -894,7 +883,7 @@ var init_decision_engine = __esm({
 // lib/doctor.mjs
 import { execFile as execFile2, execFileSync as execFileSync2, execSync, spawnSync } from "child_process";
 import { promisify as promisify2 } from "util";
-var execFileAsync2, SELFTEST_RAIL, SELFTEST_REASON, CLOUD_ENVIRONMENT_JSON, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
+var execFileAsync2, SELFTEST_RAIL, SELFTEST_REASON, CLOUD_ENVIRONMENT_JSON, AUTOMATION_TEMPLATES;
 var init_doctor2 = __esm({
   "lib/doctor.mjs"() {
     init_adlc_bridge();
@@ -904,7 +893,6 @@ var init_doctor2 = __esm({
     init_semver();
     init_doctor_models();
     init_doctor_settings();
-    init_models();
     init_worktrees();
     init_decision_engine();
     execFileAsync2 = promisify2(execFile2);
@@ -917,30 +905,6 @@ var init_doctor2 = __esm({
       null,
       2
     ) + "\n";
-    CLOUD_PROSECUTOR_AGENT_MD = `---
-name: prosecutor
-description: Cross-model refutation prosecutor evaluating candidate diffs against ticket scope and frozen rails.
-tools: [grep_search, find_by_name, view_file, list_dir]
-subagent: true
-mainAgent: false
-commandExecutionPolicy: sandbox
-model: ${PROSECUTORS.gemini}
----
-
-You are a skeptical ADLC prosecutor. Refute unverified claims of completion by auditing candidate diffs against declared ticket scope, frozen rails, edge cases, and hollow test assertions.
-`;
-    CLOUD_SPEC_LINTER_AGENT_MD = `---
-name: spec-linter
-description: ADLC P1 specification auditor verifying executable acceptance criteria and disjoint ticket scopes.
-tools: [grep_search, find_by_name, view_file, list_dir]
-subagent: true
-mainAgent: false
-commandExecutionPolicy: sandbox
-model: ${ROLE_MODELS.premortem}
----
-
-You are an ADLC specification auditor. Verify that every ticket declares disjoint scopes, explicit dependency edges, standing rails, and deterministic backticked verification commands.
-`;
     AUTOMATION_TEMPLATES = Object.freeze([
       [
         "agb-quota-resume.json",
@@ -1054,6 +1018,7 @@ var init_agy = __esm({
       "signal",
       "interrupted",
       "model_unavailable",
+      "conversation_not_found",
       "envelope_error",
       "server",
       "server_shutdown_error",

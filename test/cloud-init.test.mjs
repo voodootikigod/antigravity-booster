@@ -43,6 +43,10 @@ test('runInit({ cloud: true }) scaffolds .agents cloud pack idempotently, honors
     const prosMd = readFileSync(join(repo, '.agents', 'agents', 'prosecutor.md'), 'utf8');
     assert.match(prosMd, /subagent: true/);
     assert.match(prosMd, /commandExecutionPolicy: sandbox/);
+    assert.match(prosMd, /^model: inherit$/m);
+
+    const specLinterMd = readFileSync(join(repo, '.agents', 'agents', 'spec-linter.md'), 'utf8');
+    assert.match(specLinterMd, /^model: inherit$/m);
 
     // 3. Re-running without force preserves user edits
     writeFileSync(join(repo, '.agents', 'rules', 'adlc.md'), '# custom rule\n', 'utf8');
@@ -87,18 +91,13 @@ test('bootstrap() short-circuits immediately when ANTIGRAVITY_RESOLVING_ENVIRONM
   }
 });
 
-test('top-level agents/*.md declare Antigravity subagent frontmatter and Nov 30 model defaults', () => {
-  const expectedModels = {
-    'prosecutor.md': 'claude-sonnet-5-5-high',
-    'spec-linter.md': 'gemini-4-neon-high',
-    'fleet-scheduler.md': 'gemini-4-hydrogen-high',
-  };
-  for (const [file, model] of Object.entries(expectedModels)) {
+test('top-level agents/*.md declare Antigravity subagent frontmatter and valid inherit model tier (agy 1.5.20)', () => {
+  for (const file of ['prosecutor.md', 'spec-linter.md', 'fleet-scheduler.md']) {
     const raw = readFileSync(join(ROOT, 'agents', file), 'utf8');
     assert.match(raw, new RegExp(`^---\\nname: ${file.replace(/\.md$/, '')}\\n`));
     assert.match(raw, /^subagent: true$/m);
     assert.match(raw, /^mainAgent: false$/m);
     assert.match(raw, /^commandExecutionPolicy: sandbox$/m);
-    assert.match(raw, new RegExp(`^model: ${model}$`, 'm'));
+    assert.match(raw, /^model: inherit$/m);
   }
 });

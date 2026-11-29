@@ -1210,8 +1210,8 @@ export async function runLiveAgy159PrintAndSandboxBenchmark() {
     invalidPlanBool.some((e) => /disableOrchestrator/.test(e)),
     BRAIN_PLAN_SCHEMA?.properties?.disableOrchestrator?.type === 'boolean',
     MIN_AGY_VERSION === '1.5.17',
-    RECOMMENDED_AGY_VERSION === '1.5.17',
-    ALL_AGY_ERROR_KINDS.length === 17,
+    RECOMMENDED_AGY_VERSION === '1.5.20',
+    ALL_AGY_ERROR_KINDS.length === 18,
     FAILURE_FINISHED_REASONS.size === 9,
   ].every(Boolean);
 
