@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-11-29T15:07:18.731Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "85e5d953fe5091fc58b761926eafbe17cee8dd32a16df9656214fecac0984619",
+    "ticketHash": "c74105ee9489c9757b52c1529432c32b5ada334caeaa94bedf4327ddd29bdfcd",
+    "version": 1
+  },
   "body": "Extend lib/remote-sdk-worker.mjs with verifyAndMergeRemoteBranch and opt-in merge: true (plus verifyBranch / mergeBranch hooks) in runRemoteSdkPlan so completed remote ticket branches are sequentially verified and merged into the target branch, populating report.merged and failing closed (blocking downstream dependents) on verification or merge failure. Expand test/remote-sdk-worker.test.mjs.",
   "completed": true,
   "edges": [

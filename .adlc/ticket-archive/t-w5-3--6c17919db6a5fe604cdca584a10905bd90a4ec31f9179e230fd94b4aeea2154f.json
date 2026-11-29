@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-11-29T15:07:19.553Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "ef03ed7757a679aca53fbafdc379b1a5130dc3e8b6490286e81e7914d15c45a9",
+    "ticketHash": "e9c945a299a6e17ddba50af77a72d4a74c63d522837c9275ca0118d4782feed5",
+    "version": 1
+  },
   "body": "Add --interactive and --merge flags to COMMANDS.run and cmd === run in bin/agb.mjs, register lib/interactive-escalation.mjs in scripts/release-audit-collect.mjs, document flags in commands/agb.md and skills/agb/SKILL.md, regenerate website/generated/*, and rebuild dist/agb.mjs.",
   "completed": true,
   "edges": [],

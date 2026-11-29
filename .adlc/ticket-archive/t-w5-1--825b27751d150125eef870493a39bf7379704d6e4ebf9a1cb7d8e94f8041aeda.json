@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-11-29T15:07:17.800Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "32cad3be80dce3cf8a49e61d989cf8b3e33033b01fa831b4ed12f2a779c8bc7e",
+    "ticketHash": "2b48492f0ed5e926655b717b9522c42edd0c3d044305fe3623e1df417d5be806",
+    "version": 1
+  },
   "body": "Create lib/interactive-escalation.mjs exporting formatEscalationAlert, buildGrillMeEscalationPrompt, and runInteractiveEscalation (terminal bell + OSC title alert, structured /grill-me interview supporting retry with guidance, skip, or abort). Wire interactive and onEscalation into lib/scheduler.mjs at Strike-2 flail/failure so only the affected ticket pauses without aborting sibling tickets. Add unit and scheduler-integration tests in test/interactive-escalation.test.mjs.",
   "completed": true,
   "edges": [
