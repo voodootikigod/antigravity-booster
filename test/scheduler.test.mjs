@@ -29,6 +29,7 @@ import {
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
+import { verifyScopeAndAntiNoOp } from '../lib/scheduler-verify.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_scheduler_test_${process.pid}.json`);
@@ -2941,15 +2942,16 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     execFileSync('git', ['config', '--file', join(gitDir5, 'config'), 'core.hooksPath', paddedNull]);
     execFileSync('git', ['config', '--file', join(gitDir5, 'config.worktree'), 'core.hooksPath', paddedNull]);
     assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir5), /core\.hooksPath tampered/);
-    const baseIntegrity = snapshotRunIntegrity({ cwd: repo });
-    if (baseIntegrity.ok) {
-      const checkIntegrity = verifyRunIntegrity(baseIntegrity.snapshot, {
-        cwd: repo,
-        worktree: wt2,
-        worktreeHooksPath: process.platform === 'win32' ? 'NUL' : '/dev/null',
-      });
-      assert.equal(checkIntegrity.ok, false, 'verifyRunIntegrity rejects leading-space core.hooksPath');
-    }
+    const baseIntegrity = snapshotRunIntegrity({ cwd: repo, home: hostDir });
+    assert.equal(baseIntegrity.ok, true, baseIntegrity.error);
+    const checkIntegrity = verifyRunIntegrity(baseIntegrity.snapshot, {
+      cwd: repo,
+      home: hostDir,
+      worktree: wt2,
+      worktreeHooksPath: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    });
+    assert.equal(checkIntegrity.ok, false, 'verifyRunIntegrity rejects leading-space core.hooksPath');
+    assert.match(checkIntegrity.reasons.join(), /worktree core\.hooksPath changed/);
 
     const { gitDir: gitDir6 } = setupAttemptGitDatabase(repo, wt2, 'main');
     execFileSync('git', ['config', '--file', join(gitDir6, 'config'), '--unset-all', 'core.hooksPath']);
@@ -2961,6 +2963,26 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     const { gitDir: gitDir7 } = setupAttemptGitDatabase(repo, wt2, 'main');
     writeFileSync(join(gitDir7, 'objects', 'info', 'alternates'), `${hostDir}\n`);
     assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir7), /unauthorized objects\/info\/alternates target/);
+
+    // 3c. Round-5 core.symlinks=false + committed 120000 escaping symlink rejection.
+    const { baseSha: symBaseSha, gitDir: gitDir8 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    if (process.platform !== 'win32') {
+      execFileSync('git', ['config', '--file', join(gitDir8, 'config'), 'core.symlinks', 'false']);
+      assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir8), /core\.symlinks disabled/);
+      execFileSync('git', ['config', '--file', join(gitDir8, 'config'), 'core.symlinks', 'true']);
+    }
+    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: wt2,
+      input: join(hostDir, 'hook-runner.sh'),
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(wt2, 'sneaky.txt'), 'plain file masking 120000 index entry\n');
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blobSha},sneaky.txt`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'sneaky.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'sneaky 120000'], { cwd: wt2 });
+    const scopeRes = verifyScopeAndAntiNoOp(repo, wt2, symBaseSha, { id: 'T-DEEP', scope: ['sneaky.txt'], rails: [] });
+    assert.equal(scopeRes.ok, false, 'committed 120000 escaping symlink masked by plain worktree file must be rejected');
+    assert.match(scopeRes.error, /Physical containment escape \(committed symlink target\)/);
 
     try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
     forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));

@@ -1185,16 +1185,16 @@ test('runAgy builder: bwrap containment mounts contained external gitdir and rep
     const realRogueDir = realpathSync(rogueDir);
     const realOtherGitDir = realpathSync(otherGitDir);
 
-    // extGitDir must be bound read-write (--bind)
+    // extGitDir must be bound read-write (--bind), followed by --ro-bind submounts for hooks, info, objects/info, and alternates
     const extGitIdx = spawnedArgs.indexOf(realExtGitDir);
     assert.ok(extGitIdx >= 2, 'external gitdir must be in spawnargs');
     assert.equal(spawnedArgs[extGitIdx - 1], '--bind', 'external gitdir must be mounted --bind (read-write)');
-
-    // alternates file itself must be mounted --ro-bind so builder cannot rewrite it
-    const realAltFile = realpathSync(join(extGitDir, 'objects', 'info', 'alternates'));
-    const altFileIdx = spawnedArgs.indexOf(realAltFile);
-    assert.ok(altFileIdx >= 2, 'alternates file must be mounted read-only');
-    assert.equal(spawnedArgs[altFileIdx - 1], '--ro-bind');
+    for (const roSub of ['hooks', 'info', join('objects', 'info'), join('objects', 'info', 'alternates')]) {
+      const realRo = realpathSync(join(extGitDir, roSub));
+      const roIdx = spawnedArgs.indexOf(realRo);
+      assert.ok(roIdx > extGitIdx, `${roSub} must be mounted after external gitdir --bind`);
+      assert.equal(spawnedArgs[roIdx - 1], '--ro-bind', `${roSub} must be mounted --ro-bind`);
+    }
 
     // canonical repo .git/objects must be bound read-only (--ro-bind), rogueDir must NOT be mounted
     const altIdx = spawnedArgs.indexOf(realAltDir);
@@ -1517,9 +1517,19 @@ test('runAgy builder: seatbelt containment profile includes contained external g
     const realRogueDir = realpathSync(rogueDir);
     const realAltFile = realpathSync(join(extGitDir, 'objects', 'info', 'alternates'));
 
+    const allowExtWriteIdx = profile.indexOf(`(allow file-write* (subpath "${realExtGitDir}"))`);
     assert.ok(profile.includes(`(allow file-read* (subpath "${realExtGitDir}"))`), 'profile must allow reading external gitdir');
-    assert.ok(profile.includes(`(allow file-write* (subpath "${realExtGitDir}"))`), 'profile must allow writing external gitdir');
-    assert.ok(profile.includes(`(deny file-write* (subpath "${realAltFile}"))`), 'profile must deny writing alternates file');
+    assert.ok(allowExtWriteIdx >= 0, 'profile must allow writing external gitdir');
+    for (const denySub of [
+      realpathSync(join(extGitDir, 'hooks')),
+      realpathSync(join(extGitDir, 'info')),
+      `${realExtGitDir}/commondir`,
+      `${realExtGitDir}/objects/info`,
+      realAltFile,
+    ]) {
+      const denyIdx = profile.indexOf(`(deny file-write* (subpath "${denySub}"))`);
+      assert.ok(denyIdx > allowExtWriteIdx, `profile must deny writing ${denySub} after allow rule`);
+    }
     assert.ok(profile.includes(`(allow file-read* (subpath "${realAltDir}"))`), 'profile must allow reading canonical alternates');
     assert.equal(profile.includes(`(allow file-read* (subpath "${realRogueDir}"))`), false, 'profile must reject rogue alternates');
 
