@@ -4848,7 +4848,7 @@ function isProcessAlive(pid, expectedStartTime = null) {
   return true;
 }
 function git(repo, ...args) {
-  return execFileSync6("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=", "-c", "diff.external=", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sanitizedGitEnv() });
+  return execFileSync6("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=0", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sanitizedGitEnv() });
 }
 function ensureGitignore(repo) {
   const path6 = join19(repo, ".gitignore");
@@ -5536,8 +5536,42 @@ function removeWorktree(repo, path6, { force = false } = {}) {
 function pruneWorktrees(repo) {
   git(repo, "worktree", "prune");
 }
+function findNestedWorktreeGitEntry(worktreePath) {
+  if (!worktreePath || typeof worktreePath !== "string") return null;
+  const rootSt = lstatSync7(worktreePath, { bigint: true, throwIfNoEntry: false });
+  if (!rootSt || rootSt.isSymbolicLink() || !rootSt.isDirectory()) return null;
+  const visited = /* @__PURE__ */ new Set();
+  const stack = [{ dir: worktreePath, rel: "", st: rootSt }];
+  while (stack.length > 0) {
+    const { dir, rel, st } = stack.pop();
+    if (st.ino > 0n) {
+      const key2 = `${st.dev}:${st.ino}`;
+      if (visited.has(key2)) continue;
+      visited.add(key2);
+    }
+    let entries = [];
+    try {
+      entries = readdirSync7(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!name || name === "." || name === "..") continue;
+      if (!rel && SKIPPED_TOP_WORKTREE_DIRS.has(name)) continue;
+      const childRel = rel ? `${rel}/${name}` : name;
+      if (name === ".git") return childRel;
+      const childPath = join19(dir, name);
+      const cst = lstatSync7(childPath, { bigint: true, throwIfNoEntry: false });
+      if (!cst || cst.isSymbolicLink()) continue;
+      if (cst.isDirectory()) {
+        stack.push({ dir: childPath, rel: childRel, st: cst });
+      }
+    }
+  }
+  return null;
+}
 function branchDiff(worktree, base = "main") {
-  return git(worktree, "diff", "--no-ext-diff", "--no-textconv", `${base}...HEAD`);
+  return git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", `${base}...HEAD`);
 }
 function commitAll(worktree, message) {
   git(
@@ -5566,7 +5600,7 @@ function discardProjection(worktree, base = "HEAD") {
       }
     }
     try {
-      git(worktree, "clean", "-fd", "--", p);
+      git(worktree, "clean", "-ffd", "--", p);
     } catch {
     }
   }
@@ -5663,13 +5697,13 @@ function removeMaterializedNodeModules(worktreePath) {
 function resetToBase(worktree, base = "main") {
   git(worktree, "reset", "--hard", base);
   try {
-    git(worktree, "clean", "-fd", "-e", ".git", "-e", "AGENTS.md", "-e", ".adlc", "-e", ".adlc/**", "-e", ".agb_home", "-e", ".agb_home/**");
+    git(worktree, "clean", "-ffd", "-e", ".git", "-e", "AGENTS.md", "-e", ".adlc", "-e", ".adlc/**", "-e", ".agb_home", "-e", ".agb_home/**");
   } catch {
   }
   cleanEmptyNodeModules(worktree);
 }
 function changedFiles(worktree, base = "main") {
-  return git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--name-only", `${base}...HEAD`).split("\n").filter(Boolean);
+  return git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--name-only", `${base}...HEAD`).split("\n").filter(Boolean);
 }
 function createIntegrationWorktree(repo, token, base = "main") {
   validateWorktreeRoot(repo);
@@ -5956,7 +5990,7 @@ function syncCodegraphIndex(rootRepo, { codegraphBin = "codegraph", timeoutMs = 
     };
   }
 }
-var NULL_HOOKS_PATH, SAFE_TICKET_ID_RE, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES, MAX_CONV_FILES, MAX_CONV_DIRS, JOURNAL_PHASES;
+var NULL_HOOKS_PATH, SAFE_TICKET_ID_RE, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES, MAX_CONV_FILES, MAX_CONV_DIRS, SKIPPED_TOP_WORKTREE_DIRS, JOURNAL_PHASES;
 var init_worktrees = __esm({
   "lib/worktrees.mjs"() {
     init_run_integrity();
@@ -5966,6 +6000,7 @@ var init_worktrees = __esm({
     MAX_CONV_TOTAL_BYTES = 64 * 1024 * 1024;
     MAX_CONV_FILES = 256;
     MAX_CONV_DIRS = 64;
+    SKIPPED_TOP_WORKTREE_DIRS = /* @__PURE__ */ new Set([".git", ".agb_home", ".adlc", ".booster", "node_modules", ".worktrees"]);
     JOURNAL_PHASES = {
       PREPARED: "PREPARED",
       GATES_PASSED: "GATES_PASSED",
@@ -22456,13 +22491,17 @@ import { execFileSync as execFileSync15 } from "node:child_process";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
 import path2, { join as join38, resolve as resolve22 } from "node:path";
 function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
+  const nestedGit = findNestedWorktreeGitEntry(worktreePath);
+  if (nestedGit) {
+    return { ok: false, kind: "scope_violation", error: `Physical containment escape (nested .git repository rejected): ${nestedGit}` };
+  }
   const gitEnv = sanitizedGitEnv();
-  const g = (cwd, ...args) => execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "diff.external=", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
-  const statusOut = execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "status", "--porcelain=v1", "-z"], { cwd: worktreePath, env: gitEnv });
+  const g = (cwd, ...args) => execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=0", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
+  const statusOut = execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "status", "--porcelain=v1", "--ignore-submodules=dirty", "-z"], { cwd: worktreePath, env: gitEnv });
   if (statusOut.length > 0) {
     execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "add", "-A", "--", ":(exclude)AGENTS.md", ":(exclude).adlc/tickets", ":(exclude).agb_home", ":(exclude).agb_home/**"], { cwd: worktreePath, env: gitEnv });
     try {
-      execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "commit", "--no-verify", "--no-gpg-sign", "-q", "-m", "agb: candidate attempt commit"], { cwd: worktreePath, env: gitEnv });
+      execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "commit", "--no-verify", "--no-gpg-sign", "-q", "-m", "agb: candidate attempt commit"], { cwd: worktreePath, env: gitEnv });
     } catch {
     }
   }
@@ -22472,12 +22511,12 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   }
   const diffTreeBuf = execFileSync15(
     "git",
-    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "diff-tree", "-r", "--name-status", "-M", "-C", "-z", baseRefSha, "HEAD"],
+    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "diff-tree", "-r", "--name-status", "-M", "-C", "-z", baseRefSha, "HEAD"],
     { cwd: worktreePath, env: gitEnv }
   );
   const rawModeBuf = execFileSync15(
     "git",
-    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "diff-tree", "-r", "--no-renames", "-z", baseRefSha, "HEAD"],
+    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "diff-tree", "-r", "--no-renames", "-z", baseRefSha, "HEAD"],
     { cwd: worktreePath, env: gitEnv }
   );
   const committedTreeModes = /* @__PURE__ */ new Map();
@@ -22547,7 +22586,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
         }
       } else {
         const treeEntry = committedTreeModes.get(p);
-        if (treeEntry?.newMode === "160000" && treeEntry.oldMode !== "160000") {
+        if (treeEntry?.newMode === "160000") {
           return { ok: false, kind: "scope_violation", error: `Physical containment escape (submodule gitlink rejected): ${p}` };
         }
         if (treeEntry?.newMode === "120000") {
@@ -22555,7 +22594,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
           try {
             committedTarget = execFileSync15(
               "git",
-              ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "cat-file", "blob", treeEntry.newSha],
+              ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "cat-file", "blob", treeEntry.newSha],
               { cwd: worktreePath, encoding: "utf8", env: gitEnv }
             );
           } catch (err) {
@@ -22566,7 +22605,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
           }
           const resolvedBlobTarget = resolve22(path2.dirname(join38(realWorktree, p)), committedTarget);
           if (!resolvedBlobTarget.startsWith(realWorktree + path2.sep) && resolvedBlobTarget !== realWorktree) {
-            return { ok: false, kind: "scope_violation", error: `Physical containment escape (committed symlink target): ${p} -> ${committedTarget}` };
+            return { ok: false, kind: "scope_violation", error: `Physical containment escape (symlink target): ${p} -> ${committedTarget}` };
           }
           let realBlobTarget;
           try {
@@ -22575,7 +22614,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
             return { ok: false, kind: "scope_violation", error: `Dangling symlink rejected: ${p} -> ${committedTarget}` };
           }
           if (!realBlobTarget.startsWith(realWorktree + path2.sep) && realBlobTarget !== realWorktree) {
-            return { ok: false, kind: "scope_violation", error: `Physical containment escape (committed symlink target): ${p} -> ${committedTarget}` };
+            return { ok: false, kind: "scope_violation", error: `Physical containment escape (symlink target): ${p} -> ${committedTarget}` };
           }
         }
         const fullPath = join38(worktreePath, p);
@@ -23179,7 +23218,7 @@ async function runDeterministicAutofixNode({
   const cleanIgnoredAndUntracked = () => {
     execFileSync15(
       "git",
-      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "clean", "-fdx", "--", ...AUTOFIX_CLEAN_EXCLUDES],
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "clean", "-ffdx", "--", ...AUTOFIX_CLEAN_EXCLUDES],
       { cwd: worktreePath, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
     );
   };
@@ -23187,7 +23226,7 @@ async function runDeterministicAutofixNode({
     try {
       execFileSync15(
         "git",
-        ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "reset", "--hard", preAutofixSha],
+        ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "reset", "--hard", preAutofixSha],
         { cwd: worktreePath, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
       );
       cleanIgnoredAndUntracked();
@@ -23252,12 +23291,12 @@ async function runDeterministicAutofixNode({
   try {
     execFileSync15(
       "git",
-      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "reset", "-q", preAutofixSha, "--", "."],
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "reset", "-q", preAutofixSha, "--", "."],
       { cwd: worktreePath, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
     );
     const statusBuf = execFileSync15(
       "git",
-      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "status", "--porcelain=v1", "-z", "-uall"],
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=0", "status", "--porcelain=v1", "--ignore-submodules=dirty", "-z", "-uall"],
       { cwd: worktreePath, env: gitEnv }
     );
     const statusEntries = parsePorcelainZ(statusBuf);
@@ -23369,6 +23408,7 @@ var init_scheduler_verify = __esm({
     init_adlc_tool();
     init_gates();
     init_run_integrity();
+    init_worktrees();
     init_adlc_bridge();
     init_plugin_paths();
     init_context_slice();
@@ -34512,7 +34552,7 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
       throw new Error(`Failed to purge previous attempt git database: ${gitDir}`);
     }
   }
-  mkdirSync25(gitDir, { recursive: true });
+  mkdirSync25(gitDir, { mode: 448 });
   execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "init", "-q", "--bare", "--template=", "-b", "candidate", gitDir], { env: gitEnv });
   const altDir = join47(gitDir, "objects", "info");
   mkdirSync25(altDir, { recursive: true });
@@ -34727,6 +34767,10 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   }
   if (hp !== NULL_HOOKS_PATH5) {
     throw new Error(`Security violation: core.hooksPath tampered with: ${JSON.stringify(hp)}`);
+  }
+  const nestedGit = findNestedWorktreeGitEntry(worktreePath);
+  if (nestedGit) {
+    throw new Error(`Security violation: nested .git repository found inside worktree: ${nestedGit}`);
   }
   return true;
 }
@@ -35139,8 +35183,9 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       GIT_COMMON_DIR: tmpGitView
     };
     const chunks = [];
+    let hasStagedGitlink = false;
     try {
-      const trackedDiff = execFileSync19(
+      const stageOut = execFileSync19(
         "git",
         [
           "-c",
@@ -35148,26 +35193,53 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
           "-c",
           "core.fsmonitor=",
           "-c",
-          "diff.external=",
+          "submodule.recurse=0",
           "--git-dir",
           tmpGitView,
-          "--work-tree",
-          realWorkTree,
-          "diff",
-          "--no-ext-diff",
-          "--no-textconv",
-          baseRef,
-          "--",
-          ".",
-          ":(exclude)AGENTS.md",
-          ":(exclude).adlc/tickets",
-          ":(exclude).agb_home",
-          ":(exclude).agb_home/**"
+          "ls-files",
+          "--stage",
+          "-z"
         ],
         { cwd: realWorkTree, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
       );
-      if (trackedDiff) chunks.push(trackedDiff);
+      hasStagedGitlink = stageOut.split("\0").some((rec) => rec.startsWith("160000 "));
     } catch {
+      hasStagedGitlink = true;
+    }
+    if (!hasStagedGitlink) {
+      try {
+        const trackedDiff = execFileSync19(
+          "git",
+          [
+            "-c",
+            `core.hooksPath=${NULL_HOOKS_PATH5}`,
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "diff.external=",
+            "-c",
+            "submodule.recurse=0",
+            "--git-dir",
+            tmpGitView,
+            "--work-tree",
+            realWorkTree,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            baseRef,
+            "--",
+            ".",
+            ":(exclude)AGENTS.md",
+            ":(exclude).adlc/tickets",
+            ":(exclude).agb_home",
+            ":(exclude).agb_home/**"
+          ],
+          { cwd: realWorkTree, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
+        );
+        if (trackedDiff) chunks.push(trackedDiff);
+      } catch {
+      }
     }
     try {
       const untrackedOut = execFileSync19(
@@ -35179,6 +35251,8 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
           "core.fsmonitor=",
           "-c",
           "diff.external=",
+          "-c",
+          "submodule.recurse=0",
           "--git-dir",
           tmpGitView,
           "--work-tree",

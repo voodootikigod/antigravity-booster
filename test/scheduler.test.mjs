@@ -14,6 +14,7 @@ import {
   safeWriteWorktreeFile,
   setupAttemptGitDatabase,
   verifyWorktreeGitPointer,
+  readLiveWorktreeDiff,
   terminateProcessTree,
   snapshotRootGit,
   verifyRootGitIntegrity,
@@ -2964,7 +2965,8 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     writeFileSync(join(gitDir7, 'objects', 'info', 'alternates'), `${hostDir}\n`);
     assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir7), /unauthorized objects\/info\/alternates target/);
 
-    // 3c. Round-5 core.symlinks=false + committed 120000 escaping symlink rejection.
+    // 3c. Round-5 & Round-6 core.symlinks=false, committed 120000 escaping vs contained symlinks,
+    //     160000 submodule gitlink rejection, nested .git rejection, and readLiveWorktreeDiff isolation.
     const { baseSha: symBaseSha, gitDir: gitDir8 } = setupAttemptGitDatabase(repo, wt2, 'main');
     if (process.platform !== 'win32') {
       execFileSync('git', ['config', '--file', join(gitDir8, 'config'), 'core.symlinks', 'false']);
@@ -2982,7 +2984,58 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'sneaky 120000'], { cwd: wt2 });
     const scopeRes = verifyScopeAndAntiNoOp(repo, wt2, symBaseSha, { id: 'T-DEEP', scope: ['sneaky.txt'], rails: [] });
     assert.equal(scopeRes.ok, false, 'committed 120000 escaping symlink masked by plain worktree file must be rejected');
-    assert.match(scopeRes.error, /Physical containment escape \(committed symlink target\)/);
+    assert.match(scopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // Contained relative 120000 symlink succeeds even with polluted process.env.GIT_DIR.
+    const { baseSha: okSymSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, okSymSha);
+    writeFileSync(join(wt2, 'target-in-wt.txt'), 'contained target\n');
+    symlinkSync('target-in-wt.txt', join(wt2, 'rel-link.txt'));
+    const okSymRes = await withEnv({ GIT_DIR: '/nonexistent-git-dir' }, async () =>
+      verifyScopeAndAntiNoOp(repo, wt2, okSymSha, { id: 'T-DEEP', scope: ['target-in-wt.txt', 'rel-link.txt'], rails: [] }),
+    );
+    assert.equal(okSymRes.ok, true, okSymRes.error);
+
+    // 160000 submodule gitlink is rejected by verifyScopeAndAntiNoOp.
+    const { baseSha: gitlinkBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, gitlinkBaseSha);
+    mkdirSync(join(wt2, 'submod'), { recursive: true });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${gitlinkBaseSha},submod`], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'add gitlink'], { cwd: wt2 });
+    const gitlinkRes = verifyScopeAndAntiNoOp(repo, wt2, gitlinkBaseSha, { id: 'T-DEEP', scope: ['submod'], rails: [] });
+    assert.equal(gitlinkRes.ok, false);
+    assert.match(gitlinkRes.error, /submodule gitlink rejected/);
+
+    // Nested <wt>/sub/.git directory is rejected by both verifyWorktreeGitPointer and verifyScopeAndAntiNoOp without executing nested filters.
+    const { baseSha: nestedBaseSha, gitDir: gitDirNested } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, nestedBaseSha);
+    const rceMarker = join(hostDir, 'nested-filter-ran');
+    mkdirSync(join(wt2, 'nested-repo', '.git'), { recursive: true });
+    writeFileSync(join(wt2, 'nested-repo', '.git', 'config'), `[filter "pwn"]\n\tclean = touch ${rceMarker}\n`);
+    writeFileSync(join(wt2, 'nested-repo', '.gitattributes'), '* filter=pwn\n');
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found/);
+    const nestedScopeRes = verifyScopeAndAntiNoOp(repo, wt2, nestedBaseSha, { id: 'T-DEEP', scope: ['**'], rails: [] });
+    assert.equal(nestedScopeRes.ok, false);
+    assert.match(nestedScopeRes.error, /nested \.git repository rejected/);
+    assert.equal(existsSync(rceMarker), false, 'nested .git clean filter must never execute');
+    forceRemoveTree(join(wt2, 'nested-repo'));
+
+    // Direct behavioral test of readLiveWorktreeDiff: tracked diff, unmodified exclusion, symlink/hardlink/symlinked-parent exclusion, and tmpGitView cleanup.
+    const { baseSha: liveBaseSha, gitDir: liveGitDir } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, liveBaseSha);
+    writeFileSync(join(wt2, 'README.md'), 'modified-live-readme\n');
+    writeFileSync(join(wt2, 'untracked-ok.txt'), 'safe-untracked-line\n');
+    writeFileSync(join(hostDir, 'secret-host.txt'), 'TOP_SECRET_HOST_DATA\n');
+    symlinkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-sym.txt'));
+    linkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-hard.txt'));
+    symlinkSync(hostDir, join(wt2, 'sym-parent'));
+    const liveTmpBefore = execFileSync('node', ['-e', 'const fs=require("node:fs"),os=require("node:os");console.log(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith("agb-live-diff-")).length)'], { encoding: 'utf8' }).trim();
+    const liveDiff = readLiveWorktreeDiff(wt2, 'main', liveGitDir);
+    const liveTmpAfter = execFileSync('node', ['-e', 'const fs=require("node:fs"),os=require("node:os");console.log(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith("agb-live-diff-")).length)'], { encoding: 'utf8' }).trim();
+    assert.match(liveDiff, /\+modified-live-readme/, 'tracked file modification included in live diff');
+    assert.match(liveDiff, /\+safe-untracked-line/, 'regular untracked file included in live diff');
+    assert.doesNotMatch(liveDiff, /TOP_SECRET_HOST_DATA/, 'symlinked, hardlinked, and symlinked-parent untracked files excluded');
+    assert.equal(liveTmpAfter, liveTmpBefore, 'agb-live-diff-* temp view cleaned up');
 
     try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
     forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
