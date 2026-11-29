@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { runAdlcTool } from '../lib/adlc-tool.mjs';
+import { runAdlcTool, scrubDeterministicAdlcEnv } from '../lib/adlc-tool.mjs';
 import { applyModelRouterTiers } from '../lib/plan.mjs';
 import { applyMergeForecast } from '../lib/preflight.mjs';
 import { runHollowTest } from '../lib/prosecute.mjs';
@@ -335,4 +335,47 @@ test('runAdlcTool: forwards wrapCommand to execFileAuthenticatedAdlc', async () 
     assert.equal(res.parsed.wrapped, true);
     assert.deepEqual(res.parsed.args, ['hollow-test', '--json']);
   });
+});
+
+test('runAdlcTool & scrubDeterministicAdlcEnv: strips secret keys on 0-LLM tools while preserving consensus-fix env and GIT_NO_REPLACE_OBJECTS', async () => {
+  const scrubbed = scrubDeterministicAdlcEnv({
+    PATH: '/usr/bin',
+    OPENAI_API_KEY: 'sk-secret',
+    GITHUB_TOKEN: 'ghp-secret',
+    AWS_SECRET_ACCESS_KEY: 'aws-secret',
+    CUSTOM_SERVICE_PASSWORD: 'pw',
+    AGB_CUSTOM_FLAG: 'keep',
+  });
+  assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(scrubbed.AGB_CUSTOM_FLAG, 'keep');
+  assert.equal(scrubbed.GIT_NO_REPLACE_OBJECTS, 'yes');
+  assert.equal(scrubbed.OPENAI_API_KEY, undefined);
+  assert.equal(scrubbed.GITHUB_TOKEN, undefined);
+  assert.equal(scrubbed.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.equal(scrubbed.CUSTOM_SERVICE_PASSWORD, undefined);
+
+  const prevKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-live-secret';
+  try {
+    await withFakeAdlc(`
+      console.log(JSON.stringify({
+        hasOpenAi: Boolean(process.env.OPENAI_API_KEY),
+        noReplace: process.env.GIT_NO_REPLACE_OBJECTS,
+      }));
+      process.exit(0);
+    `, async ({ adlcBin }) => {
+      const ht = await runAdlcTool({ tool: 'hollow-test', adlcBin, cwd: REPO_ROOT });
+      assert.equal(ht.ok, true);
+      assert.equal(ht.parsed.hasOpenAi, false, 'hollow-test must not inherit OPENAI_API_KEY');
+      assert.equal(ht.parsed.noReplace, 'yes');
+
+      const cf = await runAdlcTool({ tool: 'consensus-fix', adlcBin, cwd: REPO_ROOT });
+      assert.equal(cf.ok, true);
+      assert.equal(cf.parsed.hasOpenAi, true, 'consensus-fix preserves LLM API keys');
+      assert.equal(cf.parsed.noReplace, 'yes');
+    });
+  } finally {
+    if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevKey;
+  }
 });

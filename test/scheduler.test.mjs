@@ -30,7 +30,7 @@ import {
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
-import { verifyScopeAndAntiNoOp } from '../lib/scheduler-verify.mjs';
+import { verifyScopeAndAntiNoOp, wrapConsensusGateCommand } from '../lib/scheduler-verify.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_scheduler_test_${process.pid}.json`);
@@ -3378,6 +3378,54 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
     );
     assert.deepEqual(res3.merged, []);
     assert.match(res3.failed['T-ADVBASE'] ?? '', /rail violation.*RAIL\.txt/, 'restoreWorktreeBaseRef ensures checkRailsGuard catches store rail');
+
+    // 4. Round-11 hardening: committed node_modules/typescript is rejected by verifyScopeAndAntiNoOp,
+    //    nested/spoofed node_modules in worktree is purged by restoreWorktreeCommittedState/resetToBase,
+    //    and wrapConsensusGateCommand({ readOnlyWorktree: true }) mounts worktree read-only.
+    const wtNm = createWorktree(repo1, 'T-NM', 'main');
+    const { baseSha: nmBaseSha } = setupAttemptGitDatabase(repo1, wtNm, 'main');
+    mkdirSync(join(wtNm, 'src', 'node_modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wtNm, 'src', 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    execFileSync('git', ['add', '-f', 'src/node_modules/typescript/index.js'], { cwd: wtNm });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-qm', 'sneaky typescript'], { cwd: wtNm });
+    const nmScopeRes = verifyScopeAndAntiNoOp(repo1, wtNm, nmBaseSha, { id: 'T-NM', scope: ['src/**'], rails: [] });
+    assert.equal(nmScopeRes.ok, false);
+    assert.match(nmScopeRes.error, /committed node_modules rejected.*src\/node_modules\/typescript\/index\.js/);
+
+    mkdirSync(join(wtNm, 'node_modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wtNm, 'node_modules', '.agb-materialized'), 'spoof\n');
+    writeFileSync(join(wtNm, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    resetToBase(wtNm, nmBaseSha);
+    assert.equal(existsSync(join(wtNm, 'src', 'node_modules')), false, 'resetToBase purges nested src/node_modules');
+    assert.equal(existsSync(join(wtNm, 'node_modules')), false, 'resetToBase purges spoofed root node_modules');
+
+    const fakeBin = mkdtempSync(join(tmpdir(), 'agb-r11-bwrap-'));
+    const sbxDir = mkdtempSync(join(tmpdir(), 'agb-r11-sbx-'));
+    try {
+      const bwrapPath = join(fakeBin, 'bwrap');
+      writeFileSync(bwrapPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const envWithBwrap = { PATH: `${fakeBin}:${process.env.PATH}` };
+      const realWtNm = realpathSync(wtNm);
+      const roLinux = wrapConsensusGateCommand('npm test', wtNm, {
+        env: envWithBwrap,
+        plat: 'linux',
+        sandboxTmpDir: sbxDir,
+        readOnlyWorktree: true,
+      });
+      assert.equal(roLinux.ok, true);
+      assert.match(roLinux.cmd, new RegExp(`'--ro-bind' '${realWtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
+      const roDarwin = wrapConsensusGateCommand('npm test', wtNm, {
+        env: envWithBwrap,
+        plat: 'darwin',
+        sandboxTmpDir: sbxDir,
+        readOnlyWorktree: true,
+      });
+      assert.equal(roDarwin.ok, true);
+      assert.match(readFileSync(join(sbxDir, 'gate.sb'), 'utf8'), new RegExp(`\\(deny file-write\\* \\(subpath "${realWtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\)\\)`));
+    } finally {
+      rmSync(fakeBin, { recursive: true, force: true });
+      rmSync(sbxDir, { recursive: true, force: true });
+    }
   } finally {
     try { forceRemoveTree(repo1); } catch {}
     try { forceRemoveTree(repo2); } catch {}
