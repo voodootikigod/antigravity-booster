@@ -4848,7 +4848,11 @@ function isProcessAlive(pid, expectedStartTime = null) {
   return true;
 }
 function git(repo, ...args) {
-  return execFileSync6("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sanitizedGitEnv() });
+  return execFileSync6(
+    "git",
+    ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", ...args],
+    { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" } }
+  );
 }
 function ensureGitignore(repo) {
   const path6 = join19(repo, ".gitignore");
@@ -5636,7 +5640,7 @@ function commitAll(worktree, message) {
   );
   const staged = git(worktree, "diff", "--cached", "--name-only");
   if (!staged.trim()) return false;
-  git(worktree, "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", message);
+  git(worktree, "-c", "user.name=agb-builder", "-c", "user.email=agb@local", "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", message);
   return true;
 }
 function discardProjection(worktree, base = "HEAD") {
@@ -18899,7 +18903,7 @@ async function runAdlcTool({
     res = await execFileAuthenticatedAdlc(
       adlcBin,
       [tool, ...args],
-      { cwd, timeout: timeoutMs, maxBuffer },
+      { cwd, timeout: timeoutMs, maxBuffer, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "yes" } },
       { repo: repo ?? cwd, wrapCommand }
     );
   } catch (err) {
@@ -22541,21 +22545,23 @@ import { existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdi
 import { execFileSync as execFileSync15 } from "node:child_process";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
 import path2, { join as join38, resolve as resolve22 } from "node:path";
-function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
+function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commitUnstaged = true } = {}) {
   const nestedGit = findNestedWorktreeGitEntry(worktreePath);
   if (nestedGit) {
     return { ok: false, kind: "scope_violation", error: `Physical containment escape (nested .git repository rejected): ${nestedGit}` };
   }
-  const gitEnv = sanitizedGitEnv();
-  const g = (cwd, ...args) => execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
-  const statusOut = execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "status", "--porcelain=v1", "--ignore-submodules=all", "-z"], { cwd: worktreePath, env: gitEnv });
-  if (statusOut.length > 0) {
-    execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "add", "-A", "--", ":(exclude)AGENTS.md", ":(exclude).adlc/tickets", ":(exclude).agb_home", ":(exclude).agb_home/**"], { cwd: worktreePath, env: gitEnv });
-    const stagedOut = g(worktreePath, "diff", "--cached", "--name-only");
-    if (stagedOut) {
-      try {
-        execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", "agb: candidate attempt commit"], { cwd: worktreePath, env: gitEnv });
-      } catch {
+  const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
+  const g = (cwd, ...args) => execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
+  if (commitUnstaged) {
+    const statusOut = execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "status", "--porcelain=v1", "--ignore-submodules=all", "-z"], { cwd: worktreePath, env: gitEnv });
+    if (statusOut.length > 0) {
+      execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "add", "-A", "--", ":(exclude)AGENTS.md", ":(exclude).adlc/tickets", ":(exclude).agb_home", ":(exclude).agb_home/**"], { cwd: worktreePath, env: gitEnv });
+      const stagedOut = g(worktreePath, "diff", "--cached", "--name-only");
+      if (stagedOut) {
+        try {
+          execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "-c", "user.name=agb-builder", "-c", "user.email=agb@local", "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", "agb: candidate attempt commit"], { cwd: worktreePath, env: gitEnv });
+        } catch {
+        }
       }
     }
   }
@@ -22565,12 +22571,12 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   }
   const diffTreeBuf = execFileSync15(
     "git",
-    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "diff-tree", "-r", "--name-status", "-M", "-C", "-z", baseRefSha, "HEAD"],
+    ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "diff-tree", "-r", "--name-status", "-M", "-C", "-z", baseRefSha, "HEAD"],
     { cwd: worktreePath, env: gitEnv }
   );
   const rawModeBuf = execFileSync15(
     "git",
-    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "diff-tree", "-r", "--no-renames", "-z", baseRefSha, "HEAD"],
+    ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "diff-tree", "-r", "--no-renames", "-z", baseRefSha, "HEAD"],
     { cwd: worktreePath, env: gitEnv }
   );
   const committedTreeModes = /* @__PURE__ */ new Map();
@@ -22618,12 +22624,12 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   let headSymlinks = null;
   let headAllPaths = null;
   const symlinkBlobCache = /* @__PURE__ */ new Map();
-  const isAbsoluteSymlinkTarget = (t) => path2.isAbsolute(t) || t.startsWith("/") || t.startsWith("\\") || /^[a-zA-Z]:/.test(t);
+  const isDisallowedSymlinkSyntax = (t) => path2.isAbsolute(t) || t.startsWith("/") || t.includes("\\") || /^[a-zA-Z]:/.test(t);
   const readHeadSymlinkBlob = (sha) => {
     if (symlinkBlobCache.has(sha)) return symlinkBlobCache.get(sha);
     const target = execFileSync15(
       "git",
-      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "cat-file", "blob", sha],
+      ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "cat-file", "blob", sha],
       { cwd: worktreePath, encoding: "utf8", env: gitEnv }
     );
     symlinkBlobCache.set(sha, target);
@@ -22635,7 +22641,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
     headAllPaths = /* @__PURE__ */ new Set();
     const lsOut = execFileSync15(
       "git",
-      ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-tree", "-r", "-t", "-z", "HEAD"],
+      ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-tree", "-r", "-t", "-z", "HEAD"],
       { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
     );
     for (const lRec of lsOut.split("\0")) {
@@ -22654,12 +22660,12 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
     if (!initialTarget || initialTarget.includes("\0")) {
       return { ok: false, error: `Invalid committed symlink target: ${entryPath}` };
     }
-    if (isAbsoluteSymlinkTarget(initialTarget)) {
+    if (isDisallowedSymlinkSyntax(initialTarget)) {
       return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
     }
     ensureHeadTreeState();
     const curSegments = entryPath.split("/").slice(0, -1).filter(Boolean);
-    const pending = initialTarget.replace(/\\/g, "/").split("/");
+    const pending = initialTarget.split("/");
     let hops = 1;
     while (pending.length > 0) {
       const seg = pending.shift();
@@ -22687,11 +22693,11 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
         if (!nextTarget || nextTarget.includes("\0")) {
           return { ok: false, error: `Invalid committed symlink target: ${candidateRel}` };
         }
-        if (isAbsoluteSymlinkTarget(nextTarget)) {
+        if (isDisallowedSymlinkSyntax(nextTarget)) {
           return { ok: false, error: `Physical containment escape (symlink target): ${entryPath} -> ${initialTarget}` };
         }
         curSegments.pop();
-        pending.unshift(...nextTarget.replace(/\\/g, "/").split("/"));
+        pending.unshift(...nextTarget.split("/"));
       }
     }
     const finalRel = curSegments.join("/");
@@ -22787,14 +22793,13 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   }
   const indexFlagsOut = execFileSync15(
     "git",
-    ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-files", "-v", "-z"],
+    ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "ls-files", "-v", "-z"],
     { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
   );
   for (const fRec of indexFlagsOut.split("\0")) {
     if (!fRec) continue;
     const tag = fRec[0];
     const flaggedPath = fRec.slice(2);
-    if (isExcludedProjectionPath(flaggedPath)) continue;
     if (tag === "S" || tag >= "a" && tag <= "z") {
       return {
         ok: false,
@@ -22806,6 +22811,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
   const wtDriftOut = execFileSync15(
     "git",
     [
+      "--no-replace-objects",
       "-c",
       `core.hooksPath=${NULL_HOOKS_PATH3}`,
       "-c",
@@ -22826,7 +22832,9 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket) {
       ":(exclude)AGENTS.md",
       ":(exclude).adlc/tickets",
       ":(exclude).agb_home",
-      ":(exclude).agb_home/**"
+      ":(exclude).agb_home/**",
+      ":(exclude)node_modules",
+      ":(exclude)node_modules/**"
     ],
     { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
   );
@@ -23376,8 +23384,8 @@ async function runDeterministicAutofixNode({
       error: "refusing to execute gate.autofix directly in root repository"
     };
   }
-  const gitEnv = sanitizedGitEnv();
-  const g = (cwd, ...args) => execFileSync15("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, ...args], {
+  const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
+  const g = (cwd, ...args) => execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, ...args], {
     cwd,
     encoding: "utf8",
     env: gitEnv
@@ -34785,7 +34793,6 @@ var SAFE_ATTEMPT_GIT_CONFIG_KEYS = /* @__PURE__ */ new Set([
   "core.hookspath",
   "extensions.worktreeconfig",
   "extensions.objectformat",
-  "extensions.refstorage",
   "user.name",
   "user.email",
   "commit.gpgsign",
@@ -34797,7 +34804,8 @@ var FORBIDDEN_ATTEMPT_GIT_ENTRIES = /* @__PURE__ */ new Set([
   "modules",
   "worktrees",
   "branches",
-  "remotes"
+  "remotes",
+  "reftable"
 ]);
 function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   const gitEntry = join47(worktreePath, ".git");
@@ -34819,16 +34827,82 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   if (resolvedTarget !== resolvedExpected) {
     throw new Error(`Security violation: worktree .git pointer at ${gitEntry} redirected to ${resolvedTarget}, expected ${resolvedExpected}`);
   }
-  const targetDirSt = lstatSync27(resolvedTarget, { throwIfNoEntry: false });
+  const targetDirSt = lstatSync27(resolvedTarget, { bigint: true, throwIfNoEntry: false });
   if (!targetDirSt || targetDirSt.isSymbolicLink() || !targetDirSt.isDirectory()) {
     throw new Error(`Security violation: attempt git database at ${resolvedTarget} is not a regular directory`);
   }
-  for (const topEnt of readdirSync20(resolvedTarget)) {
-    if (FORBIDDEN_ATTEMPT_GIT_ENTRIES.has(topEnt)) {
-      throw new Error(`Security violation: forbidden git layout entry '${topEnt}' in attempt git database`);
+  const visitedGitDirs = /* @__PURE__ */ new Set();
+  const gitDirStack = [{ dir: resolvedTarget, rel: "", st: targetDirSt }];
+  while (gitDirStack.length > 0) {
+    const { dir, rel, st } = gitDirStack.pop();
+    if (st.ino > 0n) {
+      const inoKey = `${st.dev}:${st.ino}`;
+      if (visitedGitDirs.has(inoKey)) continue;
+      visitedGitDirs.add(inoKey);
     }
-    if (lstatSync27(join47(resolvedTarget, topEnt), { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(`Security violation: symbolic link '${topEnt}' found in attempt git database`);
+    let dirEntries;
+    try {
+      dirEntries = readdirSync20(dir);
+    } catch {
+      throw new Error(`Security violation: unreadable directory '${rel || "."}' in attempt git database`);
+    }
+    for (const entName of dirEntries) {
+      if (!entName || entName === "." || entName === "..") continue;
+      if (!rel && FORBIDDEN_ATTEMPT_GIT_ENTRIES.has(entName)) {
+        throw new Error(`Security violation: forbidden git layout entry '${entName}' in attempt git database`);
+      }
+      const childRel = rel ? `${rel}/${entName}` : entName;
+      const childPath = join47(dir, entName);
+      let cst;
+      try {
+        cst = lstatSync27(childPath, { bigint: true });
+      } catch (err) {
+        if (err?.code === "ENOENT") continue;
+        throw new Error(`Security violation: unstatable entry '${childRel}' in attempt git database`);
+      }
+      if (cst.isSymbolicLink()) {
+        throw new Error(`Security violation: symbolic link '${childRel}' found in attempt git database`);
+      }
+      if (cst.isDirectory()) {
+        gitDirStack.push({ dir: childPath, rel: childRel, st: cst });
+      } else if (!cst.isFile()) {
+        throw new Error(`Security violation: non-regular entry '${childRel}' found in attempt git database`);
+      }
+    }
+  }
+  const headFilePath = join47(resolvedTarget, "HEAD");
+  const headFileSt = lstatSync27(headFilePath, { throwIfNoEntry: false });
+  if (!headFileSt || headFileSt.isSymbolicLink() || !headFileSt.isFile()) {
+    throw new Error(`Security violation: HEAD in attempt git database is missing or not a regular file`);
+  }
+  const headText = readFileSync38(headFilePath, "utf8").trim();
+  if (headText !== "ref: refs/heads/candidate" && !/^[0-9a-f]{40,64}$/i.test(headText)) {
+    throw new Error(`Security violation: unauthorized HEAD target in attempt git database: ${headText}`);
+  }
+  const refsDir = join47(resolvedTarget, "refs");
+  const refsSt = lstatSync27(refsDir, { throwIfNoEntry: false });
+  if (refsSt) {
+    if (refsSt.isSymbolicLink() || !refsSt.isDirectory()) {
+      throw new Error(`Security violation: refs path in attempt git database is not a regular directory`);
+    }
+    for (const refNamespace of readdirSync20(refsDir)) {
+      if (refNamespace !== "heads" && refNamespace !== "tags") {
+        throw new Error(`Security violation: unauthorized refs/${refNamespace} namespace in attempt git database`);
+      }
+    }
+  }
+  const packedRefsPath = join47(resolvedTarget, "packed-refs");
+  const packedRefsSt = lstatSync27(packedRefsPath, { throwIfNoEntry: false });
+  if (packedRefsSt) {
+    if (packedRefsSt.isSymbolicLink() || !packedRefsSt.isFile() || packedRefsSt.size > 256 * 1024) {
+      throw new Error(`Security violation: invalid packed-refs in attempt git database`);
+    }
+    for (const rawLine of readFileSync38(packedRefsPath, "utf8").split("\n")) {
+      const trimmed2 = rawLine.trim();
+      if (!trimmed2 || trimmed2.startsWith("#") || trimmed2.startsWith("^")) continue;
+      if (!/^[0-9a-f]{40,64}\s+refs\/heads\/[^\s]+$/i.test(trimmed2)) {
+        throw new Error(`Security violation: unauthorized ref in attempt packed-refs: ${trimmed2}`);
+      }
     }
   }
   const hooksDir = join47(resolvedTarget, "hooks");
@@ -34911,6 +34985,7 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir) {
   }
   const gitEnv = {
     ...sanitizedGitEnv(),
+    GIT_NO_REPLACE_OBJECTS: "yes",
     GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
     GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5,
     GIT_COMMON_DIR: resolvedTarget
@@ -35430,7 +35505,14 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       }
     })();
     if (packedBuf) {
-      writeFileSync26(join47(tmpGitView, "packed-refs"), packedBuf, { mode: 384 });
+      const safePackedLines = packedBuf.toString("utf8").split("\n").filter((l) => {
+        const t = l.trim();
+        return t.startsWith("#") || /^[0-9a-f]{40,64}\s+refs\/heads\/[^\s]+$/i.test(t);
+      });
+      if (safePackedLines.length > 0) {
+        writeFileSync26(join47(tmpGitView, "packed-refs"), `${safePackedLines.join("\n")}
+`, { mode: 384 });
+      }
     }
     const idxBuf = (() => {
       try {
@@ -35444,6 +35526,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
     }
     const gitEnv = {
       ...sanitizedGitEnv(),
+      GIT_NO_REPLACE_OBJECTS: "yes",
       GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
       GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5,
       GIT_COMMON_DIR: tmpGitView
@@ -36029,11 +36112,45 @@ Fix: ${agyCheck.fix}`);
         dir = parent;
       }
     }, restoreWorktreeCommittedState = function(wt) {
+      purgeNestedGitAndRestoreWritePerms(wt);
+      const env = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
       try {
         execFileSync19(
           "git",
-          ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", "checkout", "-f", "HEAD", "--", "."],
-          { cwd: wt, env: sanitizedGitEnv(), stdio: "ignore" }
+          [
+            "--no-replace-objects",
+            "-c",
+            `core.hooksPath=${NULL_HOOKS_PATH5}`,
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "diff.external=",
+            "-c",
+            "submodule.recurse=no",
+            "clean",
+            "-ffd",
+            "-e",
+            "/.git",
+            "-e",
+            "/AGENTS.md",
+            "-e",
+            "/.adlc",
+            "-e",
+            "/.booster",
+            "-e",
+            "/.agb_home",
+            "-e",
+            "/node_modules"
+          ],
+          { cwd: wt, env, stdio: "ignore" }
+        );
+      } catch {
+      }
+      try {
+        execFileSync19(
+          "git",
+          ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", "checkout", "-f", "HEAD", "--", "."],
+          { cwd: wt, env, stdio: "ignore" }
         );
       } catch {
       }
@@ -37515,6 +37632,7 @@ Operator rescue guidance: ${decision.guidance}` : "";
                 } catch {
                 }
                 discardProjection(worktree, "HEAD");
+                restoreWorktreeBaseRef();
                 const rails = [.../* @__PURE__ */ new Set([...t.rails ?? [], ...railGate.storeRails, ...activeRailsNow.rails ?? []])];
                 const railCheck = rails.length ? await checkRailsGuard({ worktree, base, rails, adlcBin: runAdlcBin }) : { violations: [] };
                 if (railCheck.operationalError) {
@@ -37956,7 +38074,7 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
     async function integrate(t, worktree, { verdict: lastVerdict = null } = {}) {
       status.ticket(t.id, { phase: "merging" });
       const turn = mergeLock.then(async () => {
-        const gitEnv = sanitizedGitEnv();
+        const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
         const atMerge = verifyRunIntegrity(integrityBaseline.snapshot, { cwd: repo, worktree, worktreeHooksPath: NULL_HOOKS_PATH5 });
         if (!atMerge.ok) throw new Error(compromiseRun(atMerge.reasons.join("; ")));
         if (fleetAborted) {
@@ -38039,7 +38157,13 @@ consensus-fix unavailable (${cf.error}) \u2014 falling back to single-attempt re
         };
         try {
           integrationPath = createIntegrationWorktree(repo, transactionToken, base);
-          execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "reset", "--hard", rebasedSha], { cwd: integrationPath, env: gitEnv });
+          execFileSync19("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "reset", "--hard", rebasedSha], { cwd: integrationPath, env: gitEnv });
+          const postFetchScope = verifyScopeAndAntiNoOp(repo, integrationPath, headBefore, t, { commitUnstaged: false });
+          if (!postFetchScope.ok) {
+            const scopeErr = new Error(`post-rebase scope/containment verification failed: ${postFetchScope.error}`);
+            scopeErr.kind = "post_merge_gate_failure";
+            throw scopeErr;
+          }
           writeIntegrationJournal(repo, journalData);
           journalWritten = true;
           let hasBaselineTests = false;

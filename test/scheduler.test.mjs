@@ -3031,6 +3031,79 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     assert.equal(desyncScopeRes.ok, false, 'verifyScopeAndAntiNoOp rejects --assume-unchanged worktree desync');
     assert.match(desyncScopeRes.error, /Working tree desynchronized from committed HEAD/);
 
+    // Round-9 hardening: nested symlinks inside <attemptGitDir> (logs/HEAD), refs/replace/, packed-refs replace,
+    // HEAD redirection to refs/heads/main, backslash 120000 symlink smuggling, and --assume-unchanged on .adlc/* paths.
+    const { baseSha: r9BaseSha, gitDir: gitDirR9 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, r9BaseSha);
+    rmSync(join(gitDirR9, 'logs'), { recursive: true, force: true });
+    mkdirSync(join(gitDirR9, 'logs'), { recursive: true });
+    symlinkSync(join(hostDir, 'hook-runner.sh'), join(gitDirR9, 'logs', 'HEAD'));
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /symbolic link 'logs\/HEAD' found in attempt git database/,
+      'verifyWorktreeGitPointer rejects nested logs/HEAD symlink in attempt gitdir',
+    );
+    rmSync(join(gitDirR9, 'logs'), { recursive: true, force: true });
+
+    writeFileSync(join(gitDirR9, 'HEAD'), 'ref: refs/heads/main\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized HEAD target in attempt git database/,
+    );
+    writeFileSync(join(gitDirR9, 'HEAD'), 'ref: refs/heads/candidate\n');
+
+    mkdirSync(join(gitDirR9, 'refs', 'replace'), { recursive: true });
+    writeFileSync(join(gitDirR9, 'refs', 'replace', r9BaseSha), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized refs\/replace namespace in attempt git database/,
+    );
+    rmSync(join(gitDirR9, 'refs', 'replace'), { recursive: true, force: true });
+
+    writeFileSync(join(gitDirR9, 'packed-refs'), `# pack-refs\n${r9BaseSha} refs/replace/${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized ref in attempt packed-refs/,
+    );
+    rmSync(join(gitDirR9, 'packed-refs'), { force: true });
+
+    // Even if git replace was written directly before verifyScopeAndAntiNoOp, --no-replace-objects / GIT_NO_REPLACE_OBJECTS=yes blocks rail hiding.
+    writeFileSync(join(wt2, 'RAIL-R9.txt'), 'tampered-rail\n');
+    writeFileSync(join(wt2, 'ok-r9.txt'), 'ok\n');
+    execFileSync('git', ['add', 'RAIL-R9.txt', 'ok-r9.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'evil with rail'], { cwd: wt2 });
+    const evilHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt2, encoding: 'utf8' }).trim();
+    execFileSync('git', ['replace', r9BaseSha, evilHeadSha], { cwd: wt2 });
+    const replScopeRes = verifyScopeAndAntiNoOp(repo, wt2, r9BaseSha, { id: 'T-DEEP', scope: ['ok-r9.txt'], rails: ['RAIL-R9.txt'] });
+    assert.equal(replScopeRes.ok, false, 'verifyScopeAndAntiNoOp ignores refs/replace and catches rail edit');
+    assert.match(replScopeRes.error, /rail violation.*RAIL-R9\.txt/);
+
+    // Backslash in committed 120000 symlink target is rejected on POSIX and Windows alike.
+    const { baseSha: bsBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, bsBaseSha);
+    const bsSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: wt2, input: 'a\\b/../../escape.txt', encoding: 'utf8' }).trim();
+    writeFileSync(join(wt2, 'bs-link'), 'decoy\n');
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${bsSha},bs-link`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'bs-link'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'backslash 120000'], { cwd: wt2 });
+    const bsScopeRes = verifyScopeAndAntiNoOp(repo, wt2, bsBaseSha, { id: 'T-DEEP', scope: ['bs-link'], rails: [] });
+    assert.equal(bsScopeRes.ok, false);
+    assert.match(bsScopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // --assume-unchanged on .adlc/specs/* path is rejected by verifyScopeAndAntiNoOp (no projection exemption).
+    setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, bsBaseSha);
+    mkdirSync(join(wt2, '.adlc', 'specs'), { recursive: true });
+    writeFileSync(join(wt2, '.adlc', 'specs', 's.md'), 'committed-spec\n');
+    execFileSync('git', ['add', '-f', '.adlc/specs/s.md'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'spec'], { cwd: wt2 });
+    writeFileSync(join(wt2, '.adlc', 'specs', 's.md'), 'decoy-spec\n');
+    execFileSync('git', ['update-index', '--assume-unchanged', '.adlc/specs/s.md'], { cwd: wt2 });
+    const projDesyncRes = verifyScopeAndAntiNoOp(repo, wt2, bsBaseSha, { id: 'T-DEEP', scope: ['.adlc/specs/**'], rails: [] });
+    assert.equal(projDesyncRes.ok, false);
+    assert.match(projDesyncRes.error, /Working tree desynchronized from committed HEAD/);
+    rmSync(join(wt2, '.adlc'), { recursive: true, force: true });
+
     // Contained relative 120000 symlink (including chained in-worktree hops) succeeds even with polluted process.env.GIT_DIR.
     const { baseSha: okSymSha } = setupAttemptGitDatabase(repo, wt2, 'main');
     resetToBase(wt2, okSymSha);
