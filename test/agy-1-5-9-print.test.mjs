@@ -224,28 +224,32 @@ test('classifyAgyOutcome: legacy (< 1.5.0) vs >= 1.5.0 text timeout', () => {
   assert.equal(modernExit3.kind, 'timeout');
 });
 
-test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conversation_not_found across all formats', () => {
+test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conversation_not_found only when matching requestedConversation with 0 turns', () => {
   const cid = '00000000-0000-0000-0000-000000000000';
   const sj = classifyAgyOutcome({
     outputFormat: 'stream-json',
     code: 1,
     err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
     terminalResult: {
       conversation_id: cid,
       status: 'ERROR',
+      exit_code: 1,
       response: '',
       error: `conversation "${cid}" not found`,
+      num_turns: 0,
       finished_reason: 'error',
     },
   });
   assert.equal(sj.ok, false);
   assert.equal(sj.kind, 'conversation_not_found');
-  assert.match(sj.error, /conversation.*not found/i);
+  assert.equal(sj.error, `terminal result status ERROR: conversation "${cid}" not found`);
 
   const sjStderrOnly = classifyAgyOutcome({
     outputFormat: 'stream-json',
     code: 1,
     err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
   });
   assert.equal(sjStderrOnly.kind, 'conversation_not_found');
 
@@ -253,7 +257,8 @@ test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conver
     outputFormat: 'json',
     code: 1,
     err: `error: conversation "${cid}" not found\n`,
-    envelope: { status: 'ERROR', error: `conversation "${cid}" not found`, finished_reason: 'error' },
+    requestedConversation: cid,
+    envelope: { status: 'ERROR', error: `conversation "${cid}" not found`, num_turns: 0, finished_reason: 'error' },
   });
   assert.equal(jsonEnv.kind, 'conversation_not_found');
 
@@ -261,14 +266,51 @@ test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conver
     outputFormat: 'text',
     code: 1,
     err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
   });
   assert.equal(textRes.kind, 'conversation_not_found');
+
+  // Anti-spoofing guards: must NOT classify as conversation_not_found when no conversation
+  // was requested, when the ID mismatches, or when turns/step activity already executed.
+  const noReqConv = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+  });
+  assert.equal(noReqConv.kind, 'cli');
+
+  const wrongConvId = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "other-id" not found\n`,
+    requestedConversation: cid,
+  });
+  assert.equal(wrongConvId.kind, 'cli');
+
+  const midTurnSpoof = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    executedTurns: true,
+  });
+  assert.equal(midTurnSpoof.kind, 'cli');
+
+  const nonZeroNumTurns = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    terminalResult: { status: 'ERROR', exit_code: 1, error: `conversation "${cid}" not found`, num_turns: 1, finished_reason: 'error' },
+  });
+  assert.equal(nonZeroNumTurns.kind, 'server');
 
   // Normal agent prose mentioning "conversation x not found" on a successful turn is NOT an error.
   const normalSuccess = classifyAgyOutcome({
     outputFormat: 'text',
     code: 0,
     out: `conversation "${cid}" not found in user notes`,
+    requestedConversation: cid,
   });
   assert.equal(normalSuccess.ok, true);
   assert.equal(normalSuccess.kind, null);

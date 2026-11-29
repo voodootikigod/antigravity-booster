@@ -6891,8 +6891,10 @@ async function checkModelCatalog({ env = process.env, home = env.HOME || homedir
   }
   const { retired, unrecognized } = compareModelCatalog(live, ALL_MODELS, KNOWN_COMPAT_MODEL_SLUGS);
   if (retired.length === 0 && unrecognized.length === 0) {
-    const extraCount = Math.max(0, live.length - ALL_MODELS.length);
-    const detail = extraCount > 0 ? `${ALL_MODELS.length} models match (+${extraCount} compat/sunset aliases)` : `${live.length} models match`;
+    const uniqueLiveCount = new Set(live).size;
+    const knownCount = new Set(ALL_MODELS).size;
+    const extraCount = Math.max(0, uniqueLiveCount - knownCount);
+    const detail = extraCount > 0 ? `${knownCount} models match (+${extraCount} compat/sunset aliases)` : `${uniqueLiveCount} models match`;
     return { name, level: "pass", detail, fix: null };
   }
   const parts = [];
@@ -7576,8 +7578,8 @@ function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
     canonicalRepo = rawResolved;
   }
   const wtRoot = join21(canonicalRepo, ".worktrees");
-  if (existsSync19(wtRoot)) {
-    const wtSt = lstatSync9(wtRoot);
+  const wtSt = lstatSync9(wtRoot, { throwIfNoEntry: false });
+  if (wtSt) {
     if (wtSt.isSymbolicLink() || !wtSt.isDirectory()) {
       throw new Error(`Security violation: .worktrees must be a regular directory: ${wtRoot}`);
     }
@@ -7587,8 +7589,8 @@ function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
     mkdirSync8(wtRoot, { recursive: true, mode: 448 });
   }
   const stashDir = join21(wtRoot, ".agb_home_stash");
-  if (existsSync19(stashDir)) {
-    const sSt = lstatSync9(stashDir);
+  const sSt = lstatSync9(stashDir, { throwIfNoEntry: false });
+  if (sSt) {
     if (sSt.isSymbolicLink()) {
       throw new Error(`Security violation: .worktrees/.agb_home_stash is a symbolic link: ${stashDir}`);
     }
@@ -7606,8 +7608,8 @@ function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
     } catch {
     }
   }
-  const postSt = lstatSync9(stashDir);
-  if (postSt.isSymbolicLink() || !postSt.isDirectory()) {
+  const postSt = lstatSync9(stashDir, { throwIfNoEntry: false });
+  if (!postSt || postSt.isSymbolicLink() || !postSt.isDirectory()) {
     throw new Error(`Security violation: .worktrees/.agb_home_stash must be a regular directory: ${stashDir}`);
   }
   const realStash = realpathSync4(stashDir);
@@ -7617,21 +7619,71 @@ function assertSafeAgbHomeStashDir(repo, { create = false } = {}) {
   }
   return { canonicalRepo, stashDir, exists: true };
 }
-function stashWorktreeAgbHome(repo, worktree, ticketId) {
-  if (!ticketId || typeof ticketId !== "string" || !SAFE_TICKET_ID_RE.test(ticketId)) return false;
+function isContainedTicketWorktree(canonicalRepo, worktree, ticketId) {
   if (!worktree || typeof worktree !== "string") return false;
   const wtSt = lstatSync9(worktree, { throwIfNoEntry: false });
   if (!wtSt || wtSt.isSymbolicLink() || !wtSt.isDirectory()) return false;
+  let realWt;
+  try {
+    realWt = realpathSync4(worktree);
+  } catch {
+    return false;
+  }
+  return realWt === join21(canonicalRepo, ".worktrees", `agb-${ticketId.toLowerCase()}`);
+}
+function copyRegularConversationTree(srcDir, dstDir, maxDepth = 4) {
+  let copiedFiles = 0;
+  for (const name of readdirSync8(srcDir)) {
+    if (!name || name === "." || name === "..") continue;
+    const srcItem = join21(srcDir, name);
+    const st = lstatSync9(srcItem, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) continue;
+    const dstItem = join21(dstDir, name);
+    if (st.isDirectory()) {
+      if (maxDepth <= 0) continue;
+      mkdirSync8(dstItem, { recursive: true, mode: 448 });
+      copiedFiles += copyRegularConversationTree(srcItem, dstItem, maxDepth - 1);
+    } else if (st.isFile()) {
+      writeFileSync9(dstItem, readFileSync17(srcItem), { mode: 384 });
+      copiedFiles += 1;
+    }
+  }
+  return copiedFiles;
+}
+function stashWorktreeAgbHome(repo, worktree, ticketId) {
+  if (!ticketId || typeof ticketId !== "string" || !SAFE_TICKET_ID_RE.test(ticketId)) return false;
+  const { canonicalRepo } = assertSafeAgbHomeStashDir(repo, { create: false });
+  if (!isContainedTicketWorktree(canonicalRepo, worktree, ticketId)) return false;
   const agbHome = join21(worktree, ".agb_home");
   const st = lstatSync9(agbHome, { throwIfNoEntry: false });
   if (!st) return false;
   if (st.isSymbolicLink() || !st.isDirectory()) {
     try {
-      rmSync5(agbHome, { recursive: true, force: true });
+      unlinkSync3(agbHome);
     } catch {
+      try {
+        rmSync5(agbHome, { recursive: true, force: true });
+      } catch {
+      }
     }
     return false;
   }
+  const convChain = [
+    join21(agbHome, ".gemini"),
+    join21(agbHome, ".gemini", "antigravity-cli"),
+    join21(agbHome, ".gemini", "antigravity-cli", "conversations")
+  ];
+  for (const seg of convChain) {
+    const segSt = lstatSync9(seg, { throwIfNoEntry: false });
+    if (!segSt || segSt.isSymbolicLink() || !segSt.isDirectory()) {
+      try {
+        rmSync5(agbHome, { recursive: true, force: true });
+      } catch {
+      }
+      return false;
+    }
+  }
+  const convDir = convChain[2];
   const { stashDir } = assertSafeAgbHomeStashDir(repo, { create: true });
   const stashEntry = join21(stashDir, `agb-${ticketId.toLowerCase()}`);
   const existingSt = lstatSync9(stashEntry, { throwIfNoEntry: false });
@@ -7641,31 +7693,49 @@ function stashWorktreeAgbHome(repo, worktree, ticketId) {
   if (existingSt) {
     rmSync5(stashEntry, { recursive: true, force: true });
   }
-  renameSync4(agbHome, stashEntry);
+  mkdirSync8(stashEntry, { recursive: true, mode: 448 });
+  copyRegularConversationTree(convDir, stashEntry);
+  try {
+    rmSync5(agbHome, { recursive: true, force: true });
+  } catch {
+  }
   return true;
 }
 function restoreWorktreeAgbHome(repo, worktree, ticketId) {
   if (!ticketId || typeof ticketId !== "string" || !SAFE_TICKET_ID_RE.test(ticketId)) return false;
-  if (!worktree || typeof worktree !== "string") return false;
-  const wtSt = lstatSync9(worktree, { throwIfNoEntry: false });
-  if (!wtSt || wtSt.isSymbolicLink() || !wtSt.isDirectory()) return false;
-  const { stashDir, exists } = assertSafeAgbHomeStashDir(repo, { create: false });
+  const { canonicalRepo, stashDir, exists } = assertSafeAgbHomeStashDir(repo, { create: false });
   if (!exists) return false;
+  if (!isContainedTicketWorktree(canonicalRepo, worktree, ticketId)) return false;
   const stashEntry = join21(stashDir, `agb-${ticketId.toLowerCase()}`);
   const st = lstatSync9(stashEntry, { throwIfNoEntry: false });
   if (!st) return false;
-  if (st.isSymbolicLink() || !st.isDirectory()) {
+  if (st.isSymbolicLink()) {
     try {
-      rmSync5(stashEntry, { recursive: true, force: true });
+      unlinkSync3(stashEntry);
+    } catch {
+    }
+    return false;
+  }
+  if (!st.isDirectory()) {
+    try {
+      rmSync5(stashEntry, { force: true });
     } catch {
     }
     return false;
   }
   const agbHome = join21(worktree, ".agb_home");
-  if (lstatSync9(agbHome, { throwIfNoEntry: false })) {
-    rmSync5(agbHome, { recursive: true, force: true });
+  const homeSt = lstatSync9(agbHome, { throwIfNoEntry: false });
+  if (homeSt) {
+    if (homeSt.isSymbolicLink()) {
+      unlinkSync3(agbHome);
+    } else {
+      rmSync5(agbHome, { recursive: true, force: true });
+    }
   }
-  renameSync4(stashEntry, agbHome);
+  const convDest = join21(agbHome, ".gemini", "antigravity-cli", "conversations");
+  mkdirSync8(convDest, { recursive: true, mode: 448 });
+  copyRegularConversationTree(stashEntry, convDest);
+  rmSync5(stashEntry, { recursive: true, force: true });
   return true;
 }
 function purgeWorktreeAgbHomeStash(repo, ticketId) {
@@ -7753,36 +7823,47 @@ function deleteBranch(repo, ticketId) {
 function removeWorktree(repo, path6, { force = false } = {}) {
   validateWorktreeRoot(repo);
   const args = ["worktree", "remove", ...force ? ["--force"] : [], path6];
-  git(repo, ...args);
+  let gitErr = null;
+  try {
+    git(repo, ...args);
+  } catch (err) {
+    gitErr = err;
+  }
+  let canonicalRepo;
+  try {
+    canonicalRepo = realpathSync4(repo);
+  } catch {
+    canonicalRepo = resolve9(repo);
+  }
   for (const subDir of [".attempt_git", ".agb_home_stash"]) {
-    const sideDir = join21(repo, ".worktrees", subDir, basename7(path6));
-    if (existsSync19(sideDir)) {
-      let canonicalRepo;
-      try {
-        canonicalRepo = realpathSync4(repo);
-      } catch {
-        canonicalRepo = resolve9(repo);
-      }
-      let realSide;
-      try {
-        realSide = realpathSync4(sideDir);
-      } catch {
-        realSide = sideDir;
-      }
-      const rel = relative6(canonicalRepo, realSide);
-      if (!rel || rel === "." || rel.startsWith("..") || isAbsolute5(rel)) {
-        throw new Error(`Security violation: ${subDir} entry escapes repository root: ${sideDir}`);
-      }
-      const st = lstatSync9(sideDir);
-      if (st.isSymbolicLink()) {
-        throw new Error(`Security violation: ${subDir} entry is a symbolic link: ${sideDir}`);
-      }
-      try {
-        rmSync5(sideDir, { recursive: true, force: true });
-      } catch {
-      }
+    const subBase = join21(canonicalRepo, ".worktrees", subDir);
+    const subBaseSt = lstatSync9(subBase, { throwIfNoEntry: false });
+    if (!subBaseSt) continue;
+    if (subBaseSt.isSymbolicLink() || !subBaseSt.isDirectory()) {
+      throw new Error(`Security violation: ${subDir} directory must be a physical directory: ${subBase}`);
+    }
+    const sideDir = join21(subBase, basename7(path6));
+    const st = lstatSync9(sideDir, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (st.isSymbolicLink()) {
+      throw new Error(`Security violation: ${subDir} entry is a symbolic link: ${sideDir}`);
+    }
+    let realSide;
+    try {
+      realSide = realpathSync4(sideDir);
+    } catch {
+      realSide = sideDir;
+    }
+    const rel = relative6(subBase, realSide);
+    if (!rel || rel === "." || rel.startsWith("..") || isAbsolute5(rel)) {
+      throw new Error(`Security violation: ${subDir} entry escapes ${subBase}: ${sideDir}`);
+    }
+    try {
+      rmSync5(sideDir, { recursive: true, force: true });
+    } catch {
     }
   }
+  if (gitErr) throw gitErr;
 }
 function pruneWorktrees(repo) {
   git(repo, "worktree", "prune");
@@ -8011,6 +8092,36 @@ function reapIntegrationWorktrees(repo) {
       }
     } catch {
     }
+  }
+  try {
+    const { stashDir, exists } = assertSafeAgbHomeStashDir(repo, { create: false });
+    if (exists) {
+      for (const name of readdirSync8(stashDir)) {
+        const correspondingWt = join21(dir, name);
+        if (!existsSync19(correspondingWt)) {
+          const entryPath = join21(stashDir, name);
+          const entrySt = lstatSync9(entryPath, { throwIfNoEntry: false });
+          if (entrySt?.isSymbolicLink()) {
+            try {
+              unlinkSync3(entryPath);
+            } catch {
+            }
+          } else if (entrySt) {
+            try {
+              rmSync5(entryPath, { recursive: true, force: true });
+            } catch {
+            }
+          }
+        }
+      }
+      if (readdirSync8(stashDir).length === 0) {
+        try {
+          rmSync5(stashDir, { recursive: true, force: true });
+        } catch {
+        }
+      }
+    }
+  } catch {
   }
 }
 function assertSafeAdlcDir(repo) {
@@ -13447,7 +13558,9 @@ function classifyAgyOutcome({
   err = "",
   lastErrLine,
   legacyPre150 = false,
-  requestedModel = null
+  requestedModel = null,
+  requestedConversation = null,
+  executedTurns = false
 } = {}) {
   const errLines = typeof code === "number" && code !== 0 ? lastErrLine !== void 0 ? [String(lastErrLine).trim()].filter(Boolean) : String(err ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-16).reverse() : [];
   let lastAgyErr = null;
@@ -13470,12 +13583,16 @@ function classifyAgyOutcome({
   const structuredNotFound = (lastAgyErr?.code === 404 || lastAgyErr?.httpStatus === 404 || lastAgyErr?.status === "NOT_FOUND") && (typeof lastAgyErr?.message !== "string" || !lastAgyErr.message.trim() || MODEL_UNAVAILABLE_MSG_RE.test(lastAgyErr.message) && !/\.json\b/i.test(lastAgyErr.message));
   const unstructuredModelMissing = typeof modelMsg === "string" && MODEL_UNAVAILABLE_MSG_RE.test(modelMsg) && !/\.json\b/i.test(modelMsg) && (!requestedModel || modelMsg.toLowerCase().includes(String(requestedModel).toLowerCase()));
   const isModelUnavailable = structuredNotFound || unstructuredModelMissing;
-  const isConversationNotFound = [
+  const normReqConv = typeof requestedConversation === "string" ? requestedConversation.trim().toLowerCase() : "";
+  const noTurnsRan = !executedTurns && (terminalResult?.num_turns ?? 0) === 0 && (envelope?.num_turns ?? 0) === 0;
+  const isConversationNotFound = normReqConv.length > 0 && noTurnsRan && [
     lastAgyErr?.message,
     terminalResult?.error,
     envelope?.error,
     ...typeof code === "number" && code !== 0 ? errLines : []
-  ].some((s) => typeof s === "string" && CONVERSATION_NOT_FOUND_MSG_RE.test(s));
+  ].some(
+    (s) => typeof s === "string" && CONVERSATION_NOT_FOUND_MSG_RE.test(s) && s.toLowerCase().includes(normReqConv)
+  );
   const detectRateLimit = () => {
     if (lastAgyErr && (lastAgyErr.code !== void 0 || lastAgyErr.httpStatus !== void 0 || lastAgyErr.status !== void 0)) {
       return lastAgyErr.code === 429 || lastAgyErr.httpStatus === 429 || lastAgyErr.status === "RESOURCE_EXHAUSTED";
@@ -13498,7 +13615,7 @@ function classifyAgyOutcome({
       ok: false,
       kind: isModelUnavailable ? "model_unavailable" : isConversationNotFound ? "conversation_not_found" : outputFormat === "json" ? "envelope_error" : "server",
       rateLimited: detectRateLimit(),
-      error: outputFormat === "json" && envelope != null ? `agy returned error status in JSON envelope: ${envelope.status}${envelope.error || envelope.response ? ` (${envelope.error || envelope.response})` : ""}` : terminalResult ? terminalResult.exit_code !== void 0 ? `terminal result status ${terminalResult.status}: exit_code ${terminalResult.exit_code}` : `terminal result status ${terminalResult.status}${terminalResult.error ? `: ${terminalResult.error}` : ": exit_code undefined"}` : `finished_reason ${effFinishedReason}`
+      error: outputFormat === "json" && envelope != null ? `agy returned error status in JSON envelope: ${envelope.status}${envelope.error || envelope.response ? ` (${envelope.error || envelope.response})` : ""}` : terminalResult ? terminalResult.error ? `terminal result status ${terminalResult.status}: ${terminalResult.error}` : `terminal result status ${terminalResult.status}: exit_code ${terminalResult.exit_code}` : `finished_reason ${effFinishedReason}`
     };
   } else if (outputFormat === "stream-json" && terminalResult != null && code !== 0) {
     return { ok: false, kind: "server_shutdown_error", rateLimited: false, error: `process exited with code ${code} despite terminal result SUCCESS` };
@@ -13701,9 +13818,18 @@ function stageIsolatedGeminiHome(agbHome, userHome, { mode = "readonly", platfor
   const targetCli = join25(targetGemini, "antigravity-cli");
   const targetConfig = join25(targetGemini, "config");
   const targetPlugins = join25(targetConfig, "plugins");
+  unlinkIfSymlink(agbHome);
   unlinkIfSymlink(targetGemini);
+  unlinkIfSymlink(targetCli);
   unlinkIfSymlink(targetConfig);
   unlinkIfSymlink(targetPlugins);
+  unlinkIfSymlink(join25(targetConfig, "projects"));
+  unlinkIfSymlink(join25(targetCli, "plugin_data"));
+  unlinkIfSymlink(join25(targetCli, "plugin_data", "antigravity-booster"));
+  unlinkIfSymlink(join25(targetCli, "plugin_data", "antigravity-booster", "logs"));
+  for (const sub of ["bin", "brain", "conversations", "crashes", "log", "presence", "scratch", "cache"]) {
+    unlinkIfSymlink(join25(targetCli, sub));
+  }
   unlinkIfSymlink(join25(targetGemini, "mcp_config.json"));
   unlinkIfSymlink(join25(targetConfig, "mcp_config.json"));
   unlinkIfSymlink(join25(targetGemini, "extensions"));
@@ -14043,6 +14169,34 @@ async function prepareBuilderContainment({
       return fail2(`Sandbox bypass denied: ${verifiedBypass.reason}`);
     }
   }
+  function isSafeWorktreeExternalGitDir(worktreeDir, realTargetGitDir, repo2) {
+    if (!realTargetGitDir || typeof realTargetGitDir !== "string") return false;
+    if (!existsSync23(join25(realTargetGitDir, "HEAD"))) return false;
+    const candidateRoots = [];
+    if (repo2 && typeof repo2 === "string") {
+      let realRepo;
+      try {
+        realRepo = realpathSync7(repo2);
+      } catch {
+        realRepo = resolve12(repo2);
+      }
+      candidateRoots.push(join25(realRepo, ".worktrees", ".attempt_git"), join25(realRepo, ".git", "worktrees"));
+    } else if (worktreeDir && basename8(dirname17(worktreeDir)) === ".worktrees") {
+      const inferredRepo = dirname17(dirname17(worktreeDir));
+      candidateRoots.push(join25(inferredRepo, ".worktrees", ".attempt_git"), join25(inferredRepo, ".git", "worktrees"));
+    }
+    if (candidateRoots.length === 0) return false;
+    return candidateRoots.some((base) => {
+      let realBase;
+      try {
+        realBase = realpathSync7(base);
+      } catch {
+        realBase = base;
+      }
+      const rel = relative8(realBase, realTargetGitDir);
+      return Boolean(rel && rel !== "." && !rel.startsWith("..") && !isAbsolute7(rel));
+    });
+  }
   let launchBin = agyBin;
   let launchArgs = args;
   let stagedBuilderHome = null;
@@ -14187,47 +14341,49 @@ async function prepareBuilderContainment({
                 if (match2) {
                   const resolvedTarget = resolve12(realAllowedDir, match2[1]);
                   if (existsSync23(resolvedTarget)) {
-                    targetGitDir = resolvedTarget;
                     let realTargetGitDir;
                     try {
-                      realTargetGitDir = realpathSync7(targetGitDir);
+                      realTargetGitDir = realpathSync7(resolvedTarget);
                     } catch {
-                      realTargetGitDir = targetGitDir;
+                      realTargetGitDir = resolvedTarget;
                     }
-                    launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
-                    const hooksDir = join25(realTargetGitDir, "hooks");
-                    if (!existsSync23(hooksDir)) {
-                      try {
-                        mkdirSync11(hooksDir, { recursive: true });
-                      } catch {
+                    if (isSafeWorktreeExternalGitDir(realAllowedDir, realTargetGitDir, repo)) {
+                      targetGitDir = resolvedTarget;
+                      launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
+                      const hooksDir = join25(realTargetGitDir, "hooks");
+                      if (!existsSync23(hooksDir)) {
+                        try {
+                          mkdirSync11(hooksDir, { recursive: true });
+                        } catch {
+                        }
                       }
-                    }
-                    if (existsSync23(hooksDir)) {
-                      let realHooksDir;
-                      try {
-                        realHooksDir = realpathSync7(hooksDir);
-                      } catch {
-                        realHooksDir = hooksDir;
+                      if (existsSync23(hooksDir)) {
+                        let realHooksDir;
+                        try {
+                          realHooksDir = realpathSync7(hooksDir);
+                        } catch {
+                          realHooksDir = hooksDir;
+                        }
+                        launchArgs.push("--ro-bind", realHooksDir, realHooksDir);
+                        if (realHooksDir !== hooksDir) {
+                          launchArgs.push("--ro-bind", realHooksDir, hooksDir);
+                        }
                       }
-                      launchArgs.push("--ro-bind", realHooksDir, realHooksDir);
-                      if (realHooksDir !== hooksDir) {
-                        launchArgs.push("--ro-bind", realHooksDir, hooksDir);
-                      }
-                    }
-                    const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
-                    if (existsSync23(altFile)) {
-                      const altLines = readFileSync21(altFile, "utf8").split("\n");
-                      for (const altLine of altLines) {
-                        const trimmed2 = altLine.trim();
-                        if (trimmed2 && existsSync23(trimmed2)) {
-                          let realAlt;
-                          try {
-                            realAlt = realpathSync7(trimmed2);
-                          } catch {
-                            realAlt = trimmed2;
+                      const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
+                      if (existsSync23(altFile)) {
+                        const altLines = readFileSync21(altFile, "utf8").split("\n");
+                        for (const altLine of altLines) {
+                          const trimmed2 = altLine.trim();
+                          if (trimmed2 && existsSync23(trimmed2)) {
+                            let realAlt;
+                            try {
+                              realAlt = realpathSync7(trimmed2);
+                            } catch {
+                              realAlt = trimmed2;
+                            }
+                            altDirs.push(realAlt);
+                            launchArgs.push("--ro-bind", realAlt, realAlt);
                           }
-                          altDirs.push(realAlt);
-                          launchArgs.push("--ro-bind", realAlt, realAlt);
                         }
                       }
                     }
@@ -14599,7 +14755,7 @@ async function prepareBuilderContainment({
                   } catch {
                     realTargetGitDir = targetGitDir;
                   }
-                  if (!/[\r\n\0]/.test(realTargetGitDir)) {
+                  if (!/[\r\n\0]/.test(realTargetGitDir) && isSafeWorktreeExternalGitDir(allowedDir, realTargetGitDir, repo)) {
                     const escapedTarget = realTargetGitDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
                     const hooksDir = join25(realTargetGitDir, "hooks");
                     if (!existsSync23(hooksDir)) {
@@ -15133,6 +15289,7 @@ async function runAgy({
           }
         }
         const legacyJsonTimeout = outputFormat === "json" && isAgyTimeout(out);
+        const hasStepActivity = events.some((e) => e?.type === "step_update" || e?.event === "step_update");
         const classified = classifyAgyOutcome({
           outputFormat: outputFormat ?? "text",
           killReason,
@@ -15147,7 +15304,9 @@ async function runAgy({
           out,
           err,
           legacyPre150: true,
-          requestedModel: resolvedModel
+          requestedModel: resolvedModel,
+          requestedConversation: conversation ? String(conversation).trim() : null,
+          executedTurns: hasStepActivity
         });
         let kind = classified.kind;
         let errorMsg = classified.error;
@@ -34985,6 +35144,10 @@ Fix: ${agyCheck.fix}`);
           }
         }
       }
+      try {
+        purgeWorktreeAgbHomeStash(repo, t.id);
+      } catch {
+      }
     }
     pruneWorktrees(repo);
     for (const t of tickets) {
@@ -35325,7 +35488,7 @@ Fix: ${agyCheck.fix}`);
         }
       }
     }
-    async function buildOnce(t, worktree, model, prompt, strike, { ticketId, token, repo: targetRepo, baseRefSha, conversation, warmResume, onReroute } = {}) {
+    async function buildOnce(t, worktree, model, prompt, strike, { ticketId, token, repo: targetRepo, baseRefSha, conversation, warmResume, onBeforeWarmFallbackReset, onReroute } = {}) {
       const { model: activeModel, release } = await acquireWithQuotaHandling(model, {
         role: "builder",
         tier: t.tier,
@@ -35369,80 +35532,104 @@ Fix: ${agyCheck.fix}`);
       const wasSoloAtStart = poolInFlightWorkers[upPool] === 1;
       const preQuotaSnap = wasSoloAtStart ? readFreshCachePoolSnapshot(upPool) : null;
       const buildStartedMs = Date.now();
-      const invokeBuilderAgy = ({ promptArg, conversationArg, effortArg }) => runAgy({
-        model: activeModel,
-        prompt: promptArg,
-        cwd: worktree,
-        sandbox: true,
-        timeout: BUILD_TIMEOUT,
-        outputFormat: "stream-json",
-        logFile: join47(logDir, `${safeId}.jsonl`),
-        // Scoped to THIS spawn only (runAgy merges onto process.env, never
-        // mutates it) — concurrent tickets building in the same booster
-        // process must not see each other's active-ticket signal.
-        env: enforcement.available ? { ADLC_P4_ENFORCEMENT: "1", ADLC_TICKET: t.id } : void 0,
-        project: finalProject,
-        strike,
-        role: "builder",
-        useRoleSettings: true,
-        rails: t.rails,
-        effort: effortArg ?? void 0,
-        worker: { ticket: ticketId ?? t.id, buildCmd: gate?.build },
-        repo: targetRepo ?? repo,
-        ticketId: ticketId ?? t.id,
-        token,
-        conversation: conversationArg,
-        onStep: (step) => {
-          const tid = ticketId ?? t.id;
-          let buf = streamBuffers.get(tid);
-          if (!buf) {
-            buf = [];
-            streamBuffers.set(tid, buf);
-          }
-          buf.push(`[${formatStepClock(step.ts)}] ${step.toolName}: ${step.summary}`);
-          if (buf.length > 40) {
-            buf.splice(0, buf.length - 40);
-          }
-        },
-        onSpawn: (child) => {
-          const tid = ticketId ?? t.id;
-          if (child) {
-            activeChildren.add(child);
-            ticketChildren.set(tid, child);
-            child.once("exit", () => {
-              activeChildren.delete(child);
-              if (ticketChildren.get(tid) === child) ticketChildren.delete(tid);
-            });
-            if (fleetAborted || abortedByUser.has(tid)) {
-              terminateProcessTree(child, "SIGKILL");
+      let spawnSeq = 0;
+      let workerPidChain = Promise.resolve();
+      const invokeBuilderAgy = ({ promptArg, conversationArg, effortArg }) => {
+        const mySeq = ++spawnSeq;
+        return runAgy({
+          model: activeModel,
+          prompt: promptArg,
+          cwd: worktree,
+          sandbox: true,
+          timeout: BUILD_TIMEOUT,
+          outputFormat: "stream-json",
+          logFile: join47(logDir, `${safeId}.jsonl`),
+          // Scoped to THIS spawn only (runAgy merges onto process.env, never
+          // mutates it) — concurrent tickets building in the same booster
+          // process must not see each other's active-ticket signal.
+          env: enforcement.available ? { ADLC_P4_ENFORCEMENT: "1", ADLC_TICKET: t.id } : void 0,
+          project: finalProject,
+          strike,
+          role: "builder",
+          useRoleSettings: true,
+          rails: t.rails,
+          effort: effortArg ?? void 0,
+          worker: { ticket: ticketId ?? t.id, buildCmd: gate?.build },
+          repo: targetRepo ?? repo,
+          ticketId: ticketId ?? t.id,
+          token,
+          conversation: conversationArg,
+          onStep: (step) => {
+            const tid = ticketId ?? t.id;
+            let buf = streamBuffers.get(tid);
+            if (!buf) {
+              buf = [];
+              streamBuffers.set(tid, buf);
             }
-          }
-          if (child?.pid) {
-            Promise.resolve(release.registerWorkerPid?.(child.pid)).then((ok2) => {
-              if (ok2 === false) {
+            buf.push(`[${formatStepClock(step.ts)}] ${step.toolName}: ${step.summary}`);
+            if (buf.length > 40) {
+              buf.splice(0, buf.length - 40);
+            }
+          },
+          onSpawn: (child) => {
+            const tid = ticketId ?? t.id;
+            if (child) {
+              activeChildren.add(child);
+              ticketChildren.set(tid, child);
+              child.once("exit", () => {
+                activeChildren.delete(child);
+                if (ticketChildren.get(tid) === child) ticketChildren.delete(tid);
+              });
+              if (fleetAborted || abortedByUser.has(tid)) {
                 terminateProcessTree(child, "SIGKILL");
               }
-            }).catch(() => {
-            });
+            }
+            if (child?.pid && typeof release.registerWorkerPid === "function") {
+              const childPid = child.pid;
+              workerPidChain = workerPidChain.then(() => {
+                if (mySeq !== spawnSeq || child.exitCode !== null || child.signalCode !== null) {
+                  return true;
+                }
+                return Promise.resolve(release.registerWorkerPid(childPid)).then((ok2) => {
+                  if (ok2 === false && mySeq === spawnSeq) {
+                    terminateProcessTree(child, "SIGKILL");
+                  }
+                  return ok2;
+                });
+              }).catch(() => {
+              });
+            }
           }
-        }
-      });
+        });
+      };
       try {
         let res = await invokeBuilderAgy({
           promptArg: effectivePrompt,
           conversationArg: effectiveConversation,
           effortArg: effectiveCliEffort
         });
+        await workerPidChain;
         let warmFallbackToCold = false;
         if (!res.ok && res.kind === "conversation_not_found" && useWarmResume && !fleetAborted && !abortedByUser.has(ticketId ?? t.id)) {
-          log2(`${ticketId ?? t.id}: warm-resume conversation '${effectiveConversation}' not found on agy >= 1.5.20; falling back to cold Strike-${strike} prompt in same lease`);
-          effectiveCliEffort = coldCliEffort;
-          warmFallbackToCold = true;
-          res = await invokeBuilderAgy({
-            promptArg: prompt,
-            conversationArg: void 0,
-            effortArg: effectiveCliEffort
-          });
+          let canFallback = true;
+          if (typeof onBeforeWarmFallbackReset === "function") {
+            const resetCheck = onBeforeWarmFallbackReset();
+            if (resetCheck && resetCheck.ok === false) {
+              res = { ok: false, kind: "containment_unavailable", rateLimited: false, error: resetCheck.error };
+              canFallback = false;
+            }
+          }
+          if (canFallback) {
+            log2(`${ticketId ?? t.id}: warm-resume conversation '${effectiveConversation}' not found on agy >= 1.5.20; falling back to cold Strike-${strike} prompt in same lease`);
+            effectiveCliEffort = coldCliEffort;
+            warmFallbackToCold = true;
+            res = await invokeBuilderAgy({
+              promptArg: prompt,
+              conversationArg: void 0,
+              effortArg: effectiveCliEffort
+            });
+            await workerPidChain;
+          }
         }
         const latencyMs = Math.max(0, Date.now() - buildStartedMs);
         const uncontested = wasSoloAtStart && poolEpoch[upPool] === startEpoch && poolInFlightWorkers[upPool] === 1;
@@ -35826,6 +36013,8 @@ Fix: ${agyCheck.fix}`);
           if (decision.action === "retry") {
             interactiveRetries += 1;
             strikes = 1;
+            lastConversationId = null;
+            lastStrikeModel = null;
             const guidanceNote = decision.guidance ? `
 
 Operator rescue guidance: ${decision.guidance}` : "";
@@ -35989,6 +36178,39 @@ Operator rescue guidance: ${decision.guidance}` : "";
               repo,
               baseRefSha,
               warmResume,
+              onBeforeWarmFallbackReset: () => {
+                try {
+                  verifyWorktreeGitPointer(worktree, expectedGitDir);
+                } catch (err) {
+                  try {
+                    safeWriteWorktreeFile(join47(worktree, ".git"), `gitdir: ${expectedGitDir}
+`);
+                  } catch {
+                  }
+                  return { ok: false, error: `worktree gitdir tampering before warm fallback: ${err.message}` };
+                }
+                restoreWorktreeBaseRef();
+                resetToBase(worktree, baseRefSha);
+                try {
+                  rmSync20(join47(worktree, ".agb_home"), { recursive: true, force: true });
+                } catch {
+                }
+                try {
+                  purgeWorktreeAgbHomeStash(repo, t.id);
+                } catch {
+                }
+                try {
+                  safeWriteWorktreeFile(join47(worktree, "AGENTS.md"), charterMd);
+                } catch {
+                }
+                if (enforcement.available) {
+                  try {
+                    writeAdlcTickets(worktree, [planTicketToRailTicket(t)]);
+                  } catch {
+                  }
+                }
+                return { ok: true };
+              },
               onReroute: (newModel) => {
                 if (newModel && newModel !== model) failoverModelSwitched = true;
                 model = newModel;

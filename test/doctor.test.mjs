@@ -66,6 +66,10 @@ test('checkAgyBinary: version bands (< 1.5.17 fail, 1.5.17..1.5.19 warn, >= 1.5.
     assert.equal(pass.version, v);
     assert.equal(pass.fix, null);
   }
+
+  const malformed = await at('dev-snapshot');
+  assert.equal(malformed.level, 'fail');
+  assert.match(malformed.detail, /unrecognized version output/);
 });
 
 test('checkHookLogDir: pass when healthy, warn on marker or symlinked log dir/file', () => {
@@ -562,6 +566,7 @@ test('checkModelCatalog: passes against the live-catalog fixture', async () => {
   const res = await checkModelCatalog({ env: { AGB_AGY_BIN: FAKE_AGY } });
   assert.strictEqual(res.name, 'Model catalog');
   assert.strictEqual(res.level, 'pass');
+  assert.strictEqual(res.detail, '19 models match');
   assert.strictEqual(res.fix, null);
 });
 
@@ -671,6 +676,14 @@ test('checkModelCatalog: passes when all ALL_MODELS match plus known Enterprise 
     assert.strictEqual(res.level, 'pass');
     assert.match(res.detail, /19 models match \(\+5 compat\/sunset aliases\)/);
     assert.strictEqual(res.fix, null);
+
+    // Duplicate PTY rows of an existing ALL_MODELS slug must NOT report false compat/sunset aliases.
+    const dupOnly = await checkModelCatalog({
+      env: {},
+      modelsPromise: Promise.resolve([...all, all[0], all[1]].map(row).join('\n')),
+    });
+    assert.strictEqual(dupOnly.level, 'pass');
+    assert.strictEqual(dupOnly.detail, '19 models match');
 
     // Also verify fake-agy plugin validate --json enforces valid agent model tiers like agy 1.5.20.
     writeFileSync(join(fakeBadAgentDir, 'plugin.json'), '{"name":"bad-tier"}\n');

@@ -351,6 +351,9 @@ if [ -n "$conversation_arg" ]; then
     conv_missing=1
   fi
   if [ "$conv_missing" -eq 1 ]; then
+    if [ "${FAKE_AGY_TAMPER_GIT_ON_CONVERSATION:-0}" = "1" ]; then
+      echo "gitdir: /tmp" > .git
+    fi
     echo "error: conversation \"$conversation_arg\" not found" >&2
     if [ "$output_format" = "stream-json" ]; then
       printf '{"event":"result","result":{"conversation_id":"%s","status":"ERROR","response":"","error":"conversation \\"%s\\" not found","duration_seconds":0.0001,"num_turns":0,"finished_reason":"error"}}\n' "$conversation_arg" "$conversation_arg"

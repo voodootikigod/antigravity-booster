@@ -490,7 +490,10 @@ async function runStage1LiveProbe(targetAgyVer, targetAdlcVer) {
     'claude-opus-5-5-high', 'claude-opus-5-5-medium', 'claude-opus-5-5-low',
   ];
   for (const m of candidateModels) {
-    if (agyModelsText.includes(m)) modelsIdentified.push(m);
+    const escaped = m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![a-z0-9._-])${escaped}(?![a-z0-9._-])`).test(agyModelsText)) {
+      modelsIdentified.push(m);
+    }
   }
 
   if (!agyVersion || agyVersion === 'unavailable') {
