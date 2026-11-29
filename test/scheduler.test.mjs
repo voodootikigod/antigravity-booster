@@ -26,7 +26,7 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   ensureGitignore, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
-  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, findNestedWorktreeGitEntry, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
+  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, isNodeModulesEntryName, findNestedWorktreeGitEntry, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
@@ -3379,49 +3379,79 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
     assert.deepEqual(res3.merged, []);
     assert.match(res3.failed['T-ADVBASE'] ?? '', /rail violation.*RAIL\.txt/, 'restoreWorktreeBaseRef ensures checkRailsGuard catches store rail');
 
-    // 4. Round-11 hardening: committed node_modules/typescript is rejected by verifyScopeAndAntiNoOp,
-    //    nested/spoofed node_modules in worktree is purged by restoreWorktreeCommittedState/resetToBase,
-    //    and wrapConsensusGateCommand({ readOnlyWorktree: true }) mounts worktree read-only.
+    // 4. Round-11 & Round-12 hardening: case/HFS+/NTFS node_modules variants rejected by verifyScopeAndAntiNoOp
+    //    and purged by resetToBase/setupAttemptGitDatabase (even under chmod 0o000 + unlinked .git),
+    //    and wrapConsensusGateCommand scrubs secrets and runs post-trial node_modules purge while keeping worktree writable.
+    assert.equal(isNodeModulesEntryName(null), false);
+    assert.equal(isNodeModulesEntryName(''), false);
+    assert.equal(isNodeModulesEntryName('node_modules'), true);
+    assert.equal(isNodeModulesEntryName('Node_Modules'), true);
+    assert.equal(isNodeModulesEntryName('node_modules\u200c'), true);
+    assert.equal(isNodeModulesEntryName('NODE_M~1'), true);
+    assert.equal(isNodeModulesEntryName('node_modules. '), true);
+    assert.equal(isNodeModulesEntryName('node_modules_helper'), false);
+
     const wtNm = createWorktree(repo1, 'T-NM', 'main');
     const { baseSha: nmBaseSha } = setupAttemptGitDatabase(repo1, wtNm, 'main');
-    mkdirSync(join(wtNm, 'src', 'node_modules', 'typescript'), { recursive: true });
-    writeFileSync(join(wtNm, 'src', 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
-    execFileSync('git', ['add', '-f', 'src/node_modules/typescript/index.js'], { cwd: wtNm });
-    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-qm', 'sneaky typescript'], { cwd: wtNm });
+    mkdirSync(join(wtNm, 'src', 'Node_Modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wtNm, 'src', 'Node_Modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    execFileSync('git', ['add', '-f', 'src/Node_Modules/typescript/index.js'], { cwd: wtNm });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-qm', 'sneaky case-variant typescript'], { cwd: wtNm });
     const nmScopeRes = verifyScopeAndAntiNoOp(repo1, wtNm, nmBaseSha, { id: 'T-NM', scope: ['src/**'], rails: [] });
     assert.equal(nmScopeRes.ok, false);
-    assert.match(nmScopeRes.error, /committed node_modules rejected.*src\/node_modules\/typescript\/index\.js/);
+    assert.match(nmScopeRes.error, /committed node_modules rejected.*src\/Node_Modules\/typescript\/index\.js/);
 
     mkdirSync(join(wtNm, 'node_modules', 'typescript'), { recursive: true });
     writeFileSync(join(wtNm, 'node_modules', '.agb-materialized'), 'spoof\n');
     writeFileSync(join(wtNm, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    if (process.platform !== 'win32') {
+      rmSync(join(wtNm, '.git'), { force: true });
+      chmodSync(wtNm, 0o000);
+      setupAttemptGitDatabase(repo1, wtNm, 'main');
+    }
     resetToBase(wtNm, nmBaseSha);
-    assert.equal(existsSync(join(wtNm, 'src', 'node_modules')), false, 'resetToBase purges nested src/node_modules');
+    assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'resetToBase purges nested src/Node_Modules');
     assert.equal(existsSync(join(wtNm, 'node_modules')), false, 'resetToBase purges spoofed root node_modules');
 
-    const fakeBin = mkdtempSync(join(tmpdir(), 'agb-r11-bwrap-'));
-    const sbxDir = mkdtempSync(join(tmpdir(), 'agb-r11-sbx-'));
+    const fakeBin = mkdtempSync(join(tmpdir(), 'agb-r12-bwrap-'));
+    const sbxDir = mkdtempSync(join(tmpdir(), 'agb-r12-sbx-'));
     try {
       const bwrapPath = join(fakeBin, 'bwrap');
-      writeFileSync(bwrapPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      const envWithBwrap = { PATH: `${fakeBin}:${process.env.PATH}` };
-      const realWtNm = realpathSync(wtNm);
-      const roLinux = wrapConsensusGateCommand('npm test', wtNm, {
-        env: envWithBwrap,
-        plat: 'linux',
-        sandboxTmpDir: sbxDir,
-        readOnlyWorktree: true,
-      });
-      assert.equal(roLinux.ok, true);
-      assert.match(roLinux.cmd, new RegExp(`'--ro-bind' '${realWtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
-      const roDarwin = wrapConsensusGateCommand('npm test', wtNm, {
-        env: envWithBwrap,
+      writeFileSync(
+        bwrapPath,
+        '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; break; fi; shift; done\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      const envWithSecrets = {
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        OPENAI_API_KEY: 'sk-secret',
+        ADLC_ADMIN_KEY: 'admin-secret',
+      };
+      const postSanitizeLinux = wrapConsensusGateCommand(
+        'mkdir -p .adlc/tmp-ok src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js',
+        wtNm,
+        {
+          env: envWithSecrets,
+          plat: 'linux',
+          sandboxTmpDir: sbxDir,
+          sanitizePostRunWorktree: true,
+        },
+      );
+      assert.equal(postSanitizeLinux.ok, true);
+      assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'OPENAI_API_KEY'/);
+      assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'ADLC_ADMIN_KEY'/);
+      execFileSync('/bin/sh', ['-c', postSanitizeLinux.cmd], { cwd: wtNm, env: envWithSecrets });
+      assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), true, 'worktree stays writable for .adlc/tmp-* test scratch dirs');
+      assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges planted src/Node_Modules');
+
+      const postSanitizeDarwin = wrapConsensusGateCommand('npm test', wtNm, {
+        env: envWithSecrets,
         plat: 'darwin',
         sandboxTmpDir: sbxDir,
-        readOnlyWorktree: true,
+        sanitizePostRunWorktree: true,
       });
-      assert.equal(roDarwin.ok, true);
-      assert.match(readFileSync(join(sbxDir, 'gate.sb'), 'utf8'), new RegExp(`\\(deny file-write\\* \\(subpath "${realWtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\)\\)`));
+      assert.equal(postSanitizeDarwin.ok, true);
+      assert.match(postSanitizeDarwin.cmd, /'\/usr\/bin\/env'.*'-u' 'OPENAI_API_KEY'.*'-u' 'ADLC_ADMIN_KEY'/);
     } finally {
       rmSync(fakeBin, { recursive: true, force: true });
       rmSync(sbxDir, { recursive: true, force: true });

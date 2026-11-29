@@ -152,15 +152,21 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
       "title": "Preserve .agb_home conversations across worktree gates and handle agy 1.5.20 conversation_not_found on warmResume",
       "body": "Adapt Strike-2 `warmResume` to `agy 1.5.20`, which now exits 1 with `conversation \"<id>\" not found` (`status: \"ERROR\"`) instead of silently starting a fresh conversation when `--conversation <id>` is missing. (1) In `lib/worktrees.mjs` and `lib/scheduler.mjs`, preserve Strike-1 saved conversation files across mid-ticket `discardProjection(worktree, 'HEAD')` calls by stashing regular non-symlink files from `<worktree>/.agb_home/.gemini/antigravity-cli/conversations/` under `<repo>/.worktrees/.agb_home_stash/<safeTicketId>` (validated against symlinks and strict repo/worktree containment) before `checkRailsGuard` / `runConfiguredGates` and restoring them into a clean `.agb_home` in `safeResetToBase`, while ensuring `mergeWorktree`, `removeWorktree`, `reapIntegrationWorktrees`, and final cleanup permanently delete both `.agb_home` and any stash entry. (2) In `lib/agy.mjs` (`ALL_AGY_ERROR_KINDS` and `classifyAgyOutcome`), classify zero-turn matching `conversation \"<id>\" not found` errors as `kind: 'conversation_not_found'`. (3) In `lib/scheduler.mjs` (`buildOnce`), when `useWarmResume` is true and `runAgy` returns `kind === 'conversation_not_found'`, verify `.git` pointer integrity, reset the worktree, and transparently retry once within the same lease using the cold `prompt` (`conversation: undefined` and Strike-1 `selectCliEffortFlag`) without consuming an extra strike or incrementing `fleetCliFailures`. (4) Emulate unknown `--conversation` failure in `test/fixtures/fake-agy` (via `FAKE_AGY_CONVERSATION_NOT_FOUND=1` or missing staged conversation marker), add unit tests in `test/agy-1-5-9-print.test.mjs` and `test/scheduler.test.mjs`, and run `npm run build`. Acceptance: `npm run build && npm test` green with zero `dist/` drift.",
       "scope": [
+        "lib/adlc-tool.mjs",
         "lib/agy.mjs",
+        "lib/charters.mjs",
+        "lib/prosecute.mjs",
         "lib/run-integrity.mjs",
         "lib/worktrees.mjs",
         "lib/scheduler.mjs",
         "lib/scheduler-verify.mjs",
         "dist/**",
         "test/fixtures/fake-agy",
+        "test/adlc-tool.test.mjs",
         "test/agy-1-5-9-print.test.mjs",
         "test/builder-stream-json.test.mjs",
+        "test/prosecute.test.mjs",
+        "test/scheduler-warm-resume.test.mjs",
         "test/scheduler.test.mjs"
       ],
       "rails": [
@@ -194,6 +200,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "dist/**",
         "test/fixtures/fake-agy",
         "test/doctor.test.mjs",
+        "test/models-live-catalog.test.mjs",
         "test/cloud-init.test.mjs",
         "test/sync-models.test.mjs",
         "test/modernize-skill.test.mjs"

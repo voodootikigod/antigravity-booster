@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { runAdlcTool, scrubDeterministicAdlcEnv } from '../lib/adlc-tool.mjs';
+import { runAdlcTool, scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
 import { applyModelRouterTiers } from '../lib/plan.mjs';
 import { applyMergeForecast } from '../lib/preflight.mjs';
 import { runHollowTest } from '../lib/prosecute.mjs';
@@ -337,29 +337,48 @@ test('runAdlcTool: forwards wrapCommand to execFileAuthenticatedAdlc', async () 
   });
 });
 
-test('runAdlcTool & scrubDeterministicAdlcEnv: strips secret keys on 0-LLM tools while preserving consensus-fix env and GIT_NO_REPLACE_OBJECTS', async () => {
-  const scrubbed = scrubDeterministicAdlcEnv({
+test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/admin/signing secrets while scoping LLM keys to consensus-fix', async () => {
+  const sampleEnv = {
     PATH: '/usr/bin',
     OPENAI_API_KEY: 'sk-secret',
     GITHUB_TOKEN: 'ghp-secret',
+    AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE',
     AWS_SECRET_ACCESS_KEY: 'aws-secret',
+    ADLC_ADMIN_KEY: 'admin-hmac',
+    ADLC_MANIFEST_KEY: 'manifest-hmac',
+    DATABASE_URL: 'postgres://u:p@host/db',
+    LD_PRELOAD: '/tmp/evil.so',
     CUSTOM_SERVICE_PASSWORD: 'pw',
+    AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
     AGB_CUSTOM_FLAG: 'keep',
-  });
+  };
+  const scrubbed = scrubDeterministicAdlcEnv(sampleEnv);
   assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(scrubbed.AGB_ALLOW_CUSTOM_ADLC_CLI, '1');
   assert.equal(scrubbed.AGB_CUSTOM_FLAG, 'keep');
   assert.equal(scrubbed.GIT_NO_REPLACE_OBJECTS, 'yes');
-  assert.equal(scrubbed.OPENAI_API_KEY, undefined);
-  assert.equal(scrubbed.GITHUB_TOKEN, undefined);
-  assert.equal(scrubbed.AWS_SECRET_ACCESS_KEY, undefined);
-  assert.equal(scrubbed.CUSTOM_SERVICE_PASSWORD, undefined);
+  for (const k of [
+    'OPENAI_API_KEY', 'GITHUB_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+    'ADLC_ADMIN_KEY', 'ADLC_MANIFEST_KEY', 'DATABASE_URL', 'LD_PRELOAD', 'CUSTOM_SERVICE_PASSWORD',
+  ]) {
+    assert.equal(scrubbed[k], undefined, `${k} must be scrubbed from 0-LLM ADLC env`);
+  }
 
-  const prevKey = process.env.OPENAI_API_KEY;
+  const llmScrubbed = scrubLlmAdlcEnv(sampleEnv);
+  assert.equal(llmScrubbed.OPENAI_API_KEY, 'sk-secret');
+  assert.equal(llmScrubbed.ADLC_ADMIN_KEY, undefined, 'consensus-fix must never inherit ADLC_ADMIN_KEY');
+  assert.equal(llmScrubbed.ADLC_MANIFEST_KEY, undefined, 'consensus-fix must never inherit ADLC_MANIFEST_KEY');
+  assert.equal(llmScrubbed.GITHUB_TOKEN, undefined, 'consensus-fix must never inherit GITHUB_TOKEN');
+
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevAdmin = process.env.ADLC_ADMIN_KEY;
   process.env.OPENAI_API_KEY = 'sk-live-secret';
+  process.env.ADLC_ADMIN_KEY = 'admin-live-secret';
   try {
     await withFakeAdlc(`
       console.log(JSON.stringify({
         hasOpenAi: Boolean(process.env.OPENAI_API_KEY),
+        hasAdminKey: Boolean(process.env.ADLC_ADMIN_KEY),
         noReplace: process.env.GIT_NO_REPLACE_OBJECTS,
       }));
       process.exit(0);
@@ -367,15 +386,19 @@ test('runAdlcTool & scrubDeterministicAdlcEnv: strips secret keys on 0-LLM tools
       const ht = await runAdlcTool({ tool: 'hollow-test', adlcBin, cwd: REPO_ROOT });
       assert.equal(ht.ok, true);
       assert.equal(ht.parsed.hasOpenAi, false, 'hollow-test must not inherit OPENAI_API_KEY');
+      assert.equal(ht.parsed.hasAdminKey, false, 'hollow-test must not inherit ADLC_ADMIN_KEY');
       assert.equal(ht.parsed.noReplace, 'yes');
 
       const cf = await runAdlcTool({ tool: 'consensus-fix', adlcBin, cwd: REPO_ROOT });
       assert.equal(cf.ok, true);
       assert.equal(cf.parsed.hasOpenAi, true, 'consensus-fix preserves LLM API keys');
+      assert.equal(cf.parsed.hasAdminKey, false, 'consensus-fix scrubs ADLC_ADMIN_KEY');
       assert.equal(cf.parsed.noReplace, 'yes');
     });
   } finally {
-    if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = prevKey;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevAdmin === undefined) delete process.env.ADLC_ADMIN_KEY;
+    else process.env.ADLC_ADMIN_KEY = prevAdmin;
   }
 });
