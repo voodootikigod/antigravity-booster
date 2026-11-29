@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, statSync, realpathSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,8 @@ import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
 import {
   runPlan,
   safeWriteWorktreeFile,
+  setupAttemptGitDatabase,
+  verifyWorktreeGitPointer,
   terminateProcessTree,
   snapshotRootGit,
   verifyRootGitIntegrity,
@@ -2867,6 +2869,102 @@ test('runPlan (agy 1.5.20): pre-gate safeResetToBase sanitizes 0o500/rogue .agb_
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety, MAX_CONV_DIRS, attempt git config allowlist, and non-terminal purgeHome rescue preservation', async () => {
+  const repo = makeRepo();
+  const hostDir = mkdtempSync(join(tmpdir(), 'agb-r3-host-'));
+  try {
+    // 1. forceRemoveTree handles >32-deep 0o500 directories without clobbering POSIX hardlink inode permissions,
+    //    and removeWorktree/createWorktree succeed when .agb_home contains 0o500 subtrees.
+    const wt = createWorktree(repo, 'T-DEEP', 'main');
+    const hostScript = join(hostDir, 'hook-runner.sh');
+    writeFileSync(hostScript, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    chmodSync(hostScript, 0o755);
+
+    let cur = join(wt, '.agb_home');
+    const createdDirs = [];
+    for (let i = 0; i < 40; i++) {
+      cur = join(cur, `d${i}`);
+      mkdirSync(cur, { recursive: true });
+      createdDirs.push(cur);
+    }
+    linkSync(hostScript, join(cur, 'hardlinked-hook.sh'));
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+      chmodSync(createdDirs[i], 0o500);
+    }
+
+    removeWorktree(repo, wt, { force: true });
+    assert.equal(existsSync(wt), false, 'removeWorktree cleaned 40-deep 0o500 .agb_home cleanly');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(hostScript).mode & 0o777, 0o755, 'hardlinked host script executable bit preserved');
+    }
+
+    // Re-creating the same ticket worktree succeeds cleanly.
+    const wt2 = createWorktree(repo, 'T-DEEP', 'main');
+    assert.equal(existsSync(wt2), true);
+
+    // 2. MAX_CONV_DIRS (>64 subdirectories) aborts stashing cleanly and removes agbHome + partial stashEntry.
+    const convDir = join(wt2, '.agb_home', '.gemini', 'antigravity-cli', 'conversations');
+    for (let i = 0; i < 70; i++) {
+      mkdirSync(join(convDir, `sub-${i}`), { recursive: true });
+    }
+    assert.equal(stashWorktreeAgbHome(repo, wt2, 'T-DEEP'), false, '>64 subdirs rejected');
+    assert.equal(existsSync(join(wt2, '.agb_home')), false, 'agbHome removed on subdir ceiling');
+
+    // 3. verifyWorktreeGitPointer rejects filter.*, diff.external, core.fsmonitor, and info/attributes in attempt gitdir.
+    const { gitDir } = setupAttemptGitDatabase(repo, wt2, 'main');
+    assert.equal(verifyWorktreeGitPointer(wt2, gitDir), true);
+
+    execFileSync('git', ['config', '--file', join(gitDir, 'config'), 'filter.pwn.clean', 'true']);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir), /unauthorized git config key.*filter\.pwn\.clean/);
+
+    const { gitDir: gitDir2 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    execFileSync('git', ['config', '--file', join(gitDir2, 'config'), 'diff.external', 'true']);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir2), /unauthorized git config key.*diff\.external/);
+
+    const { gitDir: gitDir3 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    mkdirSync(join(gitDir3, 'info'), { recursive: true });
+    writeFileSync(join(gitDir3, 'info', 'attributes'), '* filter=pwn\n');
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir3), /unauthorized info\/attributes/);
+    try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
+
+    // 4. Non-terminal { purgeHome: true } reset (model-unavailable-once) does not lock finalSnapshotCaptured,
+    //    so subsequent terminal failure still captures Strike-2 rescue snapshot in .booster/rescue-latest/.
+    const state = mkdtempSync(join(tmpdir(), 'agb-r3-rescue-'));
+    try {
+      const res = await withEnv(
+        {
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_ADLC_BIN: FAKE_ADLC,
+          FAKE_STATE_DIR: state,
+          FAKE_BUILDER_MODE: 'model-unavailable-once',
+          AGB_SANDBOX_GATES: '0',
+        },
+        () =>
+          runPlan(
+            {
+              repo,
+              gate: { test: 'false' },
+              tickets: [
+                { id: 'T-RESCUE', title: 'rescue after reroute', body: 'write T-RESCUE.txt', scope: ['T-RESCUE.txt'], tier: 'frontier', pool_hint: 'gemini' },
+              ],
+            },
+            quiet,
+          ),
+      );
+      assert.ok(res.failed['T-RESCUE']);
+      const latestRescuePath = join(repo, '.booster', 'rescue-latest', 't-rescue.json');
+      assert.equal(existsSync(latestRescuePath), true, 'rescue-latest snapshot exists after terminal Strike-2 failure');
+      const snap = JSON.parse(readFileSync(latestRescuePath, 'utf8'));
+      assert.equal(snap.files.some((f) => f.path === 'T-RESCUE.txt'), true, 'terminal Strike-2 edits captured despite earlier purgeHome reroute');
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  } finally {
+    try { forceRemoveTree(repo); } catch {}
+    try { forceRemoveTree(hostDir); } catch {}
   }
 });
 
