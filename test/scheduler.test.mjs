@@ -26,7 +26,7 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
-  forceRemoveTree, assertSafeAttemptGitBaseDir, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
+  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, findNestedWorktreeGitEntry, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
@@ -2996,17 +2996,34 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     );
     assert.equal(okSymRes.ok, true, okSymRes.error);
 
-    // 160000 submodule gitlink is rejected by verifyScopeAndAntiNoOp.
-    const { baseSha: gitlinkBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    // 160000 submodule gitlink is rejected by both verifyWorktreeGitPointer (pre-commitAll) and verifyScopeAndAntiNoOp.
+    const { baseSha: gitlinkBaseSha, gitDir: gitDirGitlink } = setupAttemptGitDatabase(repo, wt2, 'main');
     resetToBase(wt2, gitlinkBaseSha);
     mkdirSync(join(wt2, 'submod'), { recursive: true });
     execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${gitlinkBaseSha},submod`], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirGitlink),
+      /submodule gitlink \(160000\) staged in attempt index: submod/,
+      'verifyWorktreeGitPointer blocks staged 160000 gitlink before commitAll runs',
+    );
     execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'add gitlink'], { cwd: wt2 });
     const gitlinkRes = verifyScopeAndAntiNoOp(repo, wt2, gitlinkBaseSha, { id: 'T-DEEP', scope: ['submod'], rails: [] });
     assert.equal(gitlinkRes.ok, false);
     assert.match(gitlinkRes.error, /submodule gitlink rejected/);
 
-    // Nested <wt>/sub/.git directory is rejected by both verifyWorktreeGitPointer and verifyScopeAndAntiNoOp without executing nested filters.
+    // Nested <wt>/sub/.git, <wt>/.worktrees/sub/.git, HFS+/NTFS variants, and unreadable 0o100 directories
+    // are rejected by verifyWorktreeGitPointer and verifyScopeAndAntiNoOp, and resetToBase purges nested .git even inside tracked dirs.
+    assert.equal(isGitDirEntryName(null), false);
+    assert.equal(isGitDirEntryName(''), false);
+    assert.equal(isGitDirEntryName('.git'), true);
+    assert.equal(isGitDirEntryName('.Git'), true);
+    assert.equal(isGitDirEntryName('.g\u200cit'), true);
+    assert.equal(isGitDirEntryName('GIT~1'), true);
+    assert.equal(isGitDirEntryName('.git. '), true);
+    assert.equal(isGitDirEntryName('.gitignore'), false);
+    assert.equal(isGitDirEntryName('.github'), false);
+    assert.equal(findNestedWorktreeGitEntry(''), null);
+
     const { baseSha: nestedBaseSha, gitDir: gitDirNested } = setupAttemptGitDatabase(repo, wt2, 'main');
     resetToBase(wt2, nestedBaseSha);
     const rceMarker = join(hostDir, 'nested-filter-ran');
@@ -3019,6 +3036,35 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     assert.match(nestedScopeRes.error, /nested \.git repository rejected/);
     assert.equal(existsSync(rceMarker), false, 'nested .git clean filter must never execute');
     forceRemoveTree(join(wt2, 'nested-repo'));
+
+    mkdirSync(join(wt2, '.worktrees', 'sub', '.git'), { recursive: true });
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*\.worktrees\/sub\/\.git/);
+    resetToBase(wt2, nestedBaseSha);
+    assert.equal(existsSync(join(wt2, '.worktrees', 'sub', '.git')), false, 'resetToBase purges .worktrees/sub/.git');
+
+    mkdirSync(join(wt2, 'variant-sub', 'GIT~1'), { recursive: true });
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*variant-sub\/GIT~1/);
+    resetToBase(wt2, nestedBaseSha);
+    assert.equal(existsSync(join(wt2, 'variant-sub')), false, 'resetToBase purges GIT~1 variant');
+
+    mkdirSync(join(repo, 'tracked-sub'), { recursive: true });
+    writeFileSync(join(repo, 'tracked-sub', 'keep.txt'), 'tracked\n');
+    execFileSync('git', ['add', 'tracked-sub/keep.txt'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'add tracked-sub'], { cwd: repo });
+    const { baseSha: trackedBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    mkdirSync(join(wt2, 'tracked-sub', '.git'), { recursive: true });
+    resetToBase(wt2, trackedBaseSha);
+    assert.equal(existsSync(join(wt2, 'tracked-sub', '.git')), false, 'resetToBase purges nested .git inside tracked directory');
+    assert.equal(existsSync(join(wt2, 'tracked-sub', 'keep.txt')), true, 'tracked sibling file preserved');
+
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const blindDir = join(wt2, 'blind-dir', 'hidden', '.git');
+      mkdirSync(blindDir, { recursive: true });
+      chmodSync(join(wt2, 'blind-dir'), 0o100);
+      assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*blind-dir \(unreadable directory\)/);
+      resetToBase(wt2, nestedBaseSha);
+      assert.equal(existsSync(join(wt2, 'blind-dir')), false, 'resetToBase restores rwx perms and cleans 0o100 directory');
+    }
 
     // Direct behavioral test of readLiveWorktreeDiff: tracked diff, unmodified exclusion, symlink/hardlink/symlinked-parent exclusion, and tmpGitView cleanup.
     const { baseSha: liveBaseSha, gitDir: liveGitDir } = setupAttemptGitDatabase(repo, wt2, 'main');
