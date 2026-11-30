@@ -30,7 +30,7 @@ import {
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
-import { verifyScopeAndAntiNoOp, wrapConsensusGateCommand } from '../lib/scheduler-verify.mjs';
+import { bwrapSupportsTmpOverlay, verifyScopeAndAntiNoOp, wrapConsensusGateCommand } from '../lib/scheduler-verify.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_scheduler_test_${process.pid}.json`);
@@ -3475,10 +3475,24 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
         assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges chmod 0o500 src/Node_Modules');
         assert.equal(lstatSync(join(wtNm, 'evil-link'), { throwIfNoEntry: false }), undefined, 'post-trial sanitizer unlinks escaping symlinks');
 
-        // Real Linux bwrap (--tmp-overlay) kernel isolation even under SIGKILL (kill -9 $$)
-        if (process.platform === 'linux' && spawnSync('which', ['bwrap']).status === 0) {
+        // Non-ephemeral checkout running POST_HOLLOW_TRIAL_PURGE_SCRIPT preserves workspace website/node_modules
+        mkdirSync(join(repo1, 'website', 'node_modules', 'pkg'), { recursive: true });
+        writeFileSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+        const nonEphWrap = wrapConsensusGateCommand('true', repo1, {
+          env: envWithSecrets,
+          plat: 'linux',
+          sandboxTmpDir: sbxDir,
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(spawnSync('/bin/sh', ['-c', nonEphWrap.cmd], { cwd: repo1, env: envWithSecrets }).status, 0);
+        assert.equal(existsSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js')), true, 'non-ephemeral subproject node_modules must survive');
+
+        // Real Linux bwrap (--tmp-overlay) kernel isolation under SIGKILL (kill -9 $$) with sanitizePostRunWorktree: false
+        if (process.platform === 'linux' && bwrapSupportsTmpOverlay(process.env, realpathSync(wtNm))) {
           const realSbxDir = mkdtempSync(join(tmpdir(), 'agb-r13-real-bwrap-'));
           try {
+            const realRepo1 = realpathSync(repo1);
+            const expectedReadme = readFileSync(join(wtNm, 'README.md'), 'utf8');
             const realWrapped = wrapConsensusGateCommand(
               'mkdir -p .adlc/tmp-sigkill src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && rm README.md && ln -s /etc/passwd README.md && kill -9 $$',
               wtNm,
@@ -3486,13 +3500,23 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
                 env: { PATH: process.env.PATH, OPENAI_API_KEY: 'sk-secret' },
                 plat: 'linux',
                 sandboxTmpDir: realSbxDir,
-                sanitizePostRunWorktree: true,
+                isolateWorktreeWrites: true,
+                sanitizePostRunWorktree: false,
               },
             );
             assert.equal(realWrapped.ok, true);
-            spawnSync('/bin/sh', ['-c', realWrapped.cmd], { cwd: wtNm });
+            assert.equal(realWrapped.cmd.includes("'--tmp-overlay'"), true, 'must mount worktree via kernel --tmp-overlay');
+            assert.equal(
+              realWrapped.cmd.includes(`'--ro-bind' '${realRepo1}' '${realRepo1}'`),
+              true,
+              'must ro-bind enclosing repo root before mounting worktree',
+            );
+            const sigRes = spawnSync('/bin/sh', ['-c', realWrapped.cmd], { cwd: wtNm });
+            assert.equal(sigRes.status, 137, 'inner SIGKILL must exit 137 without running any host post-purge');
+            assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-sigkill')), false, 'overlay discards .adlc/tmp-sigkill on host');
             assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'SIGKILL trial leaves zero nested Node_Modules on host');
             assert.equal(lstatSync(join(wtNm, 'README.md')).isSymbolicLink(), false, 'SIGKILL trial cannot replace tracked file with symlink on host');
+            assert.equal(readFileSync(join(wtNm, 'README.md'), 'utf8'), expectedReadme, 'tracked README.md bytes stay intact on host');
           } finally {
             forceRemoveTree(realSbxDir);
           }

@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runPlan, wrapConsensusGateCommand, runConsensusFix } from '../lib/scheduler.mjs';
+import { resolveExternalWorktreeReadOnlyDirs } from '../lib/scheduler-verify.mjs';
+import { forceRemoveTree } from '../lib/worktrees.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_consensus_fix_test_${process.pid}.json`);
 
@@ -489,5 +491,177 @@ test('runPlan: consensus-fix candidate violating symbol_rails or symbol_scope is
     rmSync(state, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(adlcDir, { recursive: true, force: true });
+  }
+});
+
+test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind, @scope external node_modules, darwin ancestor unlink-deny, allowTrackedBuildOutputs, and finally cleanup', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agb-cf-r14-'));
+  const fakeBin = mkdtempSync(join(tmpdir(), 'agb-cf-r14-bin-'));
+  const sbxDir = mkdtempSync(join(tmpdir(), 'agb-cf-r14-sbx-'));
+  const state = mkdtempSync(join(tmpdir(), 'agb-cf-r14-state-'));
+  try {
+    // Fake bwrap without --tmp-overlay support (exercises non-overlay fallback)
+    writeFileSync(join(fakeBin, 'bwrap'), '#!/bin/sh\nif [ "$1" = "--help" ]; then echo "--args FD"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+    const envNoOverlay = { PATH: `${fakeBin}:${process.env.PATH}` };
+
+    const repo = join(root, 'repo');
+    const extNm = join(repo, 'node_modules');
+    const extGit = join(repo, '.worktrees', '.attempt_git', 'agb-cf1');
+    const wt = join(repo, '.worktrees', 'agb-cf1');
+    mkdirSync(join(repo, '.git', 'objects'), { recursive: true });
+    mkdirSync(join(extNm, '@adlc', 'core'), { recursive: true });
+    writeFileSync(join(extNm, '@adlc', 'core', 'index.js'), 'module.exports = {};\n');
+    mkdirSync(join(extGit, 'objects', 'info'), { recursive: true });
+    writeFileSync(join(extGit, 'commondir'), '../../../.git\n');
+    writeFileSync(join(extGit, 'objects', 'info', 'alternates'), '../../../../.git/objects\n');
+
+    mkdirSync(join(wt, '.adlc'), { recursive: true });
+    mkdirSync(join(wt, 'packages', 'local-pkg'), { recursive: true });
+    mkdirSync(join(wt, 'sub', 'deep'), { recursive: true });
+    mkdirSync(join(wt, 'dist'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'candidate', wt]);
+    execFileSync('git', ['config', 'user.email', 't@t'], { cwd: wt });
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: wt });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: wt });
+    writeFileSync(join(wt, 'RAIL.txt'), 'rail\n');
+    writeFileSync(join(wt, 'dist', 'bundle.js'), 'built\n');
+    for (let i = 0; i < 120; i += 1) {
+      writeFileSync(join(wt, 'sub', `f-${i}.mjs`), `export const v = ${i};\n`);
+    }
+    execFileSync('git', ['add', '-A'], { cwd: wt });
+    execFileSync('git', ['commit', '-qm', 'many files'], { cwd: wt });
+
+    // Replace wt/.git with gitdir pointer to extGit after indexing files into extGit
+    rmSync(extGit, { recursive: true, force: true });
+    mkdirSync(join(repo, '.worktrees', '.attempt_git'), { recursive: true });
+    execFileSync('mv', [join(wt, '.git'), extGit]);
+    mkdirSync(join(extGit, 'objects', 'info'), { recursive: true });
+    writeFileSync(join(extGit, 'objects', 'info', 'alternates'), '../../../../.git/objects\n');
+    writeFileSync(join(wt, '.git'), `gitdir: ${extGit}\n`);
+    writeFileSync(join(wt, '.adlc', 'config.json'), '{"ok":true}\n');
+    writeFileSync(join(wt, 'sub', 'deep', 'untracked.mjs'), 'export const u = 1;\n');
+
+    // Also verify commondir resolution on a dedicated gitdir pointer
+    const commonWt = join(repo, '.worktrees', 'agb-common');
+    const commonGit = join(repo, '.worktrees', '.attempt_git', 'agb-common');
+    mkdirSync(commonWt, { recursive: true });
+    mkdirSync(commonGit, { recursive: true });
+    writeFileSync(join(commonGit, 'commondir'), '../../../.git\n');
+    writeFileSync(join(commonWt, '.git'), `gitdir: ${commonGit}\n`);
+    assert.ok(resolveExternalWorktreeReadOnlyDirs(realpathSync(commonWt)).includes(realpathSync(join(repo, '.git'))));
+
+    // Materialized node_modules with in-worktree workspace symlink BEFORE @scope/* external symlink
+    mkdirSync(join(wt, 'node_modules', '@adlc'), { recursive: true });
+    writeFileSync(join(wt, 'node_modules', '.agb-materialized'), '');
+    symlinkSync(join(wt, 'packages', 'local-pkg'), join(wt, 'node_modules', '00-workspace-local'), 'junction');
+    symlinkSync(join(extNm, '@adlc', 'core'), join(wt, 'node_modules', '@adlc', 'core'), 'junction');
+
+    const realRepo = realpathSync(repo);
+    const realWt = realpathSync(wt);
+    const realExtNm = realpathSync(extNm);
+    const realExtGit = realpathSync(extGit);
+    const extDirs = resolveExternalWorktreeReadOnlyDirs(realWt);
+    assert.ok(extDirs.includes(realExtGit), 'resolves external attempt gitdir');
+    assert.ok(extDirs.includes(realpathSync(join(repo, '.git'))), 'resolves commondir / alternates parent gitdir');
+    assert.ok(extDirs.includes(realExtNm), 'resolves external node_modules across @scope/* past workspace symlinks');
+
+    // 1. Non-overlay Linux testCmd: O(1) argv length (< 4 KiB despite 120+ tracked files), ro-binds repo + worktree, writable .adlc scratch
+    const linuxTestWrap = wrapConsensusGateCommand('npm test', wt, {
+      env: envNoOverlay,
+      plat: 'linux',
+      sandboxTmpDir: sbxDir,
+      isolateWorktreeWrites: true,
+      protectFiles: ['sub/deep/untracked.mjs'],
+    });
+    assert.equal(linuxTestWrap.ok, true);
+    assert.ok(Buffer.byteLength(linuxTestWrap.cmd) < 4096, `expected O(1) command size < 4096, got ${Buffer.byteLength(linuxTestWrap.cmd)}`);
+    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realRepo}' '${realRepo}'`));
+    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}' '${realWt}'`));
+    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realExtNm}' '${realExtNm}'`));
+    assert.match(linuxTestWrap.cmd, new RegExp(`'--bind' '[^']+/adlc-rw-[^']+' '${realWt.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}/\\.adlc'`));
+
+    // 2. Non-overlay Linux railsCmd (allowTrackedBuildOutputs: true) with >40 protectFiles spills to --args 9 (< 4 KiB)
+    const manyProtect = Array.from({ length: 65 }, (_, i) => `sub/f-${i}.mjs`);
+    const linuxRailsWrap = wrapConsensusGateCommand('npm run build', wt, {
+      env: envNoOverlay,
+      plat: 'linux',
+      sandboxTmpDir: sbxDir,
+      isolateWorktreeWrites: true,
+      allowTrackedBuildOutputs: true,
+      protectFiles: ['dist/bundle.js', ...manyProtect],
+      railGlobs: ['RAIL.txt'],
+    });
+    assert.equal(linuxRailsWrap.ok, true);
+    assert.ok(Buffer.byteLength(linuxRailsWrap.cmd) < 4096, `expected --args 9 spill < 4096 bytes, got ${Buffer.byteLength(linuxRailsWrap.cmd)}`);
+    assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c' 'npm run build'$/);
+
+    // 3. Darwin testCmd vs railsCmd (allowTrackedBuildOutputs): parent repo deny before wt allow, ancestor unlink-deny, build outputs writable
+    const darwinTestSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r14-dtest-'));
+    const darwinRailsSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r14-drails-'));
+    try {
+      const dTest = wrapConsensusGateCommand('npm test', wt, {
+        env: { PATH: '/nonexistent' },
+        plat: 'darwin',
+        sandboxTmpDir: darwinTestSbx,
+        isolateWorktreeWrites: true,
+        protectFiles: ['sub/deep/untracked.mjs'],
+      });
+      assert.equal(dTest.ok, true);
+      const testSb = readFileSync(join(darwinTestSbx, 'gate.sb'), 'utf8');
+      const denyRepoIdx = testSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realRepo)}))`);
+      const allowWtIdx = testSb.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realWt)}))`);
+      assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo deny must precede worktree re-allow');
+      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub'))}))`));
+      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub', 'deep'))}))`));
+      assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'deep', 'untracked.mjs'))}))`));
+
+      const dRails = wrapConsensusGateCommand('npm run build', wt, {
+        env: { PATH: '/nonexistent' },
+        plat: 'darwin',
+        sandboxTmpDir: darwinRailsSbx,
+        isolateWorktreeWrites: true,
+        allowTrackedBuildOutputs: true,
+        protectFiles: ['dist/bundle.js'],
+        railGlobs: ['RAIL.txt'],
+      });
+      assert.equal(dRails.ok, true);
+      const railsSb = readFileSync(join(darwinRailsSbx, 'gate.sb'), 'utf8');
+      assert.equal(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), false, 'rails build must allow writing dist/bundle.js');
+      assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), 'rails build blocks unlinking dist/bundle.js');
+      assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist'))}))`), 'rails build blocks renaming dist/');
+      assert.ok(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'RAIL.txt'))}))`), 'rails build blocks writing RAIL.txt');
+    } finally {
+      forceRemoveTree(darwinTestSbx);
+      forceRemoveTree(darwinRailsSbx);
+    }
+
+    // 4. runConsensusFix finally purges 0o500 nested node_modules and unlinks escaping symlinks in agb-* worktree
+    if (process.platform !== 'win32') {
+      mkdirSync(join(wt, 'sub', 'node_modules', 'typescript'), { recursive: true });
+      writeFileSync(join(wt, 'sub', 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+      chmodSync(join(wt, 'sub', 'node_modules', 'typescript'), 0o500);
+      chmodSync(join(wt, 'sub', 'node_modules'), 0o500);
+      symlinkSync('/etc/passwd', join(wt, 'bad-cf-link'));
+
+      await withEnv(
+        { AGB_ADLC_BIN: FAKE_ADLC, PATH: envNoOverlay.PATH, FAKE_STATE_DIR: state },
+        () =>
+          runConsensusFix({
+            worktree: wt,
+            testCmd: 'pytest',
+            railsCmd: 'npm run build',
+            files: ['dist/bundle.js'],
+            rails: ['RAIL.txt'],
+            adlcBin: FAKE_ADLC,
+          }),
+      );
+      assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
+      assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
+    }
+  } finally {
+    forceRemoveTree(root);
+    forceRemoveTree(fakeBin);
+    forceRemoveTree(sbxDir);
+    forceRemoveTree(state);
   }
 });

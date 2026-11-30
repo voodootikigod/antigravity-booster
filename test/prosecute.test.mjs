@@ -117,6 +117,25 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     assert.equal(existsSync(join(wt, 'tracked.mjs.tmp-999-0123456789abcdef')), false, 'atomic mutant tmp must be cleared');
     assert.equal(lstatSync(join(wt, 'escape-link'), { throwIfNoEntry: false }), undefined, 'escaping symlink must be unlinked');
     assert.equal(readFileSync(join(wt, 'tracked.mjs'), 'utf8'), 'export const v = 1;\n', 'mutated tracked file must be restored to HEAD');
+
+    // Non-ephemeral standalone checkouts must preserve uncommitted edits, conflict inflight records, and subproject node_modules
+    const standalone = join(parent, 'standalone-checkout');
+    mkdirSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg'), { recursive: true });
+    execFileSync('git', ['init', '-b', 'main', standalone], { stdio: 'ignore' });
+    writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = 1;\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: standalone, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-m', 'init'], { cwd: standalone, stdio: 'ignore' });
+    writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = "uncommitted-user-edit";\n');
+    writeFileSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json'), '{"version":2,"conflict":true}\n');
+    writeFileSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r2 = await runHollowTest({ worktree: standalone, testCmd: 'npm test' });
+      assert.equal(r2.ok, false);
+    });
+    assert.equal(readFileSync(join(standalone, 'tracked.mjs'), 'utf8'), 'export const v = "uncommitted-user-edit";\n');
+    assert.equal(existsSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json')), true);
+    assert.equal(existsSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js')), true);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
