@@ -21698,7 +21698,7 @@ var init_distill = __esm({
 });
 
 // lib/holdout.mjs
-import { execFile as execFile6, execFileSync as execFileSync14 } from "node:child_process";
+import { execFile as execFile6, execFileSync as execFileSync14, spawnSync as spawnSync6 } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
 import {
   chmodSync as chmodSync8,
@@ -22298,6 +22298,17 @@ function resetCandidateWorktreeScratch(worktreePath) {
   } catch {
   }
 }
+function isHoldoutSandboxAvailableForPlatform(env, plat) {
+  if (plat === "darwin") return true;
+  if (plat === "linux") {
+    try {
+      return spawnSync6("which", ["bwrap"], { env }).status === 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 function buildMinimalHoldoutEnv(candidateRoot, env = process.env) {
   const out = {
     PATH: env.PATH || process.env.PATH || "/usr/bin:/bin",
@@ -22351,7 +22362,8 @@ async function runHoldoutScenarios(holdoutFiles = [], {
     };
   }
   const explicitlyDisabled = env?.AGB_SANDBOX_GATES === "0";
-  if (sandbox && !gateSandboxAvailable(env) && !explicitlyDisabled) {
+  const sandboxAvail = isHoldoutSandboxAvailableForPlatform(env, plat);
+  if (sandbox && !sandboxAvail && !explicitlyDisabled) {
     return {
       ok: false,
       sandboxRefused: true,
@@ -22368,7 +22380,7 @@ async function runHoldoutScenarios(holdoutFiles = [], {
     if (existsSync34(realCandidate)) realCandidate = realpathSync13(realCandidate);
   } catch {
   }
-  const useSandbox = Boolean(sandbox && gateSandboxEnabled(env));
+  const useSandbox = Boolean(sandbox && !explicitlyDisabled && sandboxAvail);
   const nodeArgs = [
     `--import=${FREEZE_ASSERT_PRELOAD_URL}`,
     "--test",
@@ -22457,7 +22469,7 @@ async function runHoldoutScenarios(holdoutFiles = [], {
         writeFileSync18(profileFile, darwinProfile, { mode: 384 });
         cmdBin = "sandbox-exec";
         cmdArgs = ["-f", profileFile, process.execPath, ...nodeArgs];
-      } else if (plat === "linux") {
+      } else {
         const hostTmp = (() => {
           try {
             return realpathSync13(tmpdir9());
@@ -22729,9 +22741,10 @@ function resolveExternalGitDirsForGate(realCwd) {
   return [...dirs];
 }
 function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombstoneProcessEnv = false } = {}) {
+  const isTrustedKey = (k) => trustedEnvKeys instanceof Set && trustedEnvKeys.has(k);
   const copy = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k)) {
+    if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
       if (tombstoneProcessEnv) copy[k] = void 0;
       continue;
     }
@@ -22747,11 +22760,7 @@ function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombsto
         }
         continue;
       }
-      if (k.toUpperCase() === "AGB_HOLDOUT_DIR") {
-        if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) copy[k] = void 0;
-        continue;
-      }
-      if (isSensitiveGateEnvKey(k) && !(trustedEnvKeys instanceof Set && trustedEnvKeys.has(k))) {
+      if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
         if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) copy[k] = void 0;
         continue;
       }
@@ -22824,11 +22833,21 @@ function collectHoldoutMaskDirs({
   return [...dirs];
 }
 async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox = false, repo = null, env = process.env, trustedEnvKeys = null, plat = platform2() } = {}) {
-  const sanitizedEnv = stripHoldoutEnvVars(env, { trustedEnvKeys });
-  if (!sandbox || !gateSandboxEnabled(env)) {
+  const explicitlyDisabled = env?.AGB_SANDBOX_GATES === "0";
+  if (!sandbox || explicitlyDisabled) {
     const runGateEnv = stripHoldoutEnvVars(env, { trustedEnvKeys, tombstoneProcessEnv: true });
-    return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: runGateEnv });
+    return runGate(name, cmd2, cwd, { timeoutMs, sandbox: false, env: runGateEnv });
   }
+  if (!isHoldoutSandboxAvailableForPlatform(env, plat)) {
+    return {
+      name,
+      cmd: cmd2,
+      ok: false,
+      sandboxed: false,
+      output: `gate refused: sandboxing requested but unavailable on ${plat} (sandbox-exec on macOS, bwrap on Linux). Running an untrusted worktree gate script unsandboxed is a host-RCE risk. Run inside a disposable container and set AGB_SANDBOX_GATES=0 to proceed.`
+    };
+  }
+  const sanitizedEnv = stripHoldoutEnvVars(env, { trustedEnvKeys });
   let realCwd = resolve21(cwd);
   try {
     if (existsSync34(realCwd)) realCwd = realpathSync13(realCwd);
@@ -22884,7 +22903,7 @@ ${denyLines}
 `, { mode: 384 });
       bin = "sandbox-exec";
       args = ["-f", profileFile, "/bin/sh", "-c", cmd2];
-    } else if (plat === "linux") {
+    } else {
       emptyRoDir = mkdtempSync7(join37(tmpdir9(), "agb-masked-ro-"));
       const realEmptyRoDir = (() => {
         try {
@@ -22932,9 +22951,6 @@ ${denyLines}
       }
       bin = "bwrap";
       args = [...preDash, ...maskArgs, ...baseArgs.slice(dashIdx)];
-    } else {
-      const runGateEnv = stripHoldoutEnvVars(env, { trustedEnvKeys, tombstoneProcessEnv: true });
-      return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: runGateEnv });
     }
     const { stdout: stdout2 } = await execFileP3(bin, args, {
       cwd,
@@ -22972,11 +22988,18 @@ ${err?.stderr ?? ""}`.slice(-2e3);
     }
   }
 }
-async function runMaskedWorktreeGates(gates, cwd, { sandbox = false, repo = null, env = process.env, plat = platform2() } = {}) {
+async function runMaskedWorktreeGates(gates, cwd, { timeoutMs = 6e5, sandbox = false, repo = null, env = process.env, trustedEnvKeys = null, plat = platform2() } = {}) {
   const results = [];
   for (const [name, cmd2] of Object.entries(gates ?? {})) {
     if (!cmd2) continue;
-    const r = await runMaskedWorktreeGate(name, cmd2, cwd, { sandbox, repo, env, plat });
+    const r = await runMaskedWorktreeGate(name, cmd2, cwd, {
+      timeoutMs,
+      sandbox,
+      repo,
+      env,
+      trustedEnvKeys,
+      plat
+    });
     results.push(r);
     if (!r.ok) return { ok: false, results };
   }
@@ -23004,7 +23027,7 @@ var init_holdout = __esm({
 
 // lib/scheduler-verify.mjs
 import { chmodSync as chmodSync9, existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync8, readdirSync as readdirSync18, readFileSync as readFileSync29, readlinkSync as readlinkSync3, realpathSync as realpathSync14, rmSync as rmSync13, writeFileSync as writeFileSync19 } from "node:fs";
-import { execFileSync as execFileSync15, spawnSync as spawnSync6 } from "node:child_process";
+import { execFileSync as execFileSync15, spawnSync as spawnSync7 } from "node:child_process";
 import crypto5 from "node:crypto";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
 import path2, { basename as basename11, dirname as dirname21, isAbsolute as isAbsolute13, join as join38, resolve as resolve22, sep as sep9 } from "node:path";
@@ -23431,7 +23454,7 @@ function isGateSandboxAvailableForPlatform(env, plat) {
   if (plat === "linux") {
     if (platform3() === "linux") return gateSandboxAvailable(env);
     try {
-      return spawnSync6("which", ["bwrap"], { env }).status === 0;
+      return spawnSync7("which", ["bwrap"], { env }).status === 0;
     } catch {
       return false;
     }
@@ -23670,7 +23693,7 @@ function buildDetachedAdlcTmpfsArgs(realWorktree) {
 }
 function bwrapSupportsArgsFd(env) {
   try {
-    const helpRes = spawnSync6("bwrap", ["--help"], {
+    const helpRes = spawnSync7("bwrap", ["--help"], {
       env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -23684,7 +23707,7 @@ function bwrapSupportsArgsFd(env) {
 function bwrapSupportsTmpOverlay(env, realWorktree) {
   if (!realWorktree || !existsSync35(realWorktree)) return false;
   try {
-    const helpRes = spawnSync6("bwrap", ["--help"], {
+    const helpRes = spawnSync7("bwrap", ["--help"], {
       env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -23693,7 +23716,7 @@ function bwrapSupportsTmpOverlay(env, realWorktree) {
     if (helpRes.status !== 0 || !String(helpRes.stdout || "").includes("--tmp-overlay")) {
       return false;
     }
-    const probeRes = spawnSync6(
+    const probeRes = spawnSync7(
       "bwrap",
       [
         "--unshare-net",
@@ -26510,7 +26533,7 @@ var init_control_ipc = __esm({
 });
 
 // lib/mux.mjs
-import { spawnSync as spawnSync7 } from "node:child_process";
+import { spawnSync as spawnSync8 } from "node:child_process";
 import { resolve as resolve28 } from "node:path";
 function normalizeMuxName(rawMux = "auto") {
   const s = String(rawMux ?? "auto").trim().toLowerCase();
@@ -26686,7 +26709,7 @@ function launchMuxSplit({
   commandArgs = null,
   env = process.env,
   allowOutsideSession = false,
-  spawnSyncFn = spawnSync7
+  spawnSyncFn = spawnSync8
 } = {}) {
   let plan;
   try {
@@ -26942,7 +26965,7 @@ __export(status_exports, {
 });
 import { writeFileSync as writeFileSync22, renameSync as renameSync12, mkdirSync as mkdirSync21, readFileSync as readFileSync34, existsSync as existsSync39, chmodSync as chmodSync11, rmSync as rmSync16, readdirSync as readdirSync19, lstatSync as lstatSync23, realpathSync as realpathSync16, openSync as openSync10, readSync as readSync5, closeSync as closeSync10, fstatSync as fstatSync5 } from "node:fs";
 import { appendFile as appendFile2 } from "node:fs/promises";
-import { spawnSync as spawnSync8 } from "node:child_process";
+import { spawnSync as spawnSync9 } from "node:child_process";
 import { join as join42, dirname as dirname24, resolve as resolve30, relative as relative17, isAbsolute as isAbsolute16 } from "node:path";
 function sanitizeRunId(runId) {
   return String(runId ?? "").replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.\.+/g, "_");
@@ -27191,7 +27214,7 @@ async function watchStatus(repo, optionsOrInterval = 200) {
   const input = opts.stdin ?? process.stdin;
   const onRescue = typeof opts.onRescue === "function" ? opts.onRescue : null;
   const sendCommandFn = typeof opts.sendCommandFn === "function" ? opts.sendCommandFn : sendControlCommand;
-  const spawnSyncFn = typeof opts.spawnSyncFn === "function" ? opts.spawnSyncFn : spawnSync8;
+  const spawnSyncFn = typeof opts.spawnSyncFn === "function" ? opts.spawnSyncFn : spawnSync9;
   const muxEnv = opts.env && typeof opts.env === "object" ? opts.env : process.env;
   const alertsEnabled = Boolean(isInteractive && opts.alerts !== false);
   const alertTracker = alertsEnabled ? new AttentionTransitionTracker() : null;
@@ -30985,17 +31008,23 @@ async function runInteractiveRescue(repo, ticketId, options = {}) {
       if (typeof resolvedGate?.test === "string" && resolvedGate.test.trim()) {
         stringOnlyGates.test = resolvedGate.test;
       }
-      let gateRunOpts = { sandbox: true };
+      const baseGateEnv = scrubDeterministicAdlcEnv(process.env);
+      let gateRunOpts = { sandbox: true, env: baseGateEnv };
       let effectiveHollowTestCmd = resolvedGate?.test;
       if (Array.isArray(resolvedGate?.twins) && resolvedGate.twins.length > 0) {
         const useSbx = gateSandboxEnabled(process.env);
         rescueTwinHandle = await startDigitalTwins(resolvedGate.twins);
         gateRunOpts = {
           sandbox: true,
-          env: buildTwinGateEnv(process.env, rescueTwinHandle, { sandboxed: useSbx })
+          env: buildTwinGateEnv(baseGateEnv, rescueTwinHandle, { sandboxed: useSbx }),
+          trustedEnvKeys: /* @__PURE__ */ new Set([
+            ...Object.keys(rescueTwinHandle.env ?? {}),
+            ...useSbx ? ["NODE_OPTIONS"] : []
+          ])
         };
         effectiveHollowTestCmd = wrapTestCmdWithTwinEnv(resolvedGate?.test, rescueTwinHandle, {
-          sandboxed: useSbx
+          sandboxed: useSbx,
+          baseEnv: baseGateEnv
         });
       }
       gateRes = await runGatesFn(stringOnlyGates, integWorktree, gateRunOpts);
@@ -31294,6 +31323,7 @@ var init_rescue = __esm({
     init_esm();
     init_active_rails();
     init_adlc_bridge();
+    init_adlc_tool();
     init_gates();
     init_holdout();
     init_twins();

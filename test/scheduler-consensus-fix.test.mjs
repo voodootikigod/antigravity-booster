@@ -719,10 +719,11 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.equal(darwinHyphenWrap.ok, true);
       assert.ok(darwinHyphenWrap.cmd.includes("'-u-X-API-KEY'"));
       const darwinSbProfile = readFileSync(join(darwinHyphenSbx, 'gate.sb'), 'utf8');
-      const allowWtIdx = darwinSbProfile.indexOf(`(allow file-write* (subpath ${JSON.stringify(realpathSync(wt))}))`);
+      const allowWtIdx = darwinSbProfile.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realpathSync(wt))}))`);
       const denyRepoBoosterReadIdx = darwinSbProfile.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(realpathSync(repo), '.booster'))}))`);
       const denyRepoBoosterWriteIdx = darwinSbProfile.indexOf(`(deny file-write* (subpath ${JSON.stringify(join(realpathSync(repo), '.booster'))}))`);
       const denyLiveDiffReadIdx = darwinSbProfile.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(join(isolatedHomeMask, '.adlc', 'live-diff-tmp')))}))`);
+      assert.notEqual(allowWtIdx, -1, 'Darwin consensus/hollow-test sandbox profile must contain worktree write-allow rule');
       assert.ok(denyRepoBoosterReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <repo>/.booster after worktree allow');
       assert.ok(denyRepoBoosterWriteIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must write-deny <repo>/.booster after worktree allow');
       assert.ok(denyLiveDiffReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <HOME>/.adlc/live-diff-tmp');

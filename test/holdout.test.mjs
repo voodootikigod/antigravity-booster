@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { gateSandboxAvailable } from '../lib/gates.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   shouldRunHoldoutScenarios,
   selectOppositeHoldoutPool,
@@ -20,6 +19,7 @@ import {
   runHoldoutScenarios,
   collectHoldoutMaskDirs,
   runMaskedWorktreeGate,
+  runMaskedWorktreeGates,
 } from '../lib/holdout.mjs';
 
 test('shouldRunHoldoutScenarios defaults to true on frontier tickets and respects opt-in / opt-out flags', () => {
@@ -404,26 +404,76 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
     assert.equal(silentFail.failedCount, 1);
     assert.match(silentFail.summary, /Sealed holdout verification failed/);
 
-    // 10. runMaskedWorktreeGate strips AGB_HOLDOUT_DIR + host secrets while preserving trustedEnvKeys, and masks .booster / holdouts / .agb_home_stash / live-diff-tmp inside OS sandbox
-    const gateCheck = await runMaskedWorktreeGate(
-      'test',
-      `${JSON.stringify(process.execPath)} -e "if (process.env.AGB_HOLDOUT_DIR || process.env.ADLC_ADMIN_KEY || process.env.OPENAI_API_KEY || process.env.NODE_OPTIONS || process.env.CATALOG_URL !== 'http://127.0.0.1:19999') process.exit(1)"`,
-      candWt,
-      {
-        sandbox: false,
-        repo: rootRepo,
-        trustedEnvKeys: new Set(['CATALOG_URL']),
-        env: {
-          ...envUnsandboxedInContainer,
-          AGB_HOLDOUT_DIR: holdoutRoot,
-          ADLC_ADMIN_KEY: 'secret-admin-key',
-          OPENAI_API_KEY: 'sk-secret',
-          NODE_OPTIONS: '--require=/tmp/evil.js',
-          CATALOG_URL: 'http://127.0.0.1:19999',
+    // 10. runMaskedWorktreeGate(s) strips AGB_HOLDOUT_DIR + host process.env secrets (tombstoneProcessEnv) while preserving trustedEnvKeys, and masks .booster / holdouts / .agb_home_stash / live-diff-tmp inside OS sandbox
+    const savedHostCanaries = {
+      AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
+      AGB_HOLDOUT_DIR: process.env.AGB_HOLDOUT_DIR,
+      ADLC_ADMIN_KEY: process.env.ADLC_ADMIN_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      NODE_OPTIONS: process.env.NODE_OPTIONS,
+      CATALOG_URL: process.env.CATALOG_URL,
+      CANARY_NON_SENSITIVE: process.env.CANARY_NON_SENSITIVE,
+    };
+    try {
+      process.env.AGB_SANDBOX_GATES = '0';
+      process.env.AGB_HOLDOUT_DIR = holdoutRoot;
+      process.env.ADLC_ADMIN_KEY = 'host-canary-admin-secret';
+      process.env.OPENAI_API_KEY = 'sk-host-canary-secret';
+      process.env.NODE_OPTIONS = '--zero-fill-buffers';
+      process.env.CATALOG_URL = 'http://127.0.0.1:19999';
+      process.env.CANARY_NON_SENSITIVE = 'present-on-host';
+
+      // Default env === process.env path: strips host secrets via tombstones while keeping trustedEnvKeys
+      const gateDefaultEnvCheck = await runMaskedWorktreeGate(
+        'test',
+        `${JSON.stringify(process.execPath)} -e "if (process.env.AGB_HOLDOUT_DIR || process.env.ADLC_ADMIN_KEY || process.env.OPENAI_API_KEY || process.env.NODE_OPTIONS || process.env.CATALOG_URL !== 'http://127.0.0.1:19999' || process.env.CANARY_NON_SENSITIVE !== 'present-on-host') process.exit(1)"`,
+        candWt,
+        {
+          sandbox: false,
+          repo: rootRepo,
+          trustedEnvKeys: new Set(['CATALOG_URL']),
+        }
+      );
+      assert.equal(
+        gateDefaultEnvCheck.ok,
+        true,
+        `default process.env must tombstone host secrets while preserving trustedEnvKeys: ${gateDefaultEnvCheck.output}`
+      );
+
+      // Plural runMaskedWorktreeGates + override env (including undefined tombstone override + BILLING_BASE_URL)
+      const pluralGatesCheck = await runMaskedWorktreeGates(
+        {
+          build: '',
+          test: `${JSON.stringify(process.execPath)} -e "if (process.env.AGB_HOLDOUT_DIR || process.env.ADLC_ADMIN_KEY || process.env.OPENAI_API_KEY || process.env.NODE_OPTIONS || process.env.CANARY_NON_SENSITIVE || process.env.CATALOG_URL !== 'http://127.0.0.1:19999' || process.env.BILLING_BASE_URL !== 'http://127.0.0.1:19998') process.exit(1)"`,
         },
+        candWt,
+        {
+          timeoutMs: 30_000,
+          sandbox: false,
+          repo: rootRepo,
+          trustedEnvKeys: new Set(['CATALOG_URL', 'BILLING_BASE_URL']),
+          env: {
+            ...envUnsandboxedInContainer,
+            AGB_HOLDOUT_DIR: holdoutRoot,
+            ADLC_ADMIN_KEY: 'override-admin-key',
+            OPENAI_API_KEY: 'sk-override',
+            NODE_OPTIONS: '--zero-fill-buffers',
+            BILLING_BASE_URL: 'http://127.0.0.1:19998',
+            CANARY_NON_SENSITIVE: undefined,
+          },
+        }
+      );
+      assert.equal(
+        pluralGatesCheck.ok,
+        true,
+        `runMaskedWorktreeGates must forward trustedEnvKeys and tombstone undefined overrides: ${JSON.stringify(pluralGatesCheck.results)}`
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedHostCanaries)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
       }
-    );
-    assert.equal(gateCheck.ok, true, `host secrets must be stripped while trustedEnvKeys survive: ${gateCheck.output}`);
+    }
 
     const encRepo = realpathSync(mkdtempSync(join(tmpdir(), 'agb-r28-holdout-enc-')));
     const encHome = join(encRepo, 'fake-home');
@@ -448,91 +498,208 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       assert.ok(masks.includes(join(encRepo, '.worktrees', '.agb_home_stash')), 'enclosing .agb_home_stash masked');
       assert.ok(masks.includes(join(encHome, '.adlc', 'live-diff-tmp')), 'HOME/.adlc/live-diff-tmp masked');
 
-      if (gateSandboxAvailable(process.env)) {
+      const t2Holdout = stageHoldoutScenarios({
+        repo: encRepo,
+        runId: 'run-r28',
+        ticketId: 'T2',
+        scenarios: ['import { test } from "node:test";\ntest("Scenario: sibling secret", () => {});\n'],
+        holdoutRoot,
+      });
+      assert.equal(t2Holdout.ok, true);
+      const checkSiblingBlocked = stageHoldoutScenarios({
+        repo: encRepo,
+        runId: 'run-r28',
+        ticketId: 'T1B',
+        scenarios: [
+          [
+            'import { test } from "node:test";',
+            'import assert from "node:assert/strict";',
+            'import { existsSync } from "node:fs";',
+            `test("Scenario: T1B cannot read .booster or T2 holdout file", () => {`,
+            `  assert.equal(existsSync(${JSON.stringify(join(encRepo, '.booster', 'control.json'))}), false);`,
+            `  assert.equal(existsSync(${JSON.stringify(t2Holdout.files[0])}), false);`,
+            '});',
+          ].join('\n'),
+        ],
+        holdoutRoot,
+      });
+      assert.equal(checkSiblingBlocked.ok, true);
+
+      const canRunLiveSandbox =
+        process.platform === 'darwin' ||
+        (process.platform === 'linux' &&
+          spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/sh', '-c', ':']).status === 0);
+
+      if (canRunLiveSandbox) {
         const sbxGate = await runMaskedWorktreeGate(
           'test',
-          `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs");if(fs.existsSync("../../.booster/control.json")||fs.existsSync("../../.worktrees/.agb_home_stash/agb-t1/conv.json"))process.exit(21);let roOk=false;try{fs.writeFileSync("../../.git/config","pwn\\n");}catch(e){roOk=true;}if(!roOk)process.exit(22);let extRo=false;try{fs.writeFileSync("../../.worktrees/.attempt_git/agb-t1/config","pwn\\n");}catch(e){extRo=true;}if(!extRo)process.exit(23);fs.writeFileSync("wt-ok.txt","ok\\n");'`,
+          `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs");if(fs.existsSync("../../.booster/control.json")||fs.existsSync("../../.worktrees/.agb_home_stash/agb-t1/conv.json"))process.exit(21);let repoRo=false;try{fs.writeFileSync("../../repo-root-pwn.txt","pwn\\n");}catch(e){repoRo=true;}if(!repoRo)process.exit(20);let roOk=false;try{fs.writeFileSync("../../.git/config","pwn\\n");}catch(e){roOk=true;}if(!roOk)process.exit(22);let extRo=false;try{fs.writeFileSync("../../.worktrees/.attempt_git/agb-t1/config","pwn\\n");}catch(e){extRo=true;}if(!extRo)process.exit(23);fs.writeFileSync("wt-ok.txt","ok\\n");'`,
           encWt,
           { sandbox: true, repo: encRepo, env: { ...process.env, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot } }
         );
         assert.equal(sbxGate.ok, true, `runMaskedWorktreeGate sandbox must mask .booster/.agb_home_stash and write-lock enclosing repo/.git: ${sbxGate.output}`);
 
-        const t2Holdout = stageHoldoutScenarios({
-          repo: encRepo,
-          runId: 'run-r28',
-          ticketId: 'T2',
-          scenarios: ['import { test } from "node:test";\ntest("Scenario: sibling secret", () => {});\n'],
-          holdoutRoot,
-        });
-        assert.equal(t2Holdout.ok, true);
-        const checkSiblingBlocked = stageHoldoutScenarios({
-          repo: encRepo,
-          runId: 'run-r28',
-          ticketId: 'T1B',
-          scenarios: [
-            [
-              'import { test } from "node:test";',
-              'import assert from "node:assert/strict";',
-              'import { existsSync } from "node:fs";',
-              `test("Scenario: T1B cannot read .booster or T2 holdout file", () => {`,
-              `  assert.equal(existsSync(${JSON.stringify(join(encRepo, '.booster', 'control.json'))}), false);`,
-              `  assert.equal(existsSync(${JSON.stringify(t2Holdout.files[0])}), false);`,
-              '});',
-            ].join('\n'),
-          ],
-          holdoutRoot,
-        });
-        assert.equal(checkSiblingBlocked.ok, true);
         const sbxHoldoutRes = await runHoldoutScenarios(checkSiblingBlocked.files, {
           candidateWorktree: encWt,
           sandbox: true,
           env: { ...process.env, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot },
         });
         assert.equal(sbxHoldoutRes.ok, true, `runHoldoutScenarios sandbox must mask .booster and sibling holdouts: ${sbxHoldoutRes.summary}`);
+      }
 
-        if (process.platform !== 'win32') {
-          const fakeSbBin = join(encRepo, 'fake-sb-bin');
-          const capturedGateSb = join(encRepo, 'captured-gate.sb');
-          const capturedHoldoutSb = join(encRepo, 'captured-holdout.sb');
-          mkdirSync(fakeSbBin, { recursive: true });
-          writeFileSync(
-            join(fakeSbBin, 'sandbox-exec'),
-            [
-              '#!/bin/sh',
-              'if [ "$1" = "-f" ]; then',
-              `  case "$2" in *holdout.sb) cp "$2" ${JSON.stringify(capturedHoldoutSb)} ;; *) cp "$2" ${JSON.stringify(capturedGateSb)} ;; esac`,
-              '  shift 2',
-              'fi',
-              'exec "$@"',
-            ].join('\n') + '\n',
-            { mode: 0o755 },
-          );
-          const darwinEnv = { ...process.env, PATH: `${fakeSbBin}:${process.env.PATH}`, HOME: encHome, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot };
-          const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
-            sandbox: true,
-            repo: encRepo,
-            plat: 'darwin',
-            env: darwinEnv,
-          });
-          assert.equal(darwinGate.ok, true, darwinGate.output);
-          const gateSbText = readFileSync(capturedGateSb, 'utf8');
-          assert.ok(gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`) < gateSbText.indexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`));
-          assert.ok(gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`) > gateSbText.indexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`));
-          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
-          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
+      // Fail-closed checks when sandbox is unavailable for target platform
+      const win32RefusedGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+        sandbox: true,
+        plat: 'win32',
+        env: { PATH: process.env.PATH, AGB_SANDBOX_GATES: '1' },
+      });
+      assert.equal(win32RefusedGate.ok, false);
+      assert.equal(win32RefusedGate.sandboxed, false);
+      assert.match(win32RefusedGate.output, /unavailable on win32/);
 
-          const darwinHoldout = await runHoldoutScenarios(t2Holdout.files, {
-            candidateWorktree: encWt,
-            sandbox: true,
-            plat: 'darwin',
-            env: darwinEnv,
-          });
-          assert.equal(darwinHoldout.ok, true, darwinHoldout.summary);
-          const holdoutSbText = readFileSync(capturedHoldoutSb, 'utf8');
-          assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
-          assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`));
-          assert.ok(holdoutSbText.indexOf(`(allow file-read* (literal ${JSON.stringify(realpathSync(t2Holdout.files[0]))}))`) > holdoutSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`));
-        }
+      const win32RefusedHoldout = await runHoldoutScenarios(t2Holdout.files, {
+        candidateWorktree: encWt,
+        sandbox: true,
+        plat: 'win32',
+        env: { PATH: process.env.PATH, AGB_SANDBOX_GATES: '1' },
+      });
+      assert.equal(win32RefusedHoldout.ok, false);
+      assert.equal(win32RefusedHoldout.sandboxRefused, true);
+      assert.match(win32RefusedHoldout.summary, /unavailable on win32/);
+
+      const linuxMissingBwrapGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+        sandbox: true,
+        plat: 'linux',
+        env: { PATH: encHome, AGB_SANDBOX_GATES: '1' },
+      });
+      assert.equal(linuxMissingBwrapGate.ok, false);
+      assert.equal(linuxMissingBwrapGate.sandboxed, false);
+      assert.match(linuxMissingBwrapGate.output, /unavailable on linux/);
+
+      if (process.platform !== 'win32') {
+        // Hermetic Darwin Seatbelt profile ordering & rule verification (runs even when host lacks bwrap)
+        const fakeSbBin = join(encRepo, 'fake-sb-bin');
+        const capturedGateSb = join(encRepo, 'captured-gate.sb');
+        const capturedHoldoutSb = join(encRepo, 'captured-holdout.sb');
+        mkdirSync(fakeSbBin, { recursive: true });
+        writeFileSync(
+          join(fakeSbBin, 'sandbox-exec'),
+          [
+            '#!/bin/sh',
+            'if [ "$1" = "-f" ]; then',
+            `  case "$2" in *holdout.sb) cp "$2" ${JSON.stringify(capturedHoldoutSb)} ;; *) cp "$2" ${JSON.stringify(capturedGateSb)} ;; esac`,
+            '  shift 2',
+            'fi',
+            'exec "$@"',
+          ].join('\n') + '\n',
+          { mode: 0o755 },
+        );
+        const darwinEnv = {
+          PATH: `${fakeSbBin}:/bin:/usr/bin`,
+          HOME: encHome,
+          AGB_SANDBOX_GATES: '1',
+          AGB_HOLDOUT_DIR: holdoutRoot,
+        };
+        const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+          sandbox: true,
+          repo: encRepo,
+          plat: 'darwin',
+          env: darwinEnv,
+        });
+        assert.equal(darwinGate.ok, true, darwinGate.output);
+        const gateSbText = readFileSync(capturedGateSb, 'utf8');
+        const denyRepoIdx = gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`);
+        const allowWtIdx = gateSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`);
+        const denyBoosterReadIdx = gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`);
+        assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo write-deny must exist and precede worktree write-allow');
+        assert.ok(denyBoosterReadIdx > allowWtIdx, '.booster read-deny must follow worktree write-allow');
+        assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+        assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
+        assert.match(gateSbText, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/);
+        assert.match(gateSbText, /\(deny file-write\* \(subpath ".*agb-masked-sbpl-/);
+        assert.match(gateSbText, /\(deny file-write-unlink \(literal /);
+
+        const darwinHoldout = await runHoldoutScenarios(t2Holdout.files, {
+          candidateWorktree: encWt,
+          sandbox: true,
+          plat: 'darwin',
+          env: darwinEnv,
+        });
+        assert.equal(darwinHoldout.ok, true, darwinHoldout.summary);
+        const holdoutSbText = readFileSync(capturedHoldoutSb, 'utf8');
+        const denyHoldoutRootIdx = holdoutSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`);
+        const allowT2LiteralIdx = holdoutSbText.indexOf(`(allow file-read* (literal ${JSON.stringify(realpathSync(t2Holdout.files[0]))}))`);
+        assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+        assert.ok(denyHoldoutRootIdx !== -1 && allowT2LiteralIdx > denyHoldoutRootIdx);
+
+        // Hermetic Linux bwrap mount-order verification (runs even in containers without unprivileged userns)
+        const fakeBwrapBin = join(encRepo, 'fake-bwrap-bin');
+        const capturedGateBwrap = join(encRepo, 'captured-gate-bwrap.json');
+        const capturedHoldoutBwrap = join(encRepo, 'captured-holdout-bwrap.json');
+        mkdirSync(fakeBwrapBin, { recursive: true });
+        writeFileSync(
+          join(fakeBwrapBin, 'bwrap'),
+          [
+            `#!${process.execPath}`,
+            'import { writeFileSync } from "node:fs";',
+            'import { spawnSync } from "node:child_process";',
+            'const args = process.argv.slice(2);',
+            'const dash = args.indexOf("--");',
+            'const cmd = args.slice(dash + 1);',
+            `const outFile = cmd[0] === "/bin/sh" ? ${JSON.stringify(capturedGateBwrap)} : ${JSON.stringify(capturedHoldoutBwrap)};`,
+            'writeFileSync(outFile, JSON.stringify(args));',
+            'const r = spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit", env: process.env });',
+            'process.exit(r.status ?? 1);',
+          ].join('\n') + '\n',
+          { mode: 0o755 },
+        );
+        const linuxFakeEnv = {
+          PATH: `${fakeBwrapBin}:${process.env.PATH}`,
+          HOME: encHome,
+          AGB_SANDBOX_GATES: '1',
+          AGB_HOLDOUT_DIR: holdoutRoot,
+        };
+        const linuxFakeGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+          sandbox: true,
+          repo: encRepo,
+          plat: 'linux',
+          env: linuxFakeEnv,
+        });
+        assert.equal(linuxFakeGate.ok, true, linuxFakeGate.output);
+        const gateBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
+        const findPairIdx = (arr, flag, target) =>
+          arr.findIndex((tok, i) => tok === flag && arr[i + 1] === target && arr[i + 2] === target);
+        const findSingleIdx = (arr, flag, target) =>
+          arr.findIndex((tok, i) => tok === flag && arr[i + 1] === target);
+        const roRepoIdx = findPairIdx(gateBwrapArgs, '--ro-bind', encRepo);
+        const bindWtIdx = findPairIdx(gateBwrapArgs, '--bind', encWt);
+        const roExtGitIdx = findPairIdx(gateBwrapArgs, '--ro-bind', encGitDb);
+        const roMaskedEmptyIdx = gateBwrapArgs.findIndex(
+          (tok, i) => tok === '--ro-bind' && typeof gateBwrapArgs[i + 1] === 'string' && gateBwrapArgs[i + 1].includes('agb-masked-ro-') && gateBwrapArgs[i + 2] === gateBwrapArgs[i + 1]
+        );
+        const tmpfsBoosterIdx = findSingleIdx(gateBwrapArgs, '--tmpfs', join(encRepo, '.booster'));
+        const tmpfsStashIdx = findSingleIdx(gateBwrapArgs, '--tmpfs', join(encRepo, '.worktrees', '.agb_home_stash'));
+        assert.ok(roRepoIdx !== -1 && bindWtIdx > roRepoIdx, '--ro-bind encRepo must precede --bind encWt');
+        assert.ok(roExtGitIdx > bindWtIdx, '--ro-bind encGitDb must follow --bind encWt');
+        assert.ok(roMaskedEmptyIdx > bindWtIdx, '--ro-bind realEmptyRoDir must follow --bind encWt');
+        assert.ok(tmpfsBoosterIdx > bindWtIdx && tmpfsStashIdx > bindWtIdx, '--tmpfs masks must follow --bind encWt');
+
+        const linuxFakeHoldout = await runHoldoutScenarios(t2Holdout.files, {
+          candidateWorktree: encWt,
+          sandbox: true,
+          plat: 'linux',
+          env: linuxFakeEnv,
+        });
+        assert.equal(linuxFakeHoldout.ok, true, linuxFakeHoldout.summary);
+        const holdoutBwrapArgs = JSON.parse(readFileSync(capturedHoldoutBwrap, 'utf8'));
+        const tmpfsHoldoutRootIdx = findSingleIdx(holdoutBwrapArgs, '--tmpfs', realpathSync(holdoutRoot));
+        const roT2FileIdx = findPairIdx(holdoutBwrapArgs, '--ro-bind', realpathSync(t2Holdout.files[0]));
+        const tmpfsHoldoutBoosterIdx = findSingleIdx(holdoutBwrapArgs, '--tmpfs', join(encRepo, '.booster'));
+        assert.ok(tmpfsHoldoutBoosterIdx !== -1, 'runHoldoutScenarios bwrap must --tmpfs mask .booster');
+        assert.ok(
+          tmpfsHoldoutRootIdx !== -1 && roT2FileIdx > tmpfsHoldoutRootIdx,
+          'runHoldoutScenarios bwrap must --tmpfs mask holdoutRoot before --ro-bind of target ticket scenario file'
+        );
       }
     } finally {
       rmSync(encRepo, { recursive: true, force: true });

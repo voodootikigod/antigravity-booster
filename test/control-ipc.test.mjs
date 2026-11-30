@@ -907,6 +907,66 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
     const updatedReport = JSON.parse(readFileSync(join(repo, '.booster', 'report.json'), 'utf8'));
     assert.ok(updatedReport.merged.includes('T-BASE-SNAP'));
     assert.equal(updatedReport.failed['T-BASE-SNAP'], undefined);
+
+    // 5h. Phase B default runMaskedWorktreeGates preserves gate.twins *_URL + preload while scrubbing host secrets & NODE_OPTIONS
+    const savedRescueEnv = {
+      AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
+      ADLC_ADMIN_KEY: process.env.ADLC_ADMIN_KEY,
+      NODE_OPTIONS: process.env.NODE_OPTIONS,
+    };
+    try {
+      process.env.AGB_SANDBOX_GATES = '0';
+      process.env.ADLC_ADMIN_KEY = 'canary-rescue-admin-secret';
+      process.env.NODE_OPTIONS = '--zero-fill-buffers';
+
+      const twinGateScript =
+        `${JSON.stringify(process.execPath)} -e ` +
+        JSON.stringify(
+          'if (process.env.ADLC_ADMIN_KEY || process.env.NODE_OPTIONS) process.exit(41);' +
+            'if (!process.env.BILLING_BASE_URL) process.exit(42);' +
+            'fetch(process.env.BILLING_BASE_URL + "/health").then(r => r.json()).then(b => { if (!b.ok) process.exit(43); }).catch(() => process.exit(44));'
+        );
+      writeFileSync(
+        join(repo, 'package.json'),
+        JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: twinGateScript } }, null, 2) + '\n'
+      );
+      execFileSync('git', ['-C', repo, 'add', 'package.json']);
+      execFileSync('git', ['-C', repo, 'commit', '-qm', 'configure twin test script']);
+
+      let capturedHollowCmd = '';
+      const twinRescue = await runInteractiveRescue(repo, 'T-TWIN-RESCUE', {
+        ticket: { id: 'T-TWIN-RESCUE', title: 'Twin rescue', scope: ['lib/**'], rails: [] },
+        gate: {
+          test: 'npm test',
+          twins: [
+            {
+              name: 'billing-twin',
+              envVar: 'BILLING_BASE_URL',
+              routes: [{ method: 'GET', path: '/health', status: 200, body: { ok: true } }],
+            },
+          ],
+        },
+        spawnInteractive: async ({ worktreePath }) => {
+          writeFileSync(join(worktreePath, 'lib', 'feature.mjs'), 'export const v = 777;\n');
+          return 0;
+        },
+        railsGuardFn: async () => ({ violations: [] }),
+        runHollowTestFn: async ({ testCmd }) => {
+          capturedHollowCmd = testCmd;
+          return { ok: true, total: 1, killed: 1, survived: 0, mutants: [] };
+        },
+        prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+        recordGateFn: async () => ({ ok: true }),
+      });
+      assert.equal(twinRescue.ok, true, `Phase B default runMaskedWorktreeGates must preserve twin *_URL while scrubbing host secrets: ${twinRescue.error}`);
+      assert.match(capturedHollowCmd, /BILLING_BASE_URL=/);
+      assert.doesNotMatch(capturedHollowCmd, /--zero-fill-buffers|canary-rescue-admin-secret/);
+    } finally {
+      for (const [k, v] of Object.entries(savedRescueEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   } finally {
     if (customPingSrv) await customPingSrv.close();
     if (stalledSrv) await new Promise((r) => stalledSrv.close(r));

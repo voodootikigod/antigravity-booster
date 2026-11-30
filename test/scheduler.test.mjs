@@ -3835,3 +3835,125 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
   }
 });
 
+test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digital Twin URL and preload while scrubbing host NODE_OPTIONS and ADLC_ADMIN_KEY', { skip: process.platform === 'win32' }, async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-r29-twins-sbx-state-'));
+  const fakeSbxBin = mkdtempSync(join(tmpdir(), 'agb-r29-twins-sbx-bin-'));
+  try {
+    ensureGitignore(repo);
+    mkdirSync(join(repo, 'lib'), { recursive: true });
+    writeFileSync(join(repo, 'lib', 'pricing.mjs'), 'export const tier = "base";\n');
+
+    const autofixCmd =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify('if (process.env.ADLC_ADMIN_KEY || process.env.NODE_OPTIONS) process.exit(31);');
+    const testCmd =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify(
+        'if (process.env.ADLC_ADMIN_KEY) process.exit(32);' +
+          'if (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes("--import=file://") || process.env.NODE_OPTIONS.includes("--zero-fill-buffers")) process.exit(33);' +
+          'if (!process.env.PRICING_TWIN_URL) process.exit(34);' +
+          'fetch(process.env.PRICING_TWIN_URL + "/v1/rates").then(r => r.json()).then(b => { if (b.tier !== "platinum") process.exit(35); }).catch(() => process.exit(36));'
+      );
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'twins-sbx-fx', version: '1.0.0', scripts: { autofix: autofixCmd, test: testCmd } }, null, 2) + '\n'
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'setup twins fixture'], { cwd: repo });
+
+    // Hermetic bwrap + sandbox-exec shims so gateSandboxEnabled(process.env) === true on all POSIX hosts
+    writeFileSync(
+      join(fakeSbxBin, 'bwrap'),
+      [
+        `#!${process.execPath}`,
+        'import { spawnSync } from "node:child_process";',
+        'const args = process.argv.slice(2);',
+        'const dash = args.indexOf("--");',
+        'const cmd = args.slice(dash + 1);',
+        'const r = spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit", env: process.env });',
+        'process.exit(r.status ?? 1);',
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeSbxBin, 'sandbox-exec'),
+      '#!/bin/sh\nif [ "$1" = "-f" ]; then shift 2; fi\nexec "$@"\n',
+      { mode: 0o755 }
+    );
+
+    const customAgy = join(fakeSbxBin, 'custom-agy.mjs');
+    writeFileSync(
+      customAgy,
+      [
+        `#!${process.execPath}`,
+        'import { writeFileSync } from "node:fs";',
+        'import { spawnSync } from "node:child_process";',
+        'const args = process.argv.slice(2);',
+        'const pIdx = args.indexOf("--print") !== -1 ? args.indexOf("--print") : args.indexOf("-p");',
+        'const prompt = pIdx !== -1 ? (args[pIdx + 1] ?? "") : "";',
+        'if (prompt.includes("TICKET-DONE or TICKET-BLOCKED")) {',
+        '  writeFileSync("lib/pricing.mjs", "export const tier = \\"platinum\\";\\n");',
+        '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", exit_code: 0, conversation_id: "c-twins-1" } }) + "\\n");',
+        '  process.exit(0);',
+        '}',
+        `const r = spawnSync(${JSON.stringify(FAKE_AGY)}, args, { stdio: "inherit", env: process.env });`,
+        'process.exit(r.status ?? 0);',
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    );
+
+    const report = await withEnv(
+      {
+        PATH: `${fakeSbxBin}:${process.env.PATH}`,
+        AGB_AGY_BIN: customAgy,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        AGB_SANDBOX_GATES: '1',
+        NODE_OPTIONS: '--zero-fill-buffers',
+        ADLC_ADMIN_KEY: 'canary-scheduler-admin-secret',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: {
+              autofix: 'npm run autofix',
+              test: 'npm test',
+              twins: [
+                {
+                  name: 'pricing-api',
+                  envVar: 'PRICING_TWIN_URL',
+                  routes: [{ method: 'GET', path: '/v1/rates', status: 200, body: { tier: 'platinum' } }],
+                },
+              ],
+            },
+            tickets: [
+              {
+                id: 'T-SBX-TWINS',
+                title: 'Update lib pricing',
+                body: 'write lib/pricing.mjs',
+                scope: ['lib/pricing.mjs'],
+              },
+            ],
+          },
+          quiet
+        )
+    );
+
+    assert.deepEqual(
+      report.merged,
+      ['T-SBX-TWINS'],
+      `expected sandboxed Digital Twin + autofix + hollow-test run to merge, got: ${JSON.stringify(report.failed)}`
+    );
+    const hollowInvocations = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+    assert.match(hollowInvocations, /PRICING_TWIN_URL=/);
+    assert.match(hollowInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
+    assert.doesNotMatch(hollowInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
+  } finally {
+    try { forceRemoveTree(repo); } catch {}
+    rmSync(state, { recursive: true, force: true });
+    rmSync(fakeSbxBin, { recursive: true, force: true });
+  }
+});
+
