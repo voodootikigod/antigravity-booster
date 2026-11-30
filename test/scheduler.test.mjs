@@ -3259,26 +3259,35 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
       execFileSync('git', ['config', 'user.name', 'test'], { cwd: winSimRepo });
       execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: winSimRepo });
       execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: winSimRepo });
+      writeFileSync(join(winSimRepo, 'README.md'), 'win-base\n');
       writeFileSync(join(winSimRepo, 'script.sh'), '#!/bin/sh\necho ok\n', { mode: 0o755 });
       if (process.platform !== 'win32') {
         symlinkSync('script.sh', join(winSimRepo, 'link.sh'));
       }
       execFileSync('git', ['add', '-A'], { cwd: winSimRepo });
+      if (process.platform === 'win32') {
+        const linkBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+          cwd: winSimRepo,
+          input: 'script.sh',
+          encoding: 'utf8',
+        }).trim();
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${linkBlob},link.sh`], { cwd: winSimRepo });
+      }
       execFileSync('git', ['commit', '-qm', 'exec and symlink', '--no-gpg-sign', '--no-verify'], { cwd: winSimRepo });
+      // Configure non-symlink / non-filemode layout in repo/.git/config BEFORE setupAttemptGitDatabase
+      execFileSync('git', ['config', 'core.filemode', 'false'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'core.symlinks', 'false'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: winSimRepo });
       const winWt = join(winSimRepo, '.worktrees', 'agb-winsim');
       mkdirSync(winWt, { recursive: true });
-      const { baseSha: winBaseSha, gitDir: winGitDir } = setupAttemptGitDatabase(winSimRepo, winWt, 'main');
-      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.filemode', 'false']);
-      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.symlinks', 'false']);
-      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.ignorecase', 'true']);
-      resetToBase(winWt, winBaseSha);
+      const { gitDir: winGitDir } = setupAttemptGitDatabase(winSimRepo, winWt, 'main');
+      assert.equal(lstatSync(join(winWt, 'link.sh')).isSymbolicLink(), false, 'setupAttemptGitDatabase must checkout 120000 as regular file when repo has core.symlinks=false');
       chmodSync(join(winWt, 'script.sh'), 0o644);
-      if (process.platform !== 'win32') {
-        rmSync(join(winWt, 'link.sh'), { force: true });
-        writeFileSync(join(winWt, 'link.sh'), 'script.sh', { mode: 0o644 });
-      }
+      writeFileSync(join(winWt, 'README.md'), 'win-real-edit\n');
+      assert.doesNotThrow(() => verifyWorktreeGitPointer(winWt, winGitDir), 'verifyWorktreeGitPointer must allow core.symlinks=false when repo/.git/config declares it');
       const cleanWinDiff = readLiveWorktreeDiff(winWt, 'main', winGitDir);
-      assert.equal(cleanWinDiff, '', 'core.filemode=false and core.symlinks=false must suppress phantom mode/typechange diffs');
+      assert.match(cleanWinDiff, /\+win-real-edit/, 'readLiveWorktreeDiff must execute past verifyWorktreeGitPointer and return real tracked edits');
+      assert.doesNotMatch(cleanWinDiff, /script\.sh|link\.sh|old mode|new mode/, 'core.filemode=false and core.symlinks=false must suppress phantom mode/typechange diffs');
 
       execFileSync('git', ['init', '-q', '--template=', '--object-format=sha256', '-b', 'main'], { cwd: sha256Repo });
       execFileSync('git', ['config', 'user.name', 'test'], { cwd: sha256Repo });

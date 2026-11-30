@@ -14030,6 +14030,7 @@ function stripJsonc2(raw) {
   return out;
 }
 function stageGeminiEntry(entry, srcPath, dstPath, platform4) {
+  if (isGitDirEntryName(basename8(dstPath)) || isGitDirEntryName(basename8(srcPath))) return;
   if (lstatSync12(dstPath, { throwIfNoEntry: false })) return;
   if (platform4 !== "win32") {
     try {
@@ -14053,7 +14054,12 @@ function stageGeminiEntry(entry, srcPath, dstPath, platform4) {
     }
   } else if (effectiveEntry?.isDirectory?.()) {
     try {
-      cpSync3(srcPath, dstPath, { recursive: true, force: false, errorOnExist: false });
+      cpSync3(srcPath, dstPath, {
+        recursive: true,
+        force: false,
+        errorOnExist: false,
+        filter: (src) => !isGitDirEntryName(basename8(src))
+      });
     } catch {
     }
   }
@@ -35399,6 +35405,53 @@ function safeWriteWorktreeFile(filePath, content) {
     closeSync12(fd);
   }
 }
+function parseGitBoolConfig(val) {
+  const v = String(val ?? "").trim().toLowerCase();
+  if (v === "true" || v === "yes" || v === "on" || v === "1") return "true";
+  if (v === "false" || v === "no" || v === "off" || v === "0") return "false";
+  return null;
+}
+function readRepoGitLayoutConfig(commonGitDir) {
+  const layout = {
+    filemode: null,
+    symlinks: null,
+    ignorecase: null,
+    precomposeunicode: null,
+    isSha256: false
+  };
+  if (!commonGitDir) return layout;
+  const cfgPath = join47(commonGitDir, "config");
+  try {
+    const st = lstatSync27(cfgPath, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) return layout;
+    const rawCfg = execFileSync19(
+      "git",
+      ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "--file", cfgPath, "--list", "-z"],
+      {
+        encoding: "utf8",
+        env: {
+          ...sanitizedGitEnv(),
+          GIT_NO_REPLACE_OBJECTS: "yes",
+          GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
+          GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5
+        }
+      }
+    );
+    for (const rec of rawCfg.split("\0")) {
+      if (!rec) continue;
+      const nlIdx = rec.indexOf("\n");
+      const k = (nlIdx === -1 ? rec : rec.slice(0, nlIdx)).trim().toLowerCase();
+      const val = (nlIdx === -1 ? "true" : rec.slice(nlIdx + 1)).trim().toLowerCase();
+      if (k === "core.filemode") layout.filemode = parseGitBoolConfig(val) ?? layout.filemode;
+      else if (k === "core.symlinks") layout.symlinks = parseGitBoolConfig(val) ?? layout.symlinks;
+      else if (k === "core.ignorecase") layout.ignorecase = parseGitBoolConfig(val) ?? layout.ignorecase;
+      else if (k === "core.precomposeunicode") layout.precomposeunicode = parseGitBoolConfig(val) ?? layout.precomposeunicode;
+      else if (k === "extensions.objectformat" && val === "sha256") layout.isSha256 = true;
+    }
+  } catch {
+  }
+  return layout;
+}
 function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
   const gitEnv = {
     ...sanitizedGitEnv(),
@@ -35407,6 +35460,8 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
   };
   const g = (cwd, ...args) => execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", ...args], { cwd, encoding: "utf8", env: gitEnv }).trim();
   const baseSha = g(repo, "rev-parse", baseRef);
+  const commonGitDir = getGitCommonDir(repo);
+  const repoLayout = readRepoGitLayoutConfig(commonGitDir);
   const { attemptGitBase } = assertSafeAttemptGitBaseDir(repo, { create: true });
   const gitDir = join47(attemptGitBase, path4.basename(worktreePath));
   if (lstatSync27(gitDir, { throwIfNoEntry: false })) {
@@ -35428,7 +35483,7 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
     "-q",
     "--bare",
     "--template=",
-    ...baseSha.length === 64 ? ["--object-format=sha256"] : [],
+    ...baseSha.length === 64 || repoLayout.isSha256 ? ["--object-format=sha256"] : [],
     "-b",
     "candidate",
     gitDir
@@ -35436,7 +35491,7 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
   execFileSync19("git", initArgs, { env: gitEnv });
   const altDir = join47(gitDir, "objects", "info");
   mkdirSync25(altDir, { recursive: true });
-  writeFileSync26(join47(altDir, "alternates"), join47(getGitCommonDir(repo), "objects") + "\n");
+  writeFileSync26(join47(altDir, "alternates"), join47(commonGitDir, "objects") + "\n");
   for (const cleanSub of ["hooks", "info"]) {
     const subDir = join47(gitDir, cleanSub);
     if (lstatSync27(subDir, { throwIfNoEntry: false })) {
@@ -35453,7 +35508,17 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
   const gitEntry = join47(worktreePath, ".git");
   safeWriteWorktreeFile(gitEntry, `gitdir: ${gitDir}
 `);
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.bare", "false"], { cwd: worktreePath, env: gitEnv });
+  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "--git-dir", gitDir, "config", "core.bare", "false"], { env: gitEnv });
+  for (const [cfgKey, cfgVal] of [
+    ["core.filemode", repoLayout.filemode],
+    ["core.symlinks", repoLayout.symlinks],
+    ["core.ignorecase", repoLayout.ignorecase],
+    ["core.precomposeunicode", repoLayout.precomposeunicode]
+  ]) {
+    if (cfgVal !== null) {
+      execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "--git-dir", gitDir, "config", cfgKey, cfgVal], { env: gitEnv });
+    }
+  }
   execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "reset", "--hard", baseSha], { cwd: worktreePath, env: gitEnv });
   execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.worktreeConfig", "true"], { cwd: worktreePath, env: gitEnv });
   execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "core.hooksPath", NULL_HOOKS_PATH5], { cwd: worktreePath, env: gitEnv });
@@ -35715,6 +35780,14 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir, { allowHollowTes
     GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5,
     GIT_COMMON_DIR: resolvedTarget
   };
+  const inferredRepoCommonGitDir = basename14(dirname28(resolvedTarget)) === ".attempt_git" && basename14(dirname28(dirname28(resolvedTarget))) === ".worktrees" ? (() => {
+    try {
+      return getGitCommonDir(dirname28(dirname28(dirname28(resolvedTarget))));
+    } catch {
+      return null;
+    }
+  })() : null;
+  const repoAllowsDisabledSymlinks = inferredRepoCommonGitDir !== null && readRepoGitLayoutConfig(inferredRepoCommonGitDir).symlinks === "false";
   let sawHooksPath = false;
   for (const cfgName of ["config", "config.worktree"]) {
     const cfgPath = join47(resolvedTarget, cfgName);
@@ -35744,7 +35817,7 @@ function verifyWorktreeGitPointer(worktreePath, expectedGitDir, { allowHollowTes
       if (key2 === "core.bare" && val.trim().toLowerCase() !== "false") {
         throw new Error(`Security violation: core.bare tampered with: ${JSON.stringify(val)}`);
       }
-      if (key2 === "core.symlinks" && process.platform !== "win32" && val.trim().toLowerCase() !== "true") {
+      if (key2 === "core.symlinks" && process.platform !== "win32" && val.trim().toLowerCase() !== "true" && !repoAllowsDisabledSymlinks) {
         throw new Error(`Security violation: core.symlinks disabled in attempt database: ${JSON.stringify(val)}`);
       }
       if (key2 === "core.hookspath") {
@@ -36168,17 +36241,18 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
     mkdirSync25(join47(tmpGitView, "objects", "info"), { recursive: true, mode: 448 });
     mkdirSync25(join47(tmpGitView, "refs", "heads"), { recursive: true, mode: 448 });
     writeFileSync26(join47(tmpGitView, "HEAD"), "ref: refs/heads/candidate\n", { mode: 384 });
-    const parseBoolCfg = (v) => {
-      if (v === "true" || v === "yes" || v === "on" || v === "1") return "true";
-      if (v === "false" || v === "no" || v === "off" || v === "0") return "false";
-      return null;
-    };
-    const defaultPosixMode = process.platform === "win32" ? "false" : "true";
-    let filemode = defaultPosixMode;
-    let symlinks = defaultPosixMode;
-    let ignorecase = null;
-    let precomposeunicode = null;
-    let isSha256 = false;
+    const inferredRepoLayout = basename14(dirname28(pinnedGitDir)) === ".attempt_git" && basename14(dirname28(dirname28(pinnedGitDir))) === ".worktrees" ? (() => {
+      try {
+        return readRepoGitLayoutConfig(getGitCommonDir(dirname28(dirname28(dirname28(pinnedGitDir)))));
+      } catch {
+        return null;
+      }
+    })() : null;
+    let filemode = inferredRepoLayout?.filemode ?? (process.platform === "win32" ? "false" : "true");
+    let symlinks = inferredRepoLayout?.symlinks ?? "true";
+    let ignorecase = inferredRepoLayout?.ignorecase ?? null;
+    let precomposeunicode = inferredRepoLayout?.precomposeunicode ?? null;
+    let isSha256 = Boolean(inferredRepoLayout?.isSha256);
     try {
       const baseShaBuf = readSafeNoFollowBytes(join47(pinnedGitDir, "info", "agb-base-sha"), 256);
       if (baseShaBuf && /^[0-9a-f]{64}$/i.test(baseShaBuf.toString("utf8").trim())) {
@@ -36186,41 +36260,43 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       }
     } catch {
     }
-    try {
-      const cfgBuf = readSafeNoFollowBytes(join47(pinnedGitDir, "config"), 16 * 1024);
-      if (cfgBuf) {
-        const cfgSrcPath = join47(tmpGitView, "config.src");
-        writeFileSync26(cfgSrcPath, cfgBuf, { mode: 384 });
-        try {
-          const rawCfg = execFileSync19(
-            "git",
-            ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "--file", cfgSrcPath, "--list", "-z"],
-            {
-              encoding: "utf8",
-              env: {
-                ...sanitizedGitEnv(),
-                GIT_NO_REPLACE_OBJECTS: "yes",
-                GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
-                GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5
+    for (const cfgName of ["config", "config.worktree"]) {
+      try {
+        const cfgBuf = readSafeNoFollowBytes(join47(pinnedGitDir, cfgName), 16 * 1024);
+        if (cfgBuf) {
+          const cfgSrcPath = join47(tmpGitView, `${cfgName}.src`);
+          writeFileSync26(cfgSrcPath, cfgBuf, { mode: 384 });
+          try {
+            const rawCfg = execFileSync19(
+              "git",
+              ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "--file", cfgSrcPath, "--list", "-z"],
+              {
+                encoding: "utf8",
+                env: {
+                  ...sanitizedGitEnv(),
+                  GIT_NO_REPLACE_OBJECTS: "yes",
+                  GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
+                  GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5
+                }
               }
+            );
+            for (const rec of rawCfg.split("\0")) {
+              if (!rec) continue;
+              const nlIdx = rec.indexOf("\n");
+              const k = (nlIdx === -1 ? rec : rec.slice(0, nlIdx)).trim().toLowerCase();
+              const val = (nlIdx === -1 ? "true" : rec.slice(nlIdx + 1)).trim().toLowerCase();
+              if (k === "core.filemode") filemode = parseGitBoolConfig(val) ?? filemode;
+              else if (k === "core.symlinks") symlinks = parseGitBoolConfig(val) ?? symlinks;
+              else if (k === "core.ignorecase") ignorecase = parseGitBoolConfig(val) ?? ignorecase;
+              else if (k === "core.precomposeunicode") precomposeunicode = parseGitBoolConfig(val) ?? precomposeunicode;
+              else if (k === "extensions.objectformat" && val === "sha256") isSha256 = true;
             }
-          );
-          for (const rec of rawCfg.split("\0")) {
-            if (!rec) continue;
-            const nlIdx = rec.indexOf("\n");
-            const k = (nlIdx === -1 ? rec : rec.slice(0, nlIdx)).trim().toLowerCase();
-            const val = (nlIdx === -1 ? "true" : rec.slice(nlIdx + 1)).trim().toLowerCase();
-            if (k === "core.filemode") filemode = parseBoolCfg(val) ?? filemode;
-            else if (k === "core.symlinks") symlinks = parseBoolCfg(val) ?? symlinks;
-            else if (k === "core.ignorecase") ignorecase = parseBoolCfg(val) ?? ignorecase;
-            else if (k === "core.precomposeunicode") precomposeunicode = parseBoolCfg(val) ?? precomposeunicode;
-            else if (k === "extensions.objectformat" && val === "sha256") isSha256 = true;
+          } finally {
+            rmSync20(cfgSrcPath, { force: true });
           }
-        } finally {
-          rmSync20(cfgSrcPath, { force: true });
         }
+      } catch {
       }
-    } catch {
     }
     const synthesizedConfigLines = [
       "[core]",

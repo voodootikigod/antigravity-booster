@@ -16,6 +16,7 @@ import {
 import { poolOf } from '../lib/models.mjs';
 import { validatePlan } from '../lib/plan.mjs';
 import { runPlan } from '../lib/scheduler.mjs';
+import { findNestedWorktreeGitEntry } from '../lib/worktrees.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_agy_159_print_test_${process.pid}.json`);
 
@@ -778,6 +779,29 @@ test('stageBuilderGeminiHome: unlinks pre-existing symlinks and wipes 0o500 tamp
     assert.equal(lstatSync(join(agbHome, '.gemini', 'config', 'projects')).isSymbolicLink(), false);
     assert.equal(lstatSync(join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs')).isSymbolicLink(), false);
     assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'secret');
+
+    // 3. Host ~/.gemini/.git, ~/.gemini/config/.git, ~/.gemini/antigravity-cli/.git, and nested skill .git (on win32 cpSync)
+    //    are never staged into .agb_home, so findNestedWorktreeGitEntry(wt) stays null.
+    mkdirSync(join(userHome, '.gemini', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'config', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'antigravity-cli', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'skills', 'demo-skill', '.git'), { recursive: true });
+    writeFileSync(join(userHome, '.gemini', 'skills', 'demo-skill', 'SKILL.md'), '# demo\n');
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+    assert.equal(lstatSync(join(agbHome, '.gemini', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'config', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'antigravity-cli', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(findNestedWorktreeGitEntry(wt), null, 'staged .agb_home must never introduce nested .git inside worktree');
+
+    const winWt = mkdtempSync(join(tmpdir(), 'agb-r20-win-home-'));
+    try {
+      stageBuilderGeminiHome(winWt, userHome, 'win32', { repoRoot: winWt });
+      assert.equal(existsSync(join(winWt, '.agb_home', '.gemini', 'skills', 'demo-skill', 'SKILL.md')), true);
+      assert.equal(lstatSync(join(winWt, '.agb_home', '.gemini', 'skills', 'demo-skill', '.git'), { throwIfNoEntry: false }), undefined);
+      assert.equal(findNestedWorktreeGitEntry(winWt), null, 'win32 cpSync staging must exclude nested skill .git');
+    } finally {
+      rmSync(winWt, { recursive: true, force: true });
+    }
   } finally {
     try {
       chmodSync(join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'evil-plugin'), 0o700);
