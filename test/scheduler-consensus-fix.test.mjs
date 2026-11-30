@@ -588,9 +588,9 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     // Remove wt/node_modules to mirror post-purge runHollowTest / runConsensusFix worktree state
     rmSync(join(wt, 'node_modules'), { recursive: true, force: true });
 
-    // 1. Non-overlay Linux testCmd (with wt/node_modules absent!): O(1) argv length (< 4 KiB despite 120+ tracked files), ro-binds repo + worktree, writable .adlc scratch
+    // 1. Non-overlay Linux testCmd (with wt/node_modules absent!): O(1) argv length (< 4 KiB despite 120+ tracked files), ro-binds repo + worktree, ephemeral .adlc tmpfs + ro-bind config.json
     const linuxTestCmdBody =
-      'cat .adlc/config.json >/dev/null && mkdir -p .adlc/tmp-ok && (echo x > RAIL.txt 2>/dev/null && exit 92 || true) && (mkdir sub/node_modules 2>/dev/null && exit 93 || exit 0)';
+      'cat .adlc/config.json >/dev/null && (echo x > .adlc/config.json 2>/dev/null && exit 91 || true) && mkdir -p .adlc/tmp-ok && (echo x > RAIL.txt 2>/dev/null && exit 92 || true) && (mkdir sub/node_modules 2>/dev/null && exit 93 || exit 0)';
     const linuxTestWrap = wrapConsensusGateCommand(linuxTestCmdBody, wt, {
       env: envNoOverlay,
       plat: 'linux',
@@ -602,11 +602,12 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.ok(Buffer.byteLength(linuxTestWrap.cmd) < 4096, `expected O(1) command size < 4096, got ${Buffer.byteLength(linuxTestWrap.cmd)}`);
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realRepo}' '${realRepo}'`));
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}' '${realWt}'`));
-    assert.match(linuxTestWrap.cmd, new RegExp(`'--bind' '[^']+/adlc-rw-[^']+' '${realWt.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}/\\.adlc'`));
+    assert.ok(linuxTestWrap.cmd.includes(`'--tmpfs' '${realWt}/.adlc'`));
+    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}/.adlc/config.json' '${realWt}/.adlc/config.json'`));
     if (canExecRealNoOverlayBwrap) {
       const testExec = spawnSync('/bin/sh', ['-c', linuxTestWrap.cmd], { cwd: wt, env: envNoOverlay });
       assert.equal(testExec.status, 0, `real non-overlay bwrap testCmd failed: ${testExec.stderr?.toString() ?? ''}`);
-      assert.equal(existsSync(join(wt, '.adlc', 'tmp-ok')), false, 'detached .adlc scratch never leaks to host');
+      assert.equal(existsSync(join(wt, '.adlc', 'tmp-ok')), false, 'detached .adlc tmpfs never leaks to host');
       assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
     }
 
@@ -628,6 +629,21 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.ok(Buffer.byteLength(linuxRailsWrap.cmd) < 4096, `expected --args 9 spill < 4096 bytes, got ${Buffer.byteLength(linuxRailsWrap.cmd)}`);
     assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c'/);
     if (canExecRealNoOverlayBwrap) {
+      const pinsFile = readdirSync(sbxDir).find((n) => n.startsWith('bwrap-pins-'));
+      assert.ok(pinsFile, 'bwrap-pins args file must exist inside shared sbxDir');
+      const tamperAttempt = wrapConsensusGateCommand(
+        `echo pwn > ${JSON.stringify(join(realpathSync(sbxDir), pinsFile))} 2>/dev/null && exit 98 || exit 0`,
+        wt,
+        {
+          env: envNoOverlay,
+          plat: 'linux',
+          sandboxTmpDir: sbxDir,
+          isolateWorktreeWrites: true,
+        },
+      );
+      const tamperExec = spawnSync('/bin/sh', ['-c', tamperAttempt.cmd], { cwd: wt, env: envNoOverlay });
+      assert.equal(tamperExec.status, 0, 'testCmd must not be able to overwrite sibling bwrap-pins args file in shared sandboxTmpDir');
+
       const railsExec = spawnSync('/bin/sh', ['-c', linuxRailsWrap.cmd], { cwd: wt, env: envNoOverlay });
       assert.equal(railsExec.status, 0, `real non-overlay bwrap railsCmd failed: ${railsExec.stderr?.toString() ?? ''}`);
       assert.equal(readFileSync(join(wt, 'dist', 'bundle.js'), 'utf8'), 'rebuilt\n');
@@ -717,6 +733,9 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       );
       const cfInv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
       assert.match(cfInv, /files=dist\/bundle\.js /, 'symlink paths must be filtered out of --files');
+      const sbxMatches = [...cfInv.matchAll(/agb-cf-sbx-[A-Za-z0-9_-]+(?:\/(?:test|rails))?/g)].map((m) => m[0]);
+      assert.ok(sbxMatches.length >= 2, 'both test-cmd and rails must reference agb-cf-sbx-*');
+      assert.equal(new Set(sbxMatches).size, 1, `test-cmd and rails must lock the exact same shared sandboxTmpDir: ${JSON.stringify(sbxMatches)}`);
       assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
       assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
     }

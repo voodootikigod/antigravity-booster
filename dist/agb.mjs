@@ -22694,7 +22694,7 @@ var init_holdout = __esm({
 });
 
 // lib/scheduler-verify.mjs
-import { cpSync as cpSync4, existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync8, readdirSync as readdirSync18, readFileSync as readFileSync29, readlinkSync as readlinkSync3, realpathSync as realpathSync14, rmSync as rmSync13, writeFileSync as writeFileSync19 } from "node:fs";
+import { chmodSync as chmodSync9, existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync8, readdirSync as readdirSync18, readFileSync as readFileSync29, readlinkSync as readlinkSync3, realpathSync as realpathSync14, rmSync as rmSync13, writeFileSync as writeFileSync19 } from "node:fs";
 import { execFileSync as execFileSync15, spawnSync as spawnSync6 } from "node:child_process";
 import crypto5 from "node:crypto";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
@@ -23327,7 +23327,7 @@ function resolveExternalWorktreeReadOnlyDirs(realWorktree) {
   }
   return [...dirs];
 }
-function stageDetachedAdlcScratchDir(realWorktree, sandboxTmpDir) {
+function buildDetachedAdlcTmpfsArgs(realWorktree) {
   const srcAdlc = join38(realWorktree, ".adlc");
   let st = lstatSync20(srcAdlc, { throwIfNoEntry: false });
   if (!st && isEphemeralAgbWorktree(realWorktree)) {
@@ -23337,17 +23337,19 @@ function stageDetachedAdlcScratchDir(realWorktree, sandboxTmpDir) {
     } catch {
     }
   }
-  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
-  const scratch = mkdtempSync8(join38(sandboxTmpDir, "adlc-rw-"));
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return [];
+  const args = ["--tmpfs", srcAdlc];
   try {
-    cpSync4(srcAdlc, scratch, {
-      recursive: true,
-      dereference: false,
-      filter: (src) => !lstatSync20(src, { throwIfNoEntry: false })?.isSymbolicLink()
-    });
+    for (const ent of readdirSync18(srcAdlc).slice(0, 16)) {
+      if (!ent || ent === "." || ent === ".." || ent.startsWith("tmp-")) continue;
+      const childPath = join38(srcAdlc, ent);
+      const cst = lstatSync20(childPath, { throwIfNoEntry: false });
+      if (!cst || cst.isSymbolicLink() || !cst.isFile() && !cst.isDirectory()) continue;
+      args.push("--ro-bind", childPath, childPath);
+    }
   } catch {
   }
-  return scratch;
+  return args;
 }
 function bwrapSupportsArgsFd(env) {
   try {
@@ -23506,11 +23508,11 @@ ${extraDenies.join("\n")}
     }
   });
   let preSepArgs = baseBwrap.slice(0, sepIdx);
+  const sbxRoArgs = existsSync35(realSandboxTmpDir) ? ["--ro-bind", realSandboxTmpDir, realSandboxTmpDir] : [];
   let fdRedirectToken = null;
   if (protectHostWorktree) {
     const enclosingRoArgs = enclosingRepoRoot ? ["--ro-bind", enclosingRepoRoot, enclosingRepoRoot] : [];
     const extRoArgs = resolveExternalWorktreeReadOnlyDirs(realWorktree).flatMap((d) => ["--ro-bind", d, d]);
-    const sbxRoArgs = existsSync35(realSandboxTmpDir) ? ["--ro-bind", realSandboxTmpDir, realSandboxTmpDir] : [];
     const bindIdx = preSepArgs.findIndex(
       (tok, idx) => tok === "--bind" && preSepArgs[idx + 1] === realWorktree && preSepArgs[idx + 2] === realWorktree
     );
@@ -23528,8 +23530,7 @@ ${extraDenies.join("\n")}
         ...sbxRoArgs
       ];
     } else if (bindIdx !== -1 && !allowTrackedBuildOutputs) {
-      const adlcScratch = stageDetachedAdlcScratchDir(realWorktree, realSandboxTmpDir);
-      const adlcScratchArgs = adlcScratch ? ["--bind", adlcScratch, join38(realWorktree, ".adlc")] : [];
+      const adlcTmpfsArgs = buildDetachedAdlcTmpfsArgs(realWorktree);
       preSepArgs = [
         ...preSepArgs.slice(0, bindIdx),
         ...enclosingRoArgs,
@@ -23538,7 +23539,7 @@ ${extraDenies.join("\n")}
         realWorktree,
         ...extRoArgs,
         ...sbxRoArgs,
-        ...adlcScratchArgs
+        ...adlcTmpfsArgs
       ];
     } else {
       const isRail = (rel) => Array.isArray(railGlobs) && railGlobs.some((g) => globMatch2(g, rel));
@@ -23573,6 +23574,8 @@ ${extraDenies.join("\n")}
         ...inlinePinArgs
       ] : [...enclosingRoArgs, ...preSepArgs, ...extRoArgs, ...sbxRoArgs, ...inlinePinArgs];
     }
+  } else if (sbxRoArgs.length > 0) {
+    preSepArgs = [...preSepArgs, ...sbxRoArgs];
   }
   const quotedPre = ["bwrap", ...preSepArgs, ...bwrapUnsetArgs, ...tmpfsMasks].map(shellQuote);
   if (fdRedirectToken) quotedPre.push(fdRedirectToken);
@@ -23597,12 +23600,12 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
   }
   const sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
   try {
-    const testSbxDir = join38(sandboxTmpDir, "test");
-    const railsSbxDir = join38(sandboxTmpDir, "rails");
-    mkdirSync18(testSbxDir, { recursive: true, mode: 448 });
-    mkdirSync18(railsSbxDir, { recursive: true, mode: 448 });
+    try {
+      chmodSync9(sandboxTmpDir, 448);
+    } catch {
+    }
     const wrappedTest = wrapConsensusGateCommand(testCmd, worktree, {
-      sandboxTmpDir: testSbxDir,
+      sandboxTmpDir,
       isolateWorktreeWrites: true,
       protectFiles: regularFiles,
       railGlobs: rails
@@ -23612,7 +23615,7 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
     const args = ["--allow-dirty", "--test-cmd", wrappedTest.cmd, "--files", regularFiles.join(",")];
     if (effectiveRailsCmd) {
       const wrappedRails = wrapConsensusGateCommand(effectiveRailsCmd, worktree, {
-        sandboxTmpDir: railsSbxDir,
+        sandboxTmpDir,
         isolateWorktreeWrites: true,
         allowTrackedBuildOutputs: Boolean(railsCmd),
         protectFiles: regularFiles,
@@ -25491,7 +25494,7 @@ import crypto6 from "node:crypto";
 import { tmpdir as tmpdir12 } from "node:os";
 import { dirname as dirname23, isAbsolute as isAbsolute15, join as join41, relative as relative16, resolve as resolve27 } from "node:path";
 import {
-  chmodSync as chmodSync9,
+  chmodSync as chmodSync10,
   existsSync as existsSync37,
   lstatSync as lstatSync22,
   mkdirSync as mkdirSync20,
@@ -25591,7 +25594,7 @@ function ensureSafeBoosterDir(repo) {
   }
   if (process.platform !== "win32") {
     try {
-      chmodSync9(boosterDir, 448);
+      chmodSync10(boosterDir, 448);
     } catch {
     }
   }
@@ -25604,7 +25607,7 @@ function writeOwnerOnlyAtomic(filePath, content) {
     writeFileSync21(tmpPath, content, { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
       try {
-        chmodSync9(tmpPath, 384);
+        chmodSync10(tmpPath, 384);
       } catch {
       }
     }
@@ -25830,7 +25833,7 @@ async function startControlServer(repo, handlers = {}, { runId = null } = {}) {
   });
   try {
     if (process.platform !== "win32") {
-      chmodSync9(endpoint, 384);
+      chmodSync10(endpoint, 384);
     }
     const meta = {
       endpoint,
@@ -26447,7 +26450,7 @@ __export(status_exports, {
   sanitizeRunId: () => sanitizeRunId,
   watchStatus: () => watchStatus
 });
-import { writeFileSync as writeFileSync22, renameSync as renameSync12, mkdirSync as mkdirSync21, readFileSync as readFileSync34, existsSync as existsSync39, chmodSync as chmodSync10, rmSync as rmSync16, readdirSync as readdirSync19, lstatSync as lstatSync23, realpathSync as realpathSync16, openSync as openSync10, readSync as readSync5, closeSync as closeSync10, fstatSync as fstatSync5 } from "node:fs";
+import { writeFileSync as writeFileSync22, renameSync as renameSync12, mkdirSync as mkdirSync21, readFileSync as readFileSync34, existsSync as existsSync39, chmodSync as chmodSync11, rmSync as rmSync16, readdirSync as readdirSync19, lstatSync as lstatSync23, realpathSync as realpathSync16, openSync as openSync10, readSync as readSync5, closeSync as closeSync10, fstatSync as fstatSync5 } from "node:fs";
 import { appendFile as appendFile2 } from "node:fs/promises";
 import { spawnSync as spawnSync8 } from "node:child_process";
 import { join as join42, dirname as dirname24, resolve as resolve30, relative as relative17, isAbsolute as isAbsolute16 } from "node:path";
@@ -27343,7 +27346,7 @@ var init_status = __esm({
       }
       mkdirSync21(dir, { recursive: true, mode: 448 });
       try {
-        chmodSync10(dir, 448);
+        chmodSync11(dir, 448);
       } catch (err) {
         if (err.code === "ENOENT" || warned.has(dir)) return;
         warned.add(dir);
@@ -29431,7 +29434,7 @@ __export(rescue_exports, {
 import { execFileSync as execFileSync18, spawn as spawn5 } from "node:child_process";
 import crypto7 from "node:crypto";
 import {
-  chmodSync as chmodSync11,
+  chmodSync as chmodSync12,
   closeSync as closeSync11,
   constants as constants6,
   existsSync as existsSync42,
@@ -29555,7 +29558,7 @@ function ensureSafeBoosterSubdir(repo, subSegments) {
     }
     if (process.platform !== "win32") {
       try {
-        chmodSync11(cur, 448);
+        chmodSync12(cur, 448);
       } catch {
       }
     }
@@ -29573,7 +29576,7 @@ function writeOwnerOnlyJsonAtomic(filePath, dataObj) {
     writeFileSync24(tmpPath, content, { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
       try {
-        chmodSync11(tmpPath, 384);
+        chmodSync12(tmpPath, 384);
       } catch {
       }
     }
@@ -30096,7 +30099,7 @@ function restoreSavedSnapshotIntoWorktree(repo, worktreePath, ticket, { restored
     }
     if (process.platform !== "win32" && mode) {
       try {
-        chmodSync11(targetPath, mode);
+        chmodSync12(targetPath, mode);
       } catch {
       }
     }
@@ -30857,7 +30860,7 @@ import {
   closeSync as closeSync13,
   renameSync as renameSync18,
   unlinkSync as unlinkSync10,
-  chmodSync as chmodSync16
+  chmodSync as chmodSync17
 } from "node:fs";
 import { join as join53, dirname as dirname31, resolve as resolve41, basename as basename16 } from "node:path";
 import { homedir as homedir14, tmpdir as tmpdir17 } from "node:os";
@@ -31223,7 +31226,7 @@ function writeSettingsAtomically(settingsPath, cliDir, checkChain, settingsObj) 
     closeSync13(fd);
   }
   try {
-    chmodSync16(tmpPath, 384);
+    chmodSync17(tmpPath, 384);
     renameSync18(tmpPath, settingsPath);
     return true;
   } catch {
@@ -31972,7 +31975,7 @@ import {
   symlinkSync as symlinkSync6,
   unlinkSync as unlinkSync11,
   renameSync as renameSync20,
-  chmodSync as chmodSync17,
+  chmodSync as chmodSync18,
   copyFileSync as copyFileSync8,
   realpathSync as realpathSync24,
   statSync as statSync11,
@@ -32297,7 +32300,7 @@ function defaultUninstallerArgv(home) {
 async function handOverUninstall(ctx) {
   const { home, lock, agyBin, log: log2, err } = ctx;
   const dir = mkdtempSync13(join58(ctx.tmpParent ?? tmpdir18(), UNINSTALLER_DIR_PREFIX));
-  chmodSync17(dir, 448);
+  chmodSync18(dir, 448);
   const rawLauncher = ctx.uninstaller ?? defaultUninstallerArgv(home);
   const isWin = process.platform === "win32";
   const staged = join58(pluginsDirFor(home), BOOSTER_PLUGIN_NAME);
@@ -32423,7 +32426,7 @@ async function restoreFromBaseline(ctx, state) {
   else {
     mkdirSync33(dirname34(p.shim), { recursive: true });
     copyFileSync8(join58(base, "shim", "agb"), p.shim);
-    chmodSync17(p.shim, 493);
+    chmodSync18(p.shim, 493);
   }
   if (baseline.shimPreviouslyAbsent || baseline.settingsPreviouslyHadStatusLine !== true) {
     uninstallCliStatusLineSettings({ home });
@@ -33082,7 +33085,7 @@ init_stream_watchdog();
 init_doctor2();
 init_gates();
 init_prosecute();
-import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync13, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
+import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
 import { execFileSync as execFileSync19 } from "node:child_process";
 import { tmpdir as tmpdir14 } from "node:os";
 import path4, { join as join47, resolve as resolve34, isAbsolute as isAbsolute18, dirname as dirname28, basename as basename14 } from "node:path";
@@ -34455,7 +34458,7 @@ async function runInteractiveEscalation({
 // lib/factory-ledger.mjs
 init_pools();
 import {
-  chmodSync as chmodSync12,
+  chmodSync as chmodSync13,
   existsSync as existsSync43,
   lstatSync as lstatSync26,
   mkdirSync as mkdirSync24,
@@ -34653,7 +34656,7 @@ var FactoryLedger = class {
         );
         if (process.platform !== "win32") {
           try {
-            chmodSync12(tmpPath, 384);
+            chmodSync13(tmpPath, 384);
           } catch {
           }
         }
@@ -36140,7 +36143,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
   const tmpGitView = mkdtempSync11(join47(tmpdir14(), "agb-live-diff-"));
   try {
     try {
-      chmodSync13(tmpGitView, 448);
+      chmodSync14(tmpGitView, 448);
     } catch {
     }
     mkdirSync25(join47(tmpGitView, "info"), { recursive: true, mode: 448 });
@@ -39845,7 +39848,7 @@ init_decision_engine();
 import { tmpdir as tmpdir15 } from "node:os";
 import { execFileSync as execFileSync22 } from "node:child_process";
 import {
-  chmodSync as chmodSync14,
+  chmodSync as chmodSync15,
   existsSync as existsSync45,
   lstatSync as lstatSync28,
   mkdirSync as mkdirSync26,
@@ -40309,7 +40312,7 @@ function savePriorFindings(repo, findings, statePath) {
     writeFileSync27(tmpPath, JSON.stringify(normalized, null, 2) + "\n", { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
       try {
-        chmodSync14(tmpPath, 384);
+        chmodSync15(tmpPath, 384);
       } catch {
       }
     }
@@ -42361,7 +42364,7 @@ init_remote_control();
 import { execFileSync as execFileSync25 } from "node:child_process";
 import { createHash as createHash11, randomUUID as randomUUID19 } from "node:crypto";
 import {
-  chmodSync as chmodSync15,
+  chmodSync as chmodSync16,
   existsSync as existsSync48,
   lstatSync as lstatSync31,
   mkdirSync as mkdirSync28,
@@ -42566,7 +42569,7 @@ function saveAcceptVerdicts(repo, verdictsMap = {}, { merge = false } = {}) {
     });
     if (process.platform !== "win32") {
       try {
-        chmodSync15(tmpPath, 384);
+        chmodSync16(tmpPath, 384);
       } catch {
       }
     }
@@ -42621,7 +42624,7 @@ function writeAcceptDossierFile(repo, markdownText, customOutPath = null) {
     writeFileSync29(tmpPath, String(markdownText ?? ""), { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
       try {
-        chmodSync15(tmpPath, 384);
+        chmodSync16(tmpPath, 384);
       } catch {
       }
     }
@@ -43087,7 +43090,7 @@ function writeAcceptHtmlFile(repo, htmlText, customOutPath = null) {
     writeFileSync29(tmpPath, String(htmlText ?? ""), { mode: 384, flag: "wx" });
     if (process.platform !== "win32") {
       try {
-        chmodSync15(tmpPath, 384);
+        chmodSync16(tmpPath, 384);
       } catch {
       }
     }
