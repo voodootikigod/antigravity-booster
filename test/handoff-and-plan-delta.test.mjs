@@ -233,6 +233,36 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       assert.match(hoManifestLog, /gate=rails-guard ticket=T-HO-1/);
       assert.match(hoManifestLog, /gate=tests ticket=T-HO-1/);
       assert.match(hoManifestLog, /gate=prosecute ticket=T-HO-1/);
+
+      // TEST-R40-03: skipHollow=false on committed JS diff (>40 lines so System-1 escalates to System-2) forwards real Stage 5 hollowTest counts (2/2 killed) into live prosecute()
+      const hoBaseBeforeCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+      writeFileSync(
+        join(repo, 'src', 'widget.mjs'),
+        Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n',
+      );
+      execFileSync('git', ['add', 'src/widget.mjs'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'commit widget v=2 for hollow handoff'], { cwd: repo });
+      const hollowHoRes = await runTicketHandoff(repo, 'T-HO-1', {
+        base: hoBaseBeforeCommit,
+        testCmd: 'true',
+        sandbox: false,
+        skipHollow: false,
+        agyBin: FAKE_AGY,
+        recordManifest: false,
+        env: {
+          AGB_HOME_DIR: partialHome,
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_HOLLOW_TEST_MODE: 'clean',
+          FAKE_RECORD_PROMPT: '1',
+          FAKE_STATE_DIR: hoManifestState,
+        },
+      });
+      assert.equal(hollowHoRes.ok, true, JSON.stringify(hollowHoRes));
+      assert.equal(hollowHoRes.prosecution.verdict, 'ship', JSON.stringify(hollowHoRes.prosecution));
+      assert.equal(hollowHoRes.gateResult.stages.hollowTest?.total, 2);
+      assert.equal(hollowHoRes.gateResult.stages.hollowTest?.killed, 2);
+      assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /All 2 injected mutant\(s\) were killed/);
     } finally {
       if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
       if (savedProcAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedProcAdlcBin;

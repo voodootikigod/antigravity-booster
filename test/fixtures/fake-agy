@@ -333,6 +333,9 @@ if [ -n "$FAKE_STATE_DIR" ]; then
   if [ "${FAKE_RECORD_ENV:-}" = "1" ]; then
     env > "$FAKE_STATE_DIR/full-env"
   fi
+  if [ "${FAKE_RECORD_PROMPT:-}" = "1" ]; then
+    printf '%s\n' "$prompt" >> "$FAKE_STATE_DIR/agy-prompts-seen"
+  fi
 fi
 
 # Global failure injection (any role): simulate a model/transport error.

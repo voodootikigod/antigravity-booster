@@ -22980,16 +22980,34 @@ function resolveEnclosingRepoForGate(realCwd, repo) {
   }
   return null;
 }
+function isForbiddenExternalReadOnlyRoot(rp, realCwd) {
+  if (!rp || rp === sep9) return true;
+  if (rp === realCwd || rp.startsWith(realCwd + sep9) || realCwd.startsWith(rp + sep9)) return true;
+  for (const tmpCand of [tmpdir9(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]) {
+    if (!tmpCand) continue;
+    let rt = resolve21(tmpCand);
+    try {
+      if (existsSync34(rt)) rt = realpathSync13(rt);
+    } catch {
+    }
+    if (rp === rt || rt.startsWith(rp + sep9)) return true;
+  }
+  return false;
+}
 function resolveExternalGitDirsForGate(realCwd) {
   const dirs = /* @__PURE__ */ new Set();
   const addExt = (p) => {
-    if (!p) return;
+    if (!p) return false;
     try {
       const rp = realpathSync13(p);
-      if (rp === realCwd || rp.startsWith(realCwd + sep9) || realCwd.startsWith(rp + sep9)) return;
-      if (lstatOrNull4(rp)?.isDirectory()) dirs.add(rp);
+      if (isForbiddenExternalReadOnlyRoot(rp, realCwd)) return false;
+      if (lstatOrNull4(rp)?.isDirectory()) {
+        dirs.add(rp);
+        return true;
+      }
     } catch {
     }
+    return false;
   };
   const dotGit = join37(realCwd, ".git");
   try {
@@ -23022,6 +23040,20 @@ function resolveExternalGitDirsForGate(realCwd) {
     }
   } catch {
   }
+  const addNmSymlinkTarget = (linkPath, scopeDepth) => {
+    try {
+      const rawTarget = resolve21(dirname20(linkPath), readlinkSync3(linkPath));
+      const realTarget = realpathSync13(linkPath);
+      for (const cand of [rawTarget, realTarget]) {
+        const nmParent = scopeDepth === 2 ? dirname20(dirname20(cand)) : dirname20(cand);
+        if (isNodeModulesEntryName(basename10(nmParent)) && addExt(nmParent)) continue;
+        const cst = lstatOrNull4(cand);
+        if (cst?.isDirectory()) addExt(cand);
+        else if (cst?.isFile()) addExt(dirname20(cand));
+      }
+    } catch {
+    }
+  };
   const nm = join37(realCwd, "node_modules");
   try {
     const nst = lstatOrNull4(nm);
@@ -23029,23 +23061,19 @@ function resolveExternalGitDirsForGate(realCwd) {
       addExt(nm);
     } else if (nst?.isDirectory()) {
       for (const entry of readdirSync17(nm)) {
-        if (entry === ".agb-materialized" || entry === ".bin") continue;
+        if (entry === ".agb-materialized") continue;
         const ep = join37(nm, entry);
         const est = lstatOrNull4(ep);
         if (!est) continue;
         if (est.isSymbolicLink()) {
-          const rawTarget = resolve21(dirname20(ep), readlinkSync3(ep));
-          addExt(dirname20(rawTarget));
-          addExt(dirname20(realpathSync13(ep)));
+          addNmSymlinkTarget(ep, 1);
           continue;
         }
-        if (entry.startsWith("@") && est.isDirectory()) {
+        if ((entry === ".bin" || entry.startsWith("@")) && est.isDirectory()) {
           for (const sub of readdirSync17(ep)) {
             const subEp = join37(ep, sub);
             if (lstatOrNull4(subEp)?.isSymbolicLink()) {
-              const rawSubTarget = resolve21(dirname20(subEp), readlinkSync3(subEp));
-              addExt(dirname20(dirname20(rawSubTarget)));
-              addExt(dirname20(dirname20(realpathSync13(subEp))));
+              addNmSymlinkTarget(subEp, 2);
             }
           }
         }
@@ -23267,6 +23295,10 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, ".git"))}))`);
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, "node_modules"))}))`);
       }
+      const cwdAdlcDir = join37(realCwd, ".adlc");
+      const cwdAdlcTmpPattern = `^${escapeHoldoutSbplRegex(cwdAdlcDir)}/tmp-[^/]+(/|$)`;
+      extraRules.push(`(deny file-write* (subpath ${JSON.stringify(cwdAdlcDir)}))`);
+      extraRules.push(`(allow file-write* (regex #${JSON.stringify(cwdAdlcTmpPattern)}))`);
       const nestedMetaPattern = `^${escapeHoldoutSbplRegex(realCwd)}/([^/]+/)*(\\.[gG][iI][tT]|[gG][iI][tT]~[0-9]+|[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]|[nN][oO][dD][eE]_[mM]~[0-9]+)([ .]*)?(/|$)`;
       extraRules.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
       for (const extDir of extRoDirs) {
@@ -23340,6 +23372,21 @@ ${denyLines}
       }
       if (existsSync34(realEmptyRoDir)) {
         preDash.push("--ro-bind", realEmptyRoDir, realEmptyRoDir);
+      }
+      const cwdAdlcDir = join37(realCwd, ".adlc");
+      const cwdAdlcSt = lstatOrNull4(cwdAdlcDir);
+      if (cwdAdlcSt && !cwdAdlcSt.isSymbolicLink() && cwdAdlcSt.isDirectory()) {
+        preDash.push("--tmpfs", cwdAdlcDir);
+        try {
+          for (const ent of readdirSync17(cwdAdlcDir).slice(0, 32)) {
+            if (!ent || ent === "." || ent === ".." || ent.startsWith("tmp-")) continue;
+            const childPath = join37(cwdAdlcDir, ent);
+            const cst = lstatOrNull4(childPath);
+            if (!cst || cst.isSymbolicLink() || !cst.isFile() && !cst.isDirectory()) continue;
+            preDash.push("--ro-bind", childPath, childPath);
+          }
+        } catch {
+        }
       }
       const maskArgs = [];
       for (const d of maskDirs) {
@@ -24013,13 +24060,27 @@ function resolveEnclosingWorktreeRepoRoot(realWorktree) {
 }
 function resolveExternalWorktreeReadOnlyDirs(realWorktree) {
   const dirs = /* @__PURE__ */ new Set();
+  const isForbiddenBroadRoot = (rp) => {
+    if (!rp || rp === sep10) return true;
+    if (rp === realWorktree || rp.startsWith(realWorktree + sep10) || realWorktree.startsWith(rp + sep10)) {
+      return true;
+    }
+    for (const tmpCand of [tmpdir10(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]) {
+      if (!tmpCand) continue;
+      let rt = resolve22(tmpCand);
+      try {
+        if (existsSync35(rt)) rt = realpathSync14(rt);
+      } catch {
+      }
+      if (rp === rt || rt.startsWith(rp + sep10)) return true;
+    }
+    return false;
+  };
   const addExternalDir = (p) => {
     if (!p) return false;
     try {
       const rp = realpathSync14(p);
-      if (rp === realWorktree || rp.startsWith(realWorktree + sep10) || realWorktree.startsWith(rp + sep10)) {
-        return false;
-      }
+      if (isForbiddenBroadRoot(rp)) return false;
       if (lstatSync20(rp).isDirectory()) {
         dirs.add(rp);
         return true;
@@ -24061,6 +24122,20 @@ function resolveExternalWorktreeReadOnlyDirs(realWorktree) {
     }
   } catch {
   }
+  const addNmSymlinkTarget = (linkPath, scopeDepth) => {
+    try {
+      const rawTarget = resolve22(dirname21(linkPath), readlinkSync4(linkPath));
+      const realTarget = realpathSync14(linkPath);
+      for (const cand of [rawTarget, realTarget]) {
+        const nmParent = scopeDepth === 2 ? dirname21(dirname21(cand)) : dirname21(cand);
+        if (isNodeModulesEntryName(basename11(nmParent)) && addExternalDir(nmParent)) continue;
+        const cst = lstatSync20(cand, { throwIfNoEntry: false });
+        if (cst?.isDirectory()) addExternalDir(cand);
+        else if (cst?.isFile()) addExternalDir(dirname21(cand));
+      }
+    } catch {
+    }
+  };
   const nm = join38(realWorktree, "node_modules");
   try {
     const nst = lstatSync20(nm, { throwIfNoEntry: false });
@@ -24068,24 +24143,20 @@ function resolveExternalWorktreeReadOnlyDirs(realWorktree) {
       addExternalDir(nm);
     } else if (nst?.isDirectory()) {
       for (const entry of readdirSync18(nm)) {
-        if (entry === ".agb-materialized" || entry === ".bin") continue;
+        if (entry === ".agb-materialized") continue;
         const ep = join38(nm, entry);
         const est = lstatSync20(ep, { throwIfNoEntry: false });
         if (!est) continue;
         if (est.isSymbolicLink()) {
-          const rawTarget = resolve22(dirname21(ep), readlinkSync4(ep));
-          addExternalDir(dirname21(rawTarget));
-          addExternalDir(dirname21(realpathSync14(ep)));
+          addNmSymlinkTarget(ep, 1);
           continue;
         }
-        if (entry.startsWith("@") && est.isDirectory()) {
+        if ((entry === ".bin" || entry.startsWith("@")) && est.isDirectory()) {
           for (const sub of readdirSync18(ep)) {
             const subEp = join38(ep, sub);
             const sst = lstatSync20(subEp, { throwIfNoEntry: false });
             if (sst?.isSymbolicLink()) {
-              const rawSubTarget = resolve22(dirname21(subEp), readlinkSync4(subEp));
-              addExternalDir(dirname21(dirname21(rawSubTarget)));
-              addExternalDir(dirname21(dirname21(realpathSync14(subEp))));
+              addNmSymlinkTarget(subEp, 2);
             }
           }
         }
@@ -43372,6 +43443,7 @@ init_distill();
 init_holdout();
 init_plan_integrity();
 init_prosecute();
+init_run_integrity();
 init_scheduler_verify();
 init_worktrees();
 function resolveNullHooksPath(plat = process.platform) {
@@ -43381,14 +43453,31 @@ var SOURCE_CODE_EXT_RE = /\.(?:m|c)?[jt]sx?$/;
 var TEST_OR_SPEC_PATH_RE = /(?:^|\/)(?:tests?|specs?|__tests__)\/|\.(?:test|spec)\.(?:m|c)?[jt]sx?$/i;
 var IGNORED_META_PREFIXES = [".adlc/tickets/", ".booster/", ".agb_home/"];
 function gitExec(cwd, args) {
-  return execFileSync24("git", ["-c", `core.hooksPath=${resolveNullHooksPath()}`, ...args], {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  return execFileSync24(
+    "git",
+    [
+      "--no-replace-objects",
+      "-c",
+      `core.hooksPath=${resolveNullHooksPath()}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
+      ...args
+    ],
+    {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" }
+    }
+  );
 }
-function isIgnoredMetaPath(relPath, { isRootRepo = false } = {}) {
-  if (relPath === "AGENTS.md" || relPath === ".agb_home" || relPath === ".booster" || relPath === ".adlc/tickets") {
+function isIgnoredMetaPath(relPath, { isRootRepo = false, isEphemeralWt = false } = {}) {
+  if (isEphemeralWt && relPath === "AGENTS.md") return true;
+  if (relPath === ".agb_home" || relPath === ".booster" || relPath === ".adlc/tickets") {
     return true;
   }
   if (isRootRepo && (relPath === ".worktrees" || relPath.startsWith(".worktrees/"))) return true;
@@ -43452,7 +43541,81 @@ function hashWorkingTreeEntry(fullPath) {
   }
   return `OTHER:${st.mode}`;
 }
-function captureCandidateTreeSnapshot(candidateDir, { isRootRepo = false } = {}) {
+function hashAdlcControlState(realRepo, candidateDir) {
+  const h = createHash11("sha256");
+  const addDirListing = (label, dirPath) => {
+    const dst = lstatSync30(dirPath, { throwIfNoEntry: false });
+    if (!dst) {
+      h.update(`${label}:ABSENT
+`);
+      return;
+    }
+    if (dst.isSymbolicLink() || !dst.isDirectory()) {
+      h.update(`${label}:${hashWorkingTreeEntry(dirPath)}
+`);
+      return;
+    }
+    let names = [];
+    try {
+      names = readdirSync23(dirPath).filter((n) => !n.startsWith("tmp-")).sort();
+    } catch {
+    }
+    h.update(`${label}:DIR:${names.length}
+`);
+    for (const n of names) {
+      const child = join50(dirPath, n);
+      const cst = lstatSync30(child, { throwIfNoEntry: false });
+      if (cst && !cst.isSymbolicLink() && cst.isDirectory()) {
+        addDirListing(`${label}/${n}`, child);
+      } else {
+        h.update(`${label}/${n}:${hashWorkingTreeEntry(child)}
+`);
+      }
+    }
+  };
+  h.update(`repo-agents:${hashWorkingTreeEntry(join50(realRepo, "AGENTS.md"))}
+`);
+  addDirListing("repo-adlc", join50(realRepo, ".adlc"));
+  if (candidateDir !== realRepo) {
+    addDirListing("cand-adlc", join50(candidateDir, ".adlc"));
+  }
+  return h.digest("hex");
+}
+function cleanEphemeralNonTicketAdlc(candidateDir) {
+  const adlcDir = join50(candidateDir, ".adlc");
+  const st = lstatSync30(adlcDir, { throwIfNoEntry: false });
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    try {
+      forceRemoveTree(adlcDir);
+    } catch {
+    }
+    return;
+  }
+  let entries = [];
+  try {
+    entries = readdirSync23(adlcDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name || name === "." || name === ".." || name === "tickets") continue;
+    const rel = `.adlc/${name}`;
+    try {
+      gitExec(candidateDir, ["checkout", "-f", "HEAD", "--", rel]);
+    } catch {
+      try {
+        forceRemoveTree(join50(adlcDir, name));
+      } catch {
+      }
+    }
+    try {
+      gitExec(candidateDir, ["clean", "-ffdx", "--", rel]);
+    } catch {
+    }
+  }
+}
+function captureCandidateTreeSnapshot(candidateDir, { isRootRepo = false, isEphemeralWt = false, realRepo = null } = {}) {
   const headSha = gitExec(candidateDir, ["rev-parse", "HEAD"]).trim();
   const rawPorcelain = gitExec(candidateDir, ["status", "--porcelain=v1", "-uall", "-z"]);
   const nonMetaEntries = /* @__PURE__ */ new Map();
@@ -43466,11 +43629,11 @@ function captureCandidateTreeSnapshot(candidateDir, { isRootRepo = false } = {})
     if ((xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") && idx < parts.length) {
       const orig = parts[idx];
       idx += 1;
-      if (orig && !isIgnoredMetaPath(orig, { isRootRepo })) {
+      if (orig && !isIgnoredMetaPath(orig, { isRootRepo, isEphemeralWt })) {
         nonMetaEntries.set(`orig:${orig}`, { status: xy, digest: "RENAMED_FROM" });
       }
     }
-    if (!p || isIgnoredMetaPath(p, { isRootRepo })) continue;
+    if (!p || isIgnoredMetaPath(p, { isRootRepo, isEphemeralWt })) continue;
     nonMetaEntries.set(p, { status: xy, digest: hashWorkingTreeEntry(join50(candidateDir, p)) });
   }
   const nestedNodeModules = collectAllNestedNodeModules(candidateDir, {
@@ -43480,7 +43643,8 @@ function captureCandidateTreeSnapshot(candidateDir, { isRootRepo = false } = {})
     headSha,
     hasRawDirt: rawPorcelain.length > 0,
     nonMetaEntries,
-    nestedNodeModules
+    nestedNodeModules,
+    adlcControlDigest: realRepo ? hashAdlcControlState(realRepo, candidateDir) : null
   };
 }
 function findWorkingTreeDrift(beforeMap, afterMap) {
@@ -43525,6 +43689,7 @@ function findNestedNodeModulesAlongPaths(candidateDir, changedPaths) {
 }
 function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, activeRails = []) {
   const isRootRepo = candidateDir === realRepo;
+  const isEphemeralWt = isEphemeralAgbWorktree(candidateDir);
   const nestedGit = findNestedWorktreeGitEntry(candidateDir, { skipRootWorktreesDir: isRootRepo });
   if (nestedGit) {
     return {
@@ -43532,6 +43697,34 @@ function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, acti
       kind: "scope_violation",
       error: `Physical containment escape (nested .git repository rejected): ${nestedGit}`
     };
+  }
+  const lsFilesFlagsOut = gitExec(candidateDir, ["ls-files", "-v", "-z"]);
+  for (const flagEntry of lsFilesFlagsOut.split("\0")) {
+    if (!flagEntry) continue;
+    const tag = flagEntry[0];
+    const flaggedPath = flagEntry.slice(2);
+    if (tag === "S" || tag >= "a" && tag <= "z") {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Index skip-worktree or assume-unchanged flag rejected: ${flaggedPath}`
+      };
+    }
+  }
+  const rawDiffModes = gitExec(candidateDir, ["diff", "--raw", "--no-renames", "-z", baseRefSha]);
+  const rawModeTokens = rawDiffModes.split("\0");
+  for (let mIdx = 0; mIdx + 1 < rawModeTokens.length; mIdx += 2) {
+    const meta = rawModeTokens[mIdx];
+    const mPath = rawModeTokens[mIdx + 1];
+    if (!meta || !meta.startsWith(":") || !mPath) continue;
+    const parts = meta.slice(1).trim().split(/\s+/);
+    if (parts[0] === "160000" || parts[1] === "160000") {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Submodule gitlink (mode 160000) rejected: ${mPath}`
+      };
+    }
   }
   const diffOut = gitExec(candidateDir, ["diff", "--name-status", "-M", "-C", "-z", baseRefSha]);
   const untrackedOut = gitExec(candidateDir, ["ls-files", "--others", "--exclude-standard", "-z"]);
@@ -43541,21 +43734,22 @@ function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, acti
   while (i < tokens.length && tokens[i]) {
     const status = tokens[i];
     if (status.startsWith("R") || status.startsWith("C")) {
-      entries.push({ status: status[0], paths: [tokens[i + 1], tokens[i + 2]], deletedPath: status.startsWith("R") ? tokens[i + 1] : null });
+      entries.push({ status: status[0], paths: [tokens[i + 1], tokens[i + 2]], deletedPath: status.startsWith("R") ? tokens[i + 1] : null, untracked: false });
       i += 3;
     } else {
-      entries.push({ status: status[0], paths: [tokens[i + 1]], deletedPath: status === "D" ? tokens[i + 1] : null });
+      entries.push({ status: status[0], paths: [tokens[i + 1]], deletedPath: status === "D" ? tokens[i + 1] : null, untracked: false });
       i += 2;
     }
   }
   for (const unt of untrackedOut.split("\0").filter(Boolean)) {
-    entries.push({ status: "A", paths: [unt], deletedPath: null });
+    entries.push({ status: "A", paths: [unt], deletedPath: null, untracked: true });
   }
   const changedSet = /* @__PURE__ */ new Set();
   const effectiveRails = [.../* @__PURE__ */ new Set([...ticket.rails ?? [], ...activeRails])];
+  const scope = Array.isArray(ticket.scope) ? ticket.scope : [];
   for (const entry of entries) {
     for (const p of entry.paths) {
-      if (!p || isIgnoredMetaPath(p, { isRootRepo })) continue;
+      if (!p) continue;
       if (p === ".adlc/tickets.json") {
         return { ok: false, kind: "scope_violation", error: "LEGACY_TICKET_STORE: .adlc/tickets.json cannot be modified" };
       }
@@ -43563,7 +43757,6 @@ function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, acti
       if (norm !== p || p.startsWith("/") || p.startsWith("\\") || p.split("/").some((s) => s === "." || s === "..")) {
         return { ok: false, kind: "scope_violation", error: `Unnormalized or traversal path: ${p}` };
       }
-      changedSet.add(p);
       if (p !== entry.deletedPath) {
         const fullPath = join50(candidateDir, p);
         if (existsSync47(fullPath) || lstatSync30(fullPath, { throwIfNoEntry: false })) {
@@ -43590,7 +43783,11 @@ function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, acti
       if (effectiveRails.some((r) => globMatch2(r, p))) {
         return { ok: false, kind: "rail_violation", error: `Modified path matches frozen rail: ${p}` };
       }
-      const scope = Array.isArray(ticket.scope) ? ticket.scope : [];
+      if (isIgnoredMetaPath(p, { isRootRepo, isEphemeralWt })) continue;
+      if (p.split("/").some((seg) => isNodeModulesEntryName(seg))) {
+        return { ok: false, kind: "scope_violation", error: `Physical containment escape (node_modules path rejected): ${p}` };
+      }
+      changedSet.add(p);
       if (!scope.some((s) => globMatch2(s, p))) {
         return { ok: false, kind: "scope_violation", error: `Out-of-scope file modified for ${ticket.id}: ${p}` };
       }
@@ -43737,8 +43934,118 @@ async function runGateTicket(repo, ticketId, opts = {}) {
   }
   const materializedNodeModules = candidateDir !== realRepo && !lstatSync30(join50(candidateDir, "node_modules"), { throwIfNoEntry: false }) ? materializeWorktreeNodeModules(candidateDir, join50(realRepo, "node_modules")) : false;
   const preGateSnap = captureCandidateTreeSnapshot(candidateDir, {
-    isRootRepo: candidateDir === realRepo
+    isRootRepo: candidateDir === realRepo,
+    isEphemeralWt,
+    realRepo
   });
+  const reverifyPostGateIntegrity = () => {
+    if (isEphemeralWt && autocommit) {
+      cleanupAdlcInflightAndRestoreHead(candidateDir, {
+        resetTrackedHead: true,
+        purgeRootNodeModules: false,
+        trustedRepoRoot: realRepo
+      });
+      cleanEphemeralNonTicketAdlc(candidateDir);
+      if (materializedNodeModules && !lstatSync30(join50(candidateDir, "node_modules"), { throwIfNoEntry: false })) {
+        materializeWorktreeNodeModules(candidateDir, join50(realRepo, "node_modules"));
+      }
+    } else if (isEphemeralWt) {
+      purgeNestedGitAndRestoreWritePerms(candidateDir, {
+        purgeRootNodeModules: false,
+        unlinkEscapingSymlinks: true,
+        purgeAtomicTemps: true,
+        trustedRepoRoot: realRepo
+      });
+    } else if (candidateDir !== realRepo) {
+      cleanEmptyNodeModules(candidateDir);
+      const extNmAfter = join50(candidateDir, "node_modules");
+      if (lstatSync30(extNmAfter, { throwIfNoEntry: false }) && !isVerifiedTrustedRootNodeModules(extNmAfter, realRepo, candidateDir, { explicitTrustedRepo: true })) {
+        return {
+          ok: false,
+          ticketId,
+          baseRefSha,
+          changedPaths: scopeRes.changedPaths,
+          kind: "scope_violation",
+          error: "Untrusted root node_modules created during gate execution in external worktree rejected",
+          stages
+        };
+      }
+    }
+    const postGateNestedGit = findNestedWorktreeGitEntry(candidateDir, {
+      skipRootWorktreesDir: candidateDir === realRepo
+    });
+    if (postGateNestedGit) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: `Physical containment escape after gate execution (nested .git repository rejected): ${postGateNestedGit}`,
+        stages
+      };
+    }
+    const postGateSnap = captureCandidateTreeSnapshot(candidateDir, {
+      isRootRepo: candidateDir === realRepo,
+      isEphemeralWt,
+      realRepo
+    });
+    if (postGateSnap.headSha !== preGateSnap.headSha) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: "Gate execution mutated HEAD commit",
+        stages
+      };
+    }
+    if (postGateSnap.adlcControlDigest !== preGateSnap.adlcControlDigest) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: "Gate execution mutated .adlc control state or repository AGENTS.md",
+        stages
+      };
+    }
+    let postGateNestedNm = findNestedNodeModulesAlongPaths(candidateDir, scopeRes.changedPaths);
+    if (!postGateNestedNm) {
+      for (const nmRel of postGateSnap.nestedNodeModules) {
+        if (!preGateSnap.nestedNodeModules.has(nmRel)) {
+          postGateNestedNm = nmRel;
+          break;
+        }
+      }
+    }
+    if (postGateNestedNm) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: `Physical containment escape after gate execution (nested node_modules rejected): ${postGateNestedNm}`,
+        stages
+      };
+    }
+    const driftedPath = findWorkingTreeDrift(preGateSnap.nonMetaEntries, postGateSnap.nonMetaEntries);
+    if (driftedPath) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: `Gate execution mutated working tree state: ${driftedPath}`,
+        stages
+      };
+    }
+    return null;
+  };
   let headSha;
   try {
     const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : true;
@@ -43764,7 +44071,12 @@ async function runGateTicket(repo, ticketId, opts = {}) {
         stages
       };
     }
-    const learnedRes = runLearnedChecks(candidateDir, { changedFiles: scopeRes.changedPaths });
+    const postStage3Violation = reverifyPostGateIntegrity();
+    if (postStage3Violation) return postStage3Violation;
+    const learnedRes = runLearnedChecks(candidateDir, {
+      changedFiles: scopeRes.changedPaths,
+      checksPath: join50(realRepo, ".adlc", "learned-checks.json")
+    });
     stages.learnedChecks = learnedRes;
     if (!learnedRes.ok) {
       return {
@@ -43796,115 +44108,15 @@ async function runGateTicket(repo, ticketId, opts = {}) {
           stages
         };
       }
+      const postBrowserViolation = reverifyPostGateIntegrity();
+      if (postBrowserViolation) return postBrowserViolation;
     } else {
       stages.browserGate = { ok: true, skipped: true, reason: "skipBrowser" };
     }
-    if (isEphemeralWt && autocommit) {
-      cleanupAdlcInflightAndRestoreHead(candidateDir, {
-        resetTrackedHead: true,
-        purgeRootNodeModules: false,
-        trustedRepoRoot: realRepo
-      });
-      if (gitExec(candidateDir, ["rev-parse", "HEAD"]).trim() !== preGateSnap.headSha) {
-        return {
-          ok: false,
-          ticketId,
-          baseRefSha,
-          changedPaths: scopeRes.changedPaths,
-          kind: "scope_violation",
-          error: "Gate execution mutated HEAD commit",
-          stages
-        };
-      }
-      if (materializedNodeModules && !lstatSync30(join50(candidateDir, "node_modules"), { throwIfNoEntry: false })) {
-        materializeWorktreeNodeModules(candidateDir, join50(realRepo, "node_modules"));
-      }
-    } else {
-      if (isEphemeralWt) {
-        purgeNestedGitAndRestoreWritePerms(candidateDir, {
-          purgeRootNodeModules: false,
-          unlinkEscapingSymlinks: true,
-          purgeAtomicTemps: true,
-          trustedRepoRoot: realRepo
-        });
-      } else if (candidateDir !== realRepo) {
-        cleanEmptyNodeModules(candidateDir);
-        const extNmAfter = join50(candidateDir, "node_modules");
-        if (lstatSync30(extNmAfter, { throwIfNoEntry: false }) && !isVerifiedTrustedRootNodeModules(extNmAfter, realRepo, candidateDir, { explicitTrustedRepo: true })) {
-          return {
-            ok: false,
-            ticketId,
-            baseRefSha,
-            changedPaths: scopeRes.changedPaths,
-            kind: "scope_violation",
-            error: "Untrusted root node_modules created during gate execution in external worktree rejected",
-            stages
-          };
-        }
-      }
-      const postGateNestedGit = findNestedWorktreeGitEntry(candidateDir, {
-        skipRootWorktreesDir: candidateDir === realRepo
-      });
-      if (postGateNestedGit) {
-        return {
-          ok: false,
-          ticketId,
-          baseRefSha,
-          changedPaths: scopeRes.changedPaths,
-          kind: "scope_violation",
-          error: `Physical containment escape after gate execution (nested .git repository rejected): ${postGateNestedGit}`,
-          stages
-        };
-      }
-      const postGateSnap = captureCandidateTreeSnapshot(candidateDir, {
-        isRootRepo: candidateDir === realRepo
-      });
-      if (postGateSnap.headSha !== preGateSnap.headSha) {
-        return {
-          ok: false,
-          ticketId,
-          baseRefSha,
-          changedPaths: scopeRes.changedPaths,
-          kind: "scope_violation",
-          error: "Gate execution mutated HEAD commit",
-          stages
-        };
-      }
-      let postGateNestedNm = findNestedNodeModulesAlongPaths(candidateDir, scopeRes.changedPaths);
-      if (!postGateNestedNm) {
-        for (const nmRel of postGateSnap.nestedNodeModules) {
-          if (!preGateSnap.nestedNodeModules.has(nmRel)) {
-            postGateNestedNm = nmRel;
-            break;
-          }
-        }
-      }
-      if (postGateNestedNm) {
-        return {
-          ok: false,
-          ticketId,
-          baseRefSha,
-          changedPaths: scopeRes.changedPaths,
-          kind: "scope_violation",
-          error: `Physical containment escape after gate execution (nested node_modules rejected): ${postGateNestedNm}`,
-          stages
-        };
-      }
-      const driftedPath = findWorkingTreeDrift(preGateSnap.nonMetaEntries, postGateSnap.nonMetaEntries);
-      if (driftedPath) {
-        return {
-          ok: false,
-          ticketId,
-          baseRefSha,
-          changedPaths: scopeRes.changedPaths,
-          kind: "scope_violation",
-          error: `Gate execution mutated working tree state: ${driftedPath}`,
-          stages
-        };
-      }
-    }
     const stage5Snap = captureCandidateTreeSnapshot(candidateDir, {
-      isRootRepo: candidateDir === realRepo
+      isRootRepo: candidateDir === realRepo,
+      isEphemeralWt,
+      realRepo
     });
     headSha = stage5Snap.headSha;
     const statusClean = stage5Snap.nonMetaEntries.size === 0;
@@ -44780,9 +44992,19 @@ function readCandidateDiff(candidateDir, baseRefSha) {
   return execFileSync26(
     "git",
     [
+      "--no-replace-objects",
       "--no-pager",
+      "-c",
+      `core.hooksPath=${resolveNullHooksPath()}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
       "diff",
       "--no-ext-diff",
+      "--no-textconv",
       "--no-color",
       "--src-prefix=a/",
       "--dst-prefix=b/",
@@ -44792,7 +45014,7 @@ function readCandidateDiff(candidateDir, baseRefSha) {
     {
       cwd: candidateDir,
       encoding: "utf8",
-      env: sanitizedGitEnv(),
+      env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
       maxBuffer: 32 * 1024 * 1024
     }
   );
@@ -44852,6 +45074,13 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
   const isBundled = Boolean(true);
   const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   const userHome = resolveUserHome({ env: effectiveEnv, bundled: isBundled });
+  let preGateTicket = null;
+  try {
+    const preRealRepo = realpathSync23(resolve40(repo ?? process.cwd()));
+    const preFound = resolveTicket(preRealRepo, ticketId);
+    if (preFound.ok) preGateTicket = structuredClone(preFound.ticket);
+  } catch {
+  }
   const gateResult = await runGateTicket(repo, ticketId, {
     base,
     worktree,
@@ -44881,8 +45110,10 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
   }
   const realRepo = realpathSync23(resolve40(repo ?? process.cwd()));
   const candidateDir = worktree ? realpathSync23(resolve40(worktree)) : realRepo;
-  const found = resolveTicket(realRepo, ticketId);
-  const ticket = found.ok ? found.ticket : { id: ticketId, title: ticketId, scope: gateResult.changedPaths };
+  const ticket = preGateTicket ?? (() => {
+    const found = resolveTicket(realRepo, ticketId);
+    return found.ok ? found.ticket : { id: ticketId, title: ticketId, scope: gateResult.changedPaths };
+  })();
   const diffText = readCandidateDiff(candidateDir, gateResult.baseRefSha);
   const seed = randomBytes5(16).toString("hex");
   let prosecution = { ok: true, mode: "skipped", verdict: "skipped", model: null };
