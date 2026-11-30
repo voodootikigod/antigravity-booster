@@ -579,8 +579,18 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
 
       const htLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
       assert.match(htLog, /^test-cmd='?bwrap'? .*--unshare-net.*npm test.* base=main/);
+      assert.match(htLog, /\|\| exit 126/, 'sanitizePostRunWorktree post-trial purge must wrap hollow-test command');
       assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
     }
+
+    // Unexpected operational throw (e.g. non-directory TMPDIR during mkdtempSync) degrades to { ok: false, error }
+    const badTmpFile = join(isolatedTmp, 'not-a-dir');
+    writeFileSync(badTmpFile, 'file\n');
+    await withFakes({ TMPDIR: badTmpFile, TMP: badTmpFile, TEMP: badTmpFile, AGB_SANDBOX_GATES: undefined }, async () => {
+      const degraded = await runHollowTest({ worktree, testCmd: 'npm test' });
+      assert.equal(degraded.ok, false);
+      assert.ok(degraded.error);
+    });
 
     const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-prosecute-ht-sbx-'));
     assert.deepEqual(leakedSbxDirs, [], 'sandbox temp dirs must be cleaned up');

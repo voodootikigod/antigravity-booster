@@ -24696,12 +24696,8 @@ async function runHollowTest({
   purgeRootNodeModules
 } = {}) {
   if (!testCmd) return { ok: false, error: "no gate test command configured \u2014 hollow-test skipped" };
-  const useSandbox = process.env.AGB_SANDBOX_GATES !== "0";
-  let hollowSandboxDir = null;
-  let shouldPurgeRootNm = false;
+  let effectiveTestCmd = testCmd;
   try {
-    shouldPurgeRootNm = purgeRootNodeModules ?? (Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
-    let effectiveTestCmd = testCmd;
     if (fastHollowTest !== false && worktree && Array.isArray(changedFiles2) && changedFiles2.length > 0 && isCompatibleNodeTestCmd(testCmd)) {
       const impact = deriveImpactedTests(changedFiles2, {
         repo: worktree,
@@ -24713,6 +24709,12 @@ async function runHollowTest({
         effectiveTestCmd = impact.testCmd;
       }
     }
+  } catch {
+  }
+  const useSandbox = process.env.AGB_SANDBOX_GATES !== "0";
+  const shouldPurgeRootNm = purgeRootNodeModules ?? (typeof worktree === "string" && Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
+  let hollowSandboxDir;
+  try {
     if (useSandbox) {
       hollowSandboxDir = mkdtempSync9(join39(tmpdir11(), "agb-prosecute-ht-sbx-"));
     }
