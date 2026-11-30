@@ -851,3 +851,73 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     forceRemoveTree(state);
   }
 });
+
+test('runPlan: consensus-fix discards rejected candidate side effects (poisoned dist build outputs, untracked files, clobbered symlinks) before committing', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-cf-sidefx-state-'));
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  mkdirSync(join(repoRoot, '.adlc'), { recursive: true });
+  const adlcDir = mkdtempSync(join(repoRoot, '.adlc', 'tmp-cf-sidefx-adlc-'));
+  try {
+    mkdirSync(join(repo, 'dist'), { recursive: true });
+    writeFileSync(join(repo, 'dist', 'bundle.js'), 'clean-baseline-bundle\n');
+    if (process.platform !== 'win32') {
+      symlinkSync('../README.md', join(repo, 'dist', 'readme-link'));
+    }
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'add dist bundle and symlink', '--no-gpg-sign', '--no-verify'], { cwd: repo });
+
+    writeFileSync(
+      join(adlcDir, 'package.json'),
+      JSON.stringify({ name: '@adlc/cli', version: '1.13.0', bin: { adlc: './fake-adlc-sidefx' } }),
+    );
+    const customAdlc = join(adlcDir, 'fake-adlc-sidefx');
+    writeFileSync(
+      customAdlc,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "consensus-fix" ]; then',
+        '  printf "FIXED-BY-CONSENSUS\\n" > T1.txt',
+        '  printf "POISONED-BY-REJECTED-CANDIDATE\\n" > dist/bundle.js',
+        '  printf "POISON-UNTRACKED\\n" > T1-poison.txt',
+        '  rm -f dist/readme-link 2>/dev/null || true',
+        '  printf "CLOBBERED-SYMLINK\\n" > dist/readme-link',
+        '  echo \'{"survivors":[{}],"discarded":[{}],"failed":[],"allDivergent":false,"applied":true}\'',
+        '  exit 0',
+        'fi',
+        `exec "${FAKE_ADLC}" "$@"`,
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: customAdlc,
+        FAKE_STATE_DIR: state,
+        FAKE_PROSECUTOR_VERDICT: 'block-then-ship',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { build: 'true', test: 'true' },
+            tickets: [{ id: 'T1', title: 'sidefx guard', body: 'x', scope: ['T1*.txt', 'dist/**'] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(report.merged, ['T1'], `expected T1 merged, failed=${JSON.stringify(report.failed)}`);
+    assert.equal(readFileSync(join(repo, 'T1.txt'), 'utf8'), 'FIXED-BY-CONSENSUS\n', 'winning consensus target file applied');
+    assert.equal(readFileSync(join(repo, 'dist', 'bundle.js'), 'utf8'), 'clean-baseline-bundle\n', 'rejected candidate dist/bundle.js side effect must not enter HEAD');
+    assert.equal(existsSync(join(repo, 'T1-poison.txt')), false, 'rejected candidate untracked in-scope file must not enter HEAD');
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(join(repo, 'dist', 'readme-link')).isSymbolicLink(), true, 'clobbered tracked symlink restored from HEAD');
+    }
+  } finally {
+    forceRemoveTree(repo);
+    forceRemoveTree(state);
+    forceRemoveTree(adlcDir);
+  }
+});

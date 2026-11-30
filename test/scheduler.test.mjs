@@ -3308,6 +3308,34 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
       forceRemoveTree(sha256Repo);
     }
 
+    // 3c. readLiveWorktreeDiff preserves tracked diffs in repos with an untouched baseline 160000 submodule gitlink,
+    //     while suppressing trackedDiff if a modified/unauthorized 160000 gitlink SHA is staged.
+    const submodRepo = mkdtempSync(join(tmpdir(), 'agb-r21-submod-'));
+    try {
+      execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: submodRepo });
+      writeFileSync(join(submodRepo, 'README.md'), 'submod-base\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: submodRepo });
+      const baselineSubSha = '1111111111111111111111111111111111111111';
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${baselineSubSha},vendor/ext-sub`], { cwd: submodRepo });
+      execFileSync('git', ['commit', '-qm', 'base with submodule', '--no-gpg-sign', '--no-verify'], { cwd: submodRepo });
+      const subWt = join(submodRepo, '.worktrees', 'agb-submod');
+      mkdirSync(subWt, { recursive: true });
+      const { gitDir: subGitDir } = setupAttemptGitDatabase(submodRepo, subWt, 'main');
+      writeFileSync(join(subWt, 'README.md'), 'submod-tracked-edit\n');
+      const okSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+      assert.match(okSubDiff, /\+submod-tracked-edit/, 'untouched baseline 160000 submodule gitlink must not suppress tracked diffs');
+
+      const rogueSubSha = '2222222222222222222222222222222222222222';
+      execFileSync('git', ['update-index', '--cacheinfo', `160000,${rogueSubSha},vendor/ext-sub`], { cwd: subWt });
+      const blockedSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+      assert.equal(blockedSubDiff, '', 'tampered 160000 submodule gitlink must fail verification and return empty live diff');
+    } finally {
+      forceRemoveTree(submodRepo);
+    }
+
     try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
     forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
     symlinkSync(hostDir, join(repo, '.worktrees', '.attempt_git'));

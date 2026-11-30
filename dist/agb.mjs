@@ -5732,6 +5732,26 @@ function cleanupAdlcInflightAndRestoreHead(worktreePath, { resetTrackedHead = fa
     }
     if (resetTrackedHead) {
       try {
+        git(
+          worktreePath,
+          "clean",
+          "-ffdx",
+          "-e",
+          "/.git",
+          "-e",
+          "/AGENTS.md",
+          "-e",
+          "/.adlc",
+          "-e",
+          "/.booster",
+          "-e",
+          "/.agb_home",
+          "-e",
+          "/node_modules"
+        );
+      } catch {
+      }
+      try {
         git(worktreePath, "checkout", "-f", "HEAD", "--", ".");
       } catch {
       }
@@ -5752,6 +5772,15 @@ function commitAll(worktree, message) {
     ":(exclude).agb_home",
     ":(exclude).agb_home/**"
   );
+  const staged = git(worktree, "diff", "--cached", "--name-only");
+  if (!staged.trim()) return false;
+  git(worktree, "-c", "user.name=agb-builder", "-c", "user.email=agb@local", "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", message);
+  return true;
+}
+function commitPaths(worktree, relPaths, message) {
+  const safePaths = [...new Set((relPaths ?? []).filter((p) => typeof p === "string" && p.length > 0 && !isAbsolute4(p) && !p.startsWith("..")))];
+  if (safePaths.length === 0) return false;
+  git(worktree, "add", "-A", "--", ...safePaths);
   const staged = git(worktree, "diff", "--cached", "--name-only");
   if (!staged.trim()) return false;
   git(worktree, "-c", "user.name=agb-builder", "-c", "user.email=agb@local", "commit", "--no-verify", "--no-gpg-sign", "--no-status", "-q", "-m", message);
@@ -23604,6 +23633,53 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
   if (!regularFiles.length) {
     return { ok: false, applied: false, error: "no regular non-symlink changed files to fix" };
   }
+  const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
+  const gWt = (...a) => execFileSync15(
+    "git",
+    [
+      "--no-replace-objects",
+      "-c",
+      `core.hooksPath=${NULL_HOOKS_PATH3}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
+      ...a
+    ],
+    { cwd: worktree, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  let hasCommittedHead = false;
+  try {
+    hasCommittedHead = Boolean(gWt("rev-parse", "--verify", "HEAD^{commit}").trim());
+  } catch {
+  }
+  const snapshotRegularFiles = () => {
+    const map = /* @__PURE__ */ new Map();
+    for (const rel of regularFiles) {
+      if (!isRegularNonSymlinkRelFile(realWt, rel)) return null;
+      const abs = resolve22(realWt, rel);
+      const st = lstatSync20(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+      map.set(rel, { buf: readFileSync29(abs), mode: st.mode & 511 });
+    }
+    return map;
+  };
+  const restoreRegularSnapshots = (snapMap) => {
+    if (!snapMap) return;
+    for (const [rel, entry] of snapMap.entries()) {
+      if (hasSymlinkAlongRelPath(realWt, rel)) continue;
+      const abs = resolve22(realWt, rel);
+      mkdirSync18(dirname21(abs), { recursive: true });
+      writeFileSync19(abs, entry.buf, { mode: entry.mode });
+    }
+  };
+  const initialSnapshots = snapshotRegularFiles();
+  if (!initialSnapshots) {
+    return { ok: false, applied: false, error: "unable to snapshot regular changed files before consensus-fix" };
+  }
+  let snapshotsToRestore = initialSnapshots;
   const sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
   const cfChildEnv = scrubLlmAdlcEnv(process.env);
   try {
@@ -23646,16 +23722,47 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
       return { ok: false, applied: false, error: res.error };
     }
     const parsed = res.parsed;
+    let applied = false;
+    let modifiedFiles = [];
+    if (parsed?.applied) {
+      const winnerSnapshots = snapshotRegularFiles();
+      if (!winnerSnapshots) {
+        return { ok: false, applied: false, error: "consensus-fix winner replaced target file with non-regular file" };
+      }
+      modifiedFiles = regularFiles.filter((rel) => !winnerSnapshots.get(rel).buf.equals(initialSnapshots.get(rel).buf));
+      if (modifiedFiles.length > 0) {
+        snapshotsToRestore = winnerSnapshots;
+        applied = true;
+      }
+    }
     return {
       ok: true,
-      applied: !!parsed.applied,
-      survivors: parsed.survivors?.length ?? 0,
+      applied,
+      modifiedFiles,
+      survivors: applied ? parsed.survivors?.length ?? 0 : 0,
       allDivergent: !!parsed.allDivergent
     };
   } finally {
     try {
-      purgeNestedGitAndRestoreWritePerms(worktree, { unlinkEscapingSymlinks: true });
+      purgeNestedGitAndRestoreWritePerms(worktree, {
+        unlinkEscapingSymlinks: true,
+        purgeAtomicTemps: true
+      });
     } catch {
+    }
+    if (hasCommittedHead) {
+      try {
+        gWt("clean", "-ffdx", ...CONSENSUS_ROOT_CLEAN_EXCLUDES);
+      } catch {
+      }
+      try {
+        gWt("checkout", "-f", "HEAD", "--", ".");
+      } catch {
+      }
+      try {
+        restoreRegularSnapshots(snapshotsToRestore);
+      } catch {
+      }
     }
     try {
       forceRemoveTree(sandboxTmpDir);
@@ -24233,7 +24340,7 @@ async function runDeterministicAutofixNode({
     };
   }
 }
-var RAILS_GUARD_TIMEOUT_MS, FLAIL_DETECTOR_TIMEOUT_MS, CONSENSUS_FIX_TIMEOUT_MS, GATE_MANIFEST_TIMEOUT_MS, NULL_HOOKS_PATH3, shellQuote, POST_HOLLOW_TRIAL_PURGE_SCRIPT, AUTOFIX_CLEAN_EXCLUDES;
+var RAILS_GUARD_TIMEOUT_MS, FLAIL_DETECTOR_TIMEOUT_MS, CONSENSUS_FIX_TIMEOUT_MS, GATE_MANIFEST_TIMEOUT_MS, NULL_HOOKS_PATH3, shellQuote, POST_HOLLOW_TRIAL_PURGE_SCRIPT, CONSENSUS_ROOT_CLEAN_EXCLUDES, AUTOFIX_CLEAN_EXCLUDES;
 var init_scheduler_verify = __esm({
   "lib/scheduler-verify.mjs"() {
     init_tickets2();
@@ -24290,6 +24397,20 @@ var init_scheduler_verify = __esm({
       "if(!ok){try{fs.unlinkSync(p);}catch{}if(fs.lstatSync(p,{throwIfNoEntry:false}))process.exit(126);}continue;}",
       'if(s.isDirectory())q.push({d:p,r:r?r+"/"+n:n,st:s});}}'
     ].join("");
+    CONSENSUS_ROOT_CLEAN_EXCLUDES = [
+      "-e",
+      "/.git",
+      "-e",
+      "/AGENTS.md",
+      "-e",
+      "/.adlc",
+      "-e",
+      "/.booster",
+      "-e",
+      "/.agb_home",
+      "-e",
+      "/node_modules"
+    ];
     AUTOFIX_CLEAN_EXCLUDES = Object.freeze([
       ":(exclude)AGENTS.md",
       ":(exclude).adlc",
@@ -36253,10 +36374,13 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
     let ignorecase = inferredRepoLayout?.ignorecase ?? null;
     let precomposeunicode = inferredRepoLayout?.precomposeunicode ?? null;
     let isSha256 = Boolean(inferredRepoLayout?.isSha256);
+    let pinnedBaseSha = null;
     try {
       const baseShaBuf = readSafeNoFollowBytes(join47(pinnedGitDir, "info", "agb-base-sha"), 256);
-      if (baseShaBuf && /^[0-9a-f]{64}$/i.test(baseShaBuf.toString("utf8").trim())) {
-        isSha256 = true;
+      const shaStr = baseShaBuf ? baseShaBuf.toString("utf8").trim() : "";
+      if (/^[0-9a-f]{40,64}$/i.test(shaStr)) {
+        pinnedBaseSha = shaStr;
+        if (shaStr.length === 64) isSha256 = true;
       }
     } catch {
     }
@@ -36409,7 +36533,51 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
         ],
         { cwd: realWorkTree, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
       );
-      hasStagedGitlink = stageOut.split("\0").some((rec) => rec.startsWith("160000 "));
+      let baselineGitlinks = null;
+      for (const rec of stageOut.split("\0")) {
+        if (!rec.startsWith("160000 ")) continue;
+        const tabIdx = rec.indexOf("	");
+        const metaParts = (tabIdx === -1 ? rec : rec.slice(0, tabIdx)).trim().split(/\s+/);
+        const stagedSha = metaParts[1] || "";
+        const stageNum = metaParts[2] || "";
+        const subPath = tabIdx === -1 ? "" : rec.slice(tabIdx + 1);
+        if (!subPath || stageNum !== "0" || !pinnedBaseSha) {
+          hasStagedGitlink = true;
+          break;
+        }
+        if (!baselineGitlinks) {
+          baselineGitlinks = /* @__PURE__ */ new Map();
+          const treeRaw = execFileSync19(
+            "git",
+            [
+              "-c",
+              `core.hooksPath=${NULL_HOOKS_PATH5}`,
+              "-c",
+              "core.fsmonitor=",
+              "-c",
+              "submodule.recurse=no",
+              "--git-dir",
+              tmpGitView,
+              "ls-tree",
+              "-r",
+              "-z",
+              pinnedBaseSha
+            ],
+            { cwd: realWorkTree, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: gitEnv }
+          );
+          for (const tRec of treeRaw.split("\0")) {
+            if (!tRec.startsWith("160000 ")) continue;
+            const tTab = tRec.indexOf("	");
+            if (tTab === -1) continue;
+            const tParts = tRec.slice(0, tTab).trim().split(/\s+/);
+            baselineGitlinks.set(tRec.slice(tTab + 1), tParts[2] || "");
+          }
+        }
+        if (baselineGitlinks.get(subPath) !== stagedSha) {
+          hasStagedGitlink = true;
+          break;
+        }
+      }
     } catch {
       hasStagedGitlink = true;
     }
@@ -38678,7 +38846,7 @@ ${JSON.stringify(blocking, null, 2)}`;
                           }
                           if (cfGitPointerOk) {
                             restoreWorktreeBaseRef();
-                            commitAll(worktree, `${t.id}: ${t.title} (consensus-fix)`);
+                            commitPaths(worktree, cf.modifiedFiles?.length ? cf.modifiedFiles : changed, `${t.id}: ${t.title} (consensus-fix)`);
                             const cfScope = verifyScopeAndAntiNoOp(repo, worktree, baseRefSha, t);
                             if (!cfScope.ok) {
                               safeResetToBase();
