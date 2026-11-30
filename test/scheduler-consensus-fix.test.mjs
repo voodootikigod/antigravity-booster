@@ -308,7 +308,7 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
       const inv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
       assert.match(
         inv,
-        /test-cmd=(?:'\/usr\/bin\/env' (?:'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'pytest'.*rails=(?:'\/usr\/bin\/env' (?:'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'ruff check' require-rails=true/,
+        /test-cmd=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'pytest'.*rails=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'ruff check' require-rails=true/,
       );
 
       // 6. On Linux without bwrap on PATH, runConsensusFix fails closed without invoking adlc consensus-fix
@@ -662,16 +662,18 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
     }
 
-    // 2b. Linux wrapConsensusGateCommand scrubs bwrap's own environment via /usr/bin/env -u so /proc/1/environ never leaks API keys
+    // 2b. Linux & Darwin wrapConsensusGateCommand scrub bwrap/sandbox-exec environment via /usr/bin/env -u (with attached -u<KEY> for leading-hyphen keys to defeat uutils -S splitting)
     const envWithCanarySecrets = {
       ...envNoOverlay,
       OPENAI_API_KEY: 'sk-leak-canary-r18',
       ANTHROPIC_API_KEY: 'ant-leak-canary-r18',
       GEMINI_API_KEY: 'gem-leak-canary-r18',
       'X-API-KEY': 'hdr-leak-canary-r18',
+      '-X-API-KEY': 'leading-hyphen-canary-r19',
+      '-S DUMMY_KEY /bin/echo ESCAPED_HOST_BWRAP': 'split-inject-canary-r19',
     };
     const procLeakWrap = wrapConsensusGateCommand(
-      'cat /proc/1/environ /proc/self/environ 2>/dev/null | tr "\\0" "\\n"',
+      'printf "INSIDE_OK\\n" && cat /proc/1/environ /proc/self/environ 2>/dev/null | tr "\\0" "\\n"',
       wt,
       {
         env: envWithCanarySecrets,
@@ -686,13 +688,31 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.equal(procLeakWrap.ok, true);
     assert.match(
       procLeakWrap.cmd,
-      /^'\/usr\/bin\/env' (?:'-u' '[^']+' )+'bwrap' /,
+      /^'\/usr\/bin\/env' (?:'-u-[^']*' |'-u' '[^']+' )+'bwrap' /,
       'Linux wrapConsensusGateCommand must scrub bwrap parent environment via leading /usr/bin/env -u',
     );
     assert.ok(procLeakWrap.cmd.includes("'-u' 'OPENAI_API_KEY'"));
     assert.ok(procLeakWrap.cmd.includes("'-u' 'ANTHROPIC_API_KEY'"));
     assert.ok(procLeakWrap.cmd.includes("'-u' 'GEMINI_API_KEY'"));
     assert.ok(procLeakWrap.cmd.includes("'-u' 'X-API-KEY'"));
+    assert.ok(procLeakWrap.cmd.includes("'-u-X-API-KEY'"), 'leading-hyphen key must use attached -u<KEY>');
+    assert.ok(
+      procLeakWrap.cmd.includes("'-u-S DUMMY_KEY /bin/echo ESCAPED_HOST_BWRAP'"),
+      '-S leading-hyphen key must use attached -u<KEY> so uutils env cannot split it',
+    );
+    const darwinHyphenSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r19-dhyphen-'));
+    try {
+      const darwinHyphenWrap = wrapConsensusGateCommand('true', wt, {
+        env: envWithCanarySecrets,
+        plat: 'darwin',
+        sandboxTmpDir: darwinHyphenSbx,
+      });
+      assert.equal(darwinHyphenWrap.ok, true);
+      assert.ok(darwinHyphenWrap.cmd.includes("'-u-X-API-KEY'"));
+      assert.ok(darwinHyphenWrap.cmd.includes("'-u-S DUMMY_KEY /bin/echo ESCAPED_HOST_BWRAP'"));
+    } finally {
+      forceRemoveTree(darwinHyphenSbx);
+    }
     if (canExecRealNoOverlayBwrap) {
       const procExec = spawnSync('/bin/sh', ['-c', procLeakWrap.cmd], {
         cwd: wt,
@@ -700,10 +720,14 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
         encoding: 'utf8',
       });
       assert.equal(procExec.status, 0, `real bwrap /proc/1/environ check failed: ${procExec.stderr ?? ''}`);
+      assert.ok(procExec.stdout.startsWith('INSIDE_OK\n'), `expected sandbox command to run inside bwrap, got: ${procExec.stdout.slice(0, 120)}`);
+      assert.equal(procExec.stdout.includes('ESCAPED_HOST_BWRAP'), false, '-S env key escaped host bwrap');
       assert.equal(procExec.stdout.includes('sk-leak-canary-r18'), false, '/proc/1/environ leaked OPENAI_API_KEY');
       assert.equal(procExec.stdout.includes('ant-leak-canary-r18'), false, '/proc/1/environ leaked ANTHROPIC_API_KEY');
       assert.equal(procExec.stdout.includes('gem-leak-canary-r18'), false, '/proc/1/environ leaked GEMINI_API_KEY');
       assert.equal(procExec.stdout.includes('hdr-leak-canary-r18'), false, '/proc/1/environ leaked X-API-KEY');
+      assert.equal(procExec.stdout.includes('leading-hyphen-canary-r19'), false, '/proc/1/environ leaked -X-API-KEY');
+      assert.equal(procExec.stdout.includes('split-inject-canary-r19'), false, '/proc/1/environ leaked -S key');
     }
 
     // 3. Darwin testCmd + railsCmd sharing the SAME sandboxTmpDir do NOT overwrite gate.sb,

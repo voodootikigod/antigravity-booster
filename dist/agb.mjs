@@ -23431,6 +23431,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   const protectHostWorktree = Boolean(sanitizePostRunWorktree || isolateWorktreeWrites);
   const enclosingRepoRoot = protectHostWorktree ? resolveEnclosingWorktreeRepoRoot(realWorktree) : null;
   const unsetKeys = Object.keys(env).filter((k) => k.length > 0 && !/[\0=]/.test(k) && isSensitiveGateEnvKey(k));
+  const envScrubArgs = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => k.startsWith("-") ? [`-u${k}`] : ["-u", k])] : [];
   const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)} || exit 126; exit $__agb_rc` : sandboxCmd;
   if (plat === "darwin") {
     const defaultProfile = join38(sandboxTmpDir, "gate.sb");
@@ -23490,7 +23491,6 @@ function wrapConsensusGateCommand(cmd2, worktree, {
 ${denyHoldouts}
 ${extraDenies.join("\n")}
 `);
-    const envScrubArgs = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => ["-u", k])] : [];
     const sbCmd = ["sandbox-exec", "-f", profileFile, ...envScrubArgs, "/bin/sh", "-c", cmd2].map(shellQuote).join(" ");
     return { ok: true, cmd: withPostSanitize(sbCmd) };
   }
@@ -23577,8 +23577,7 @@ ${extraDenies.join("\n")}
   } else if (sbxRoArgs.length > 0) {
     preSepArgs = [...preSepArgs, ...sbxRoArgs];
   }
-  const envScrubPrefix = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => ["-u", k])] : [];
-  const quotedPre = [...envScrubPrefix, "bwrap", ...preSepArgs, ...bwrapUnsetArgs, ...tmpfsMasks].map(shellQuote);
+  const quotedPre = [...envScrubArgs, "bwrap", ...preSepArgs, ...bwrapUnsetArgs, ...tmpfsMasks].map(shellQuote);
   if (fdRedirectToken) quotedPre.push(fdRedirectToken);
   const bwCmd = [...quotedPre, ...baseBwrap.slice(sepIdx).map(shellQuote)].join(" ");
   return {
@@ -35420,7 +35419,21 @@ function setupAttemptGitDatabase(repo, worktreePath, baseRef) {
     }
   }
   mkdirSync25(gitDir, { mode: 448 });
-  execFileSync19("git", ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "init", "-q", "--bare", "--template=", "-b", "candidate", gitDir], { env: gitEnv });
+  const initArgs = [
+    "-c",
+    `core.hooksPath=${NULL_HOOKS_PATH5}`,
+    "-c",
+    "core.fsmonitor=",
+    "init",
+    "-q",
+    "--bare",
+    "--template=",
+    ...baseSha.length === 64 ? ["--object-format=sha256"] : [],
+    "-b",
+    "candidate",
+    gitDir
+  ];
+  execFileSync19("git", initArgs, { env: gitEnv });
   const altDir = join47(gitDir, "objects", "info");
   mkdirSync25(altDir, { recursive: true });
   writeFileSync26(join47(altDir, "alternates"), join47(getGitCommonDir(repo), "objects") + "\n");
@@ -36155,16 +36168,73 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
     mkdirSync25(join47(tmpGitView, "objects", "info"), { recursive: true, mode: 448 });
     mkdirSync25(join47(tmpGitView, "refs", "heads"), { recursive: true, mode: 448 });
     writeFileSync26(join47(tmpGitView, "HEAD"), "ref: refs/heads/candidate\n", { mode: 384 });
-    writeFileSync26(
-      join47(tmpGitView, "config"),
-      `[core]
-	repositoryformatversion = 0
-	filemode = true
-	bare = false
-	hooksPath = ${NULL_HOOKS_PATH5}
-`,
-      { mode: 384 }
-    );
+    const parseBoolCfg = (v) => {
+      if (v === "true" || v === "yes" || v === "on" || v === "1") return "true";
+      if (v === "false" || v === "no" || v === "off" || v === "0") return "false";
+      return null;
+    };
+    const defaultPosixMode = process.platform === "win32" ? "false" : "true";
+    let filemode = defaultPosixMode;
+    let symlinks = defaultPosixMode;
+    let ignorecase = null;
+    let precomposeunicode = null;
+    let isSha256 = false;
+    try {
+      const baseShaBuf = readSafeNoFollowBytes(join47(pinnedGitDir, "info", "agb-base-sha"), 256);
+      if (baseShaBuf && /^[0-9a-f]{64}$/i.test(baseShaBuf.toString("utf8").trim())) {
+        isSha256 = true;
+      }
+    } catch {
+    }
+    try {
+      const cfgBuf = readSafeNoFollowBytes(join47(pinnedGitDir, "config"), 16 * 1024);
+      if (cfgBuf) {
+        const cfgSrcPath = join47(tmpGitView, "config.src");
+        writeFileSync26(cfgSrcPath, cfgBuf, { mode: 384 });
+        try {
+          const rawCfg = execFileSync19(
+            "git",
+            ["-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "config", "--file", cfgSrcPath, "--list", "-z"],
+            {
+              encoding: "utf8",
+              env: {
+                ...sanitizedGitEnv(),
+                GIT_NO_REPLACE_OBJECTS: "yes",
+                GIT_CONFIG_SYSTEM: NULL_HOOKS_PATH5,
+                GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH5
+              }
+            }
+          );
+          for (const rec of rawCfg.split("\0")) {
+            if (!rec) continue;
+            const nlIdx = rec.indexOf("\n");
+            const k = (nlIdx === -1 ? rec : rec.slice(0, nlIdx)).trim().toLowerCase();
+            const val = (nlIdx === -1 ? "true" : rec.slice(nlIdx + 1)).trim().toLowerCase();
+            if (k === "core.filemode") filemode = parseBoolCfg(val) ?? filemode;
+            else if (k === "core.symlinks") symlinks = parseBoolCfg(val) ?? symlinks;
+            else if (k === "core.ignorecase") ignorecase = parseBoolCfg(val) ?? ignorecase;
+            else if (k === "core.precomposeunicode") precomposeunicode = parseBoolCfg(val) ?? precomposeunicode;
+            else if (k === "extensions.objectformat" && val === "sha256") isSha256 = true;
+          }
+        } finally {
+          rmSync20(cfgSrcPath, { force: true });
+        }
+      }
+    } catch {
+    }
+    const synthesizedConfigLines = [
+      "[core]",
+      `	repositoryformatversion = ${isSha256 ? "1" : "0"}`,
+      `	filemode = ${filemode}`,
+      `	symlinks = ${symlinks}`,
+      ...ignorecase !== null ? [`	ignorecase = ${ignorecase}`] : [],
+      ...precomposeunicode !== null ? [`	precomposeunicode = ${precomposeunicode}`] : [],
+      "	bare = false",
+      `	hooksPath = ${NULL_HOOKS_PATH5}`,
+      ...isSha256 ? ["[extensions]", "	objectformat = sha256"] : []
+    ];
+    writeFileSync26(join47(tmpGitView, "config"), `${synthesizedConfigLines.join("\n")}
+`, { mode: 384 });
     const pinnedObjDir = join47(pinnedGitDir, "objects");
     const pinnedObjSt = lstatSync27(pinnedObjDir, { throwIfNoEntry: false });
     if (!pinnedObjSt || pinnedObjSt.isSymbolicLink() || !pinnedObjSt.isDirectory()) return "";

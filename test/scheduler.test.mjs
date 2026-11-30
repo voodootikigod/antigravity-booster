@@ -3251,6 +3251,54 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     assert.doesNotMatch(liveDiff, /TOP_SECRET_HOST_DATA/, 'symlinked, hardlinked, and symlinked-parent untracked files excluded');
     assert.equal(liveTmpAfter, liveTmpBefore, 'agb-live-diff-* temp view cleaned up');
 
+    // 3b. readLiveWorktreeDiff respects core.filemode=false / core.symlinks=false (Windows worktrees) and SHA-256 objectformat
+    const winSimRepo = mkdtempSync(join(tmpdir(), 'agb-r19-winsim-'));
+    const sha256Repo = mkdtempSync(join(tmpdir(), 'agb-r19-sha256-'));
+    try {
+      execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: winSimRepo });
+      writeFileSync(join(winSimRepo, 'script.sh'), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+      if (process.platform !== 'win32') {
+        symlinkSync('script.sh', join(winSimRepo, 'link.sh'));
+      }
+      execFileSync('git', ['add', '-A'], { cwd: winSimRepo });
+      execFileSync('git', ['commit', '-qm', 'exec and symlink', '--no-gpg-sign', '--no-verify'], { cwd: winSimRepo });
+      const winWt = join(winSimRepo, '.worktrees', 'agb-winsim');
+      mkdirSync(winWt, { recursive: true });
+      const { baseSha: winBaseSha, gitDir: winGitDir } = setupAttemptGitDatabase(winSimRepo, winWt, 'main');
+      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.filemode', 'false']);
+      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.symlinks', 'false']);
+      execFileSync('git', ['--git-dir', winGitDir, 'config', 'core.ignorecase', 'true']);
+      resetToBase(winWt, winBaseSha);
+      chmodSync(join(winWt, 'script.sh'), 0o644);
+      if (process.platform !== 'win32') {
+        rmSync(join(winWt, 'link.sh'), { force: true });
+        writeFileSync(join(winWt, 'link.sh'), 'script.sh', { mode: 0o644 });
+      }
+      const cleanWinDiff = readLiveWorktreeDiff(winWt, 'main', winGitDir);
+      assert.equal(cleanWinDiff, '', 'core.filemode=false and core.symlinks=false must suppress phantom mode/typechange diffs');
+
+      execFileSync('git', ['init', '-q', '--template=', '--object-format=sha256', '-b', 'main'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: sha256Repo });
+      writeFileSync(join(sha256Repo, 'README.md'), 'sha256-base\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: sha256Repo });
+      execFileSync('git', ['commit', '-qm', 'sha256 init', '--no-gpg-sign', '--no-verify'], { cwd: sha256Repo });
+      const shaWt = join(sha256Repo, '.worktrees', 'agb-sha256');
+      mkdirSync(shaWt, { recursive: true });
+      const { baseSha: shaBase, gitDir: shaGitDir } = setupAttemptGitDatabase(sha256Repo, shaWt, 'main');
+      assert.equal(shaBase.length, 64, 'expected 64-hex SHA-256 commit');
+      writeFileSync(join(shaWt, 'README.md'), 'sha256-edited\n');
+      const shaDiff = readLiveWorktreeDiff(shaWt, 'main', shaGitDir);
+      assert.match(shaDiff, /\+sha256-edited/, 'readLiveWorktreeDiff must preserve tracked diffs in SHA-256 repositories');
+    } finally {
+      forceRemoveTree(winSimRepo);
+      forceRemoveTree(sha256Repo);
+    }
+
     try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
     forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
     symlinkSync(hostDir, join(repo, '.worktrees', '.attempt_git'));
