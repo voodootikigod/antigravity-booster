@@ -94,7 +94,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     writeFileSync(join(wt, '.git'), `gitdir: ${gitDb}\n`);
     writeFileSync(join(wt, 'tracked.mjs'), 'export const v = 1;\n');
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: wt, stdio: 'ignore' });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-m', 'init'], { cwd: wt, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '--no-verify', '-m', 'init'], { cwd: wt, stdio: 'ignore' });
 
     // Plant spoofed root node_modules (.agb-materialized) + inflight + atomic temp + dirty tracked file + escaping symlink
     mkdirSync(join(wt, 'node_modules', 'typescript'), { recursive: true });
@@ -125,7 +125,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     execFileSync('git', ['init', '-b', 'main', standalone], { stdio: 'ignore' });
     writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = 1;\n');
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: standalone, stdio: 'ignore' });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-m', 'init'], { cwd: standalone, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '--no-verify', '-m', 'init'], { cwd: standalone, stdio: 'ignore' });
     writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = "uncommitted-user-edit";\n');
     writeFileSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json'), '{"version":2,"conflict":true}\n');
     writeFileSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');

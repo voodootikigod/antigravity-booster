@@ -265,6 +265,7 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
     assert.match(missingDir.error, /gate sandbox unavailable/);
 
     // 3. Darwin wraps with sandbox-exec + Seatbelt profile and POSIX single-quote escaping
+    const realUnitSbxDir = realpathSync(sbxDir);
     const darwin = wrapConsensusGateCommand("echo 'hi'", repo, {
       env: envWithBwrap,
       plat: 'darwin',
@@ -272,9 +273,13 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
     });
     assert.equal(darwin.ok, true);
     assert.match(darwin.cmd, /^'sandbox-exec' '-f' '.*\/gate\.sb' '\/bin\/sh' '-c' 'echo '\\''hi'\\'''$/);
-    assert.match(readFileSync(join(sbxDir, 'gate.sb'), 'utf8'), /\(version 1\)/);
+    const unitDarwinSb = readFileSync(join(sbxDir, 'gate.sb'), 'utf8');
+    assert.match(unitDarwinSb, /\(version 1\)/);
+    const unitAllowIdx = unitDarwinSb.indexOf('(allow file-write*');
+    const unitDenySbxIdx = unitDarwinSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realUnitSbxDir)}))`);
+    assert.ok(unitAllowIdx !== -1 && unitDenySbxIdx > unitAllowIdx, 'darwin gate.sb must deny writes to sandboxTmpDir after tmpdir allow');
 
-    // 4. Linux wraps with bwrap + empty-ro dir and POSIX single-quote escaping
+    // 4. Linux wraps with bwrap + empty-ro dir + sandboxTmpDir ro-bind and POSIX single-quote escaping
     const linux = wrapConsensusGateCommand("echo 'hi'", repo, {
       env: envWithBwrap,
       plat: 'linux',
@@ -283,6 +288,7 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
     assert.equal(linux.ok, true);
     assert.ok(existsSync(join(sbxDir, 'empty-ro')));
     assert.match(linux.cmd, /^'bwrap' '--unshare-net'.*'--' '\/bin\/sh' '-c' 'echo '\\''hi'\\'''$/);
+    assert.ok(linux.cmd.includes(`'--ro-bind' '${realUnitSbxDir}' '${realUnitSbxDir}'`), 'non-isolated linux wrap must still ro-bind sandboxTmpDir');
 
     // 5. Sandboxed runConsensusFix passes OS-sandboxed --test-cmd and --rails to adlc consensus-fix
     const prevSbx = process.env.AGB_SANDBOX_GATES;
@@ -598,10 +604,12 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       isolateWorktreeWrites: true,
       protectFiles: ['sub/deep/untracked.mjs'],
     });
+    const realSbxDir = realpathSync(sbxDir);
     assert.equal(linuxTestWrap.ok, true);
     assert.ok(Buffer.byteLength(linuxTestWrap.cmd) < 4096, `expected O(1) command size < 4096, got ${Buffer.byteLength(linuxTestWrap.cmd)}`);
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realRepo}' '${realRepo}'`));
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}' '${realWt}'`));
+    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realSbxDir}' '${realSbxDir}'`));
     assert.ok(linuxTestWrap.cmd.includes(`'--tmpfs' '${realWt}/.adlc'`));
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}/.adlc/config.json' '${realWt}/.adlc/config.json'`));
     if (canExecRealNoOverlayBwrap) {
@@ -627,6 +635,7 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     });
     assert.equal(linuxRailsWrap.ok, true);
     assert.ok(Buffer.byteLength(linuxRailsWrap.cmd) < 4096, `expected --args 9 spill < 4096 bytes, got ${Buffer.byteLength(linuxRailsWrap.cmd)}`);
+    assert.ok(linuxRailsWrap.cmd.includes(`'--ro-bind' '${realSbxDir}' '${realSbxDir}'`));
     assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c'/);
     if (canExecRealNoOverlayBwrap) {
       const pinsFile = readdirSync(sbxDir).find((n) => n.startsWith('bwrap-pins-'));
@@ -675,10 +684,13 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       const sbFiles = readdirSync(sharedDarwinSbx).filter((n) => n.endsWith('.sb'));
       assert.equal(sbFiles.length, 2, `expected 2 distinct .sb profiles in shared sandboxTmpDir, got ${JSON.stringify(sbFiles)}`);
 
+      const realSharedDarwinSbx = realpathSync(sharedDarwinSbx);
       const testSb = readFileSync(join(sharedDarwinSbx, 'gate.sb'), 'utf8');
       const denyRepoIdx = testSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realRepo)}))`);
       const allowWtIdx = testSb.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realWt)}))`);
+      const denyTestSbxIdx = testSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realSharedDarwinSbx)}))`);
       assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo deny must precede worktree re-allow');
+      assert.ok(denyTestSbxIdx > allowWtIdx, 'testSb must deny writes to sharedDarwinSbx after allow rules');
       assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub'))}))`));
       assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub', 'deep'))}))`));
       assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'deep', 'untracked.mjs'))}))`));
@@ -689,6 +701,9 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
 
       const secondSbName = sbFiles.find((n) => n !== 'gate.sb');
       const railsSb = readFileSync(join(sharedDarwinSbx, secondSbName), 'utf8');
+      const allowRailsWtIdx = railsSb.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realWt)}))`);
+      const denyRailsSbxIdx = railsSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realSharedDarwinSbx)}))`);
+      assert.ok(denyRailsSbxIdx > allowRailsWtIdx, 'railsSb must deny writes to sharedDarwinSbx after allow rules');
       assert.equal(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), false, 'rails build must allow writing dist/bundle.js');
       assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), 'rails build blocks unlinking dist/bundle.js');
       assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist'))}))`), 'rails build blocks renaming dist/');
@@ -733,9 +748,20 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       );
       const cfInv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
       assert.match(cfInv, /files=dist\/bundle\.js /, 'symlink paths must be filtered out of --files');
-      const sbxMatches = [...cfInv.matchAll(/agb-cf-sbx-[A-Za-z0-9_-]+(?:\/(?:test|rails))?/g)].map((m) => m[0]);
-      assert.ok(sbxMatches.length >= 2, 'both test-cmd and rails must reference agb-cf-sbx-*');
-      assert.equal(new Set(sbxMatches).size, 1, `test-cmd and rails must lock the exact same shared sandboxTmpDir: ${JSON.stringify(sbxMatches)}`);
+      const cfMatch = cfInv.match(/^test-cmd=(.*) files=dist\/bundle\.js rails=(.*) require-rails=true$/m);
+      assert.ok(cfMatch, `unexpected consensus-fix invocation format: ${cfInv}`);
+      const [, testCmdPart, railsCmdPart] = cfMatch;
+      if (process.platform === 'linux') {
+        const testRo = testCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
+        const railsRo = railsCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
+        assert.ok(testRo && railsRo, 'both test-cmd and rails must explicitly --ro-bind sandboxTmpDir on Linux');
+        assert.equal(testRo[1], railsRo[1], 'test-cmd and rails must --ro-bind the exact same shared sandboxTmpDir');
+      } else if (process.platform === 'darwin') {
+        const testSbDir = testCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate\.sb'/);
+        const railsSbDir = railsCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate-[0-9a-f-]+\.sb'/);
+        assert.ok(testSbDir && railsSbDir, 'test-cmd and rails must use distinct .sb files inside shared sandboxTmpDir');
+        assert.equal(testSbDir[1], railsSbDir[1], 'test-cmd and rails must share the exact same sandboxTmpDir');
+      }
       assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
       assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
     }
