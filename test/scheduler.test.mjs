@@ -3882,18 +3882,21 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
       { mode: 0o755 }
     );
 
+    const strikeCntFile = join(state, 'twins-builder-strikes');
     const customAgy = join(fakeSbxBin, 'custom-agy.mjs');
     writeFileSync(
       customAgy,
       [
         `#!${process.execPath}`,
-        'import { writeFileSync } from "node:fs";',
+        'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
         'import { spawnSync } from "node:child_process";',
         'const args = process.argv.slice(2);',
         'const pIdx = args.indexOf("--print") !== -1 ? args.indexOf("--print") : args.indexOf("-p");',
         'const prompt = pIdx !== -1 ? (args[pIdx + 1] ?? "") : "";',
         'if (prompt.includes("TICKET-DONE or TICKET-BLOCKED")) {',
-        '  writeFileSync("lib/pricing.mjs", "export const tier = \\"platinum\\";\\n");',
+        `  const n = (existsSync(${JSON.stringify(strikeCntFile)}) ? Number(readFileSync(${JSON.stringify(strikeCntFile)}, "utf8")) : 0) + 1;`,
+        `  writeFileSync(${JSON.stringify(strikeCntFile)}, String(n));`,
+        '  writeFileSync("lib/pricing.mjs", `export const tier = "platinum-s${n}";\\n`);',
         '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", exit_code: 0, conversation_id: "c-twins-1" } }) + "\\n");',
         '  process.exit(0);',
         '}',
@@ -3909,6 +3912,8 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
         AGB_AGY_BIN: customAgy,
         AGB_ADLC_BIN: FAKE_ADLC,
         FAKE_STATE_DIR: state,
+        FAKE_PROSECUTOR_VERDICT: 'block-then-ship',
+        FAKE_CONSENSUS_FIX_MODE: 'no-survivors',
         AGB_SANDBOX_GATES: '1',
         NODE_OPTIONS: '--zero-fill-buffers',
         ADLC_ADMIN_KEY: 'canary-scheduler-admin-secret',
@@ -3944,12 +3949,17 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
     assert.deepEqual(
       report.merged,
       ['T-SBX-TWINS'],
-      `expected sandboxed Digital Twin + autofix + hollow-test run to merge, got: ${JSON.stringify(report.failed)}`
+      `expected sandboxed Digital Twin + autofix + consensus-fix + hollow-test run to merge, got: ${JSON.stringify(report.failed)}`
     );
     const hollowInvocations = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
     assert.match(hollowInvocations, /PRICING_TWIN_URL=/);
     assert.match(hollowInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
     assert.doesNotMatch(hollowInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
+
+    const cfInvocations = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
+    assert.match(cfInvocations, /PRICING_TWIN_URL=/);
+    assert.match(cfInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
+    assert.doesNotMatch(cfInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
   } finally {
     try { forceRemoveTree(repo); } catch {}
     rmSync(state, { recursive: true, force: true });

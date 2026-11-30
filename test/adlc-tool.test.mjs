@@ -351,6 +351,7 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
     DATABASE_URL: 'postgres://u:p@host/db',
     LD_PRELOAD: '/tmp/evil.so',
     CUSTOM_SERVICE_PASSWORD: 'pw',
+    AGB_HOLDOUT_DIR: '/tmp/sealed-holdout-store',
     AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
     AGB_CUSTOM_FLAG: 'keep',
   };
@@ -362,6 +363,7 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
   assert.equal(isSensitiveGateEnvKey('ADLC_P4_ENFORCEMENT'), false);
   assert.equal(isSensitiveGateEnvKey('ADLC_ADMIN_KEY'), true);
   assert.equal(isSensitiveGateEnvKey('ADLC_MANIFEST_KEY'), true);
+  assert.equal(isSensitiveGateEnvKey('AGB_HOLDOUT_DIR'), true);
 
   const scrubbed = scrubDeterministicAdlcEnv(sampleEnv);
   assert.equal(scrubbed.PATH, '/usr/bin');
@@ -371,6 +373,7 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
   for (const k of [
     'OPENAI_API_KEY', 'GITHUB_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
     'ADLC_ADMIN_KEY', 'ADLC_MANIFEST_KEY', 'DATABASE_URL', 'LD_PRELOAD', 'CUSTOM_SERVICE_PASSWORD',
+    'AGB_HOLDOUT_DIR',
   ]) {
     assert.equal(scrubbed[k], undefined, `${k} must be scrubbed from 0-LLM ADLC env`);
   }
@@ -380,6 +383,7 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
   assert.equal(llmScrubbed.ADLC_ADMIN_KEY, undefined, 'consensus-fix must never inherit ADLC_ADMIN_KEY');
   assert.equal(llmScrubbed.ADLC_MANIFEST_KEY, undefined, 'consensus-fix must never inherit ADLC_MANIFEST_KEY');
   assert.equal(llmScrubbed.GITHUB_TOKEN, undefined, 'consensus-fix must never inherit GITHUB_TOKEN');
+  assert.equal(llmScrubbed.AGB_HOLDOUT_DIR, undefined, 'consensus-fix must never inherit AGB_HOLDOUT_DIR');
 
   const prevOpenAi = process.env.OPENAI_API_KEY;
   const prevAdmin = process.env.ADLC_ADMIN_KEY;

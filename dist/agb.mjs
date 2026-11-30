@@ -12013,8 +12013,8 @@ function writeLeaseHeartbeat(repo, leaseId, ownerToken, timestamp) {
   if (existsSync22(leasesDir)) {
     const realLeases = realpathSync6(leasesDir);
     const isWin = process.platform === "win32";
-    const sep14 = isWin ? "\\" : "/";
-    if (!realLeases.startsWith(realRepo + sep14) && realLeases !== realRepo) {
+    const sep15 = isWin ? "\\" : "/";
+    if (!realLeases.startsWith(realRepo + sep15) && realLeases !== realRepo) {
       throw new Error(`refusing to write lease heartbeat outside repository: ${realLeases}`);
     }
   }
@@ -12026,8 +12026,8 @@ function writeLeaseHeartbeat(repo, leaseId, ownerToken, timestamp) {
     }
     const realLeases = realpathSync6(leasesDir);
     const isWin = process.platform === "win32";
-    const sep14 = isWin ? "\\" : "/";
-    if (!realLeases.startsWith(realRepo + sep14) && realLeases !== realRepo) {
+    const sep15 = isWin ? "\\" : "/";
+    if (!realLeases.startsWith(realRepo + sep15) && realLeases !== realRepo) {
       throw new Error(`refusing to write lease heartbeat outside repository: ${realLeases}`);
     }
     safeWriteHeartbeatFile(primaryPath, { ownerToken, timestamp });
@@ -13811,7 +13811,7 @@ import { spawn as spawn2, execFileSync as execFileSync11 } from "node:child_proc
 import { mkdirSync as mkdirSync11, chmodSync as chmodSync5, existsSync as existsSync23, readFileSync as readFileSync21, writeFileSync as writeFileSync12, rmdirSync as rmdirSync2, unlinkSync as unlinkSync6, realpathSync as realpathSync7, openSync as openSync9, writeSync as writeSync4, closeSync as closeSync9, constants as constants5, rmSync as rmSync8, mkdtempSync as mkdtempSync5, lstatSync as lstatSync12, statSync as statSync6, symlinkSync as symlinkSync4, readdirSync as readdirSync10, copyFileSync as copyFileSync5, cpSync as cpSync3 } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { tmpdir as tmpdir6, homedir as homedir7 } from "node:os";
-import { basename as basename8, dirname as dirname17, join as join25, resolve as resolve12, relative as relative8, isAbsolute as isAbsolute7 } from "node:path";
+import { basename as basename8, dirname as dirname17, join as join25, resolve as resolve12, relative as relative8, isAbsolute as isAbsolute7, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import crypto4 from "node:crypto";
 function isChildUnreaped(child) {
@@ -14381,8 +14381,49 @@ function stageBuilderGeminiHome(cwd, userHome, platform4 = process.platform, opt
     repoRoot: opts?.repoRoot ?? worktreeDir
   });
 }
+function createReadonlyRuntimeScratch(prefix = "agb-ro-", userHome = resolveUserHome()) {
+  const baseHome = typeof userHome === "string" && userHome.trim() ? resolve12(userHome.trim()) : homedir7();
+  const homePreSt = lstatSync12(baseHome, { throwIfNoEntry: false });
+  if (homePreSt && (homePreSt.isSymbolicLink() || !homePreSt.isDirectory())) {
+    throw new Error(`Unsafe user home for readonly runtime scratch: ${baseHome}`);
+  }
+  if (!homePreSt) {
+    mkdirSync11(baseHome, { recursive: true, mode: 448 });
+  }
+  const realHome = realpathSync7(baseHome);
+  const adlcDir = join25(realHome, ".adlc");
+  const adlcPreSt = lstatSync12(adlcDir, { throwIfNoEntry: false });
+  if (adlcPreSt && (adlcPreSt.isSymbolicLink() || !adlcPreSt.isDirectory())) {
+    throw new Error(`Refusing symbolic link or non-directory at ${adlcDir}`);
+  }
+  mkdirSync11(adlcDir, { recursive: true, mode: 448 });
+  const adlcPostSt = lstatSync12(adlcDir, { throwIfNoEntry: false });
+  if (!adlcPostSt || adlcPostSt.isSymbolicLink() || !adlcPostSt.isDirectory() || realpathSync7(adlcDir) !== adlcDir) {
+    throw new Error(`Refusing unsafe .adlc directory at ${adlcDir}`);
+  }
+  const runtimeParent = join25(adlcDir, "readonly-runtime");
+  const rtPreSt = lstatSync12(runtimeParent, { throwIfNoEntry: false });
+  if (rtPreSt && (rtPreSt.isSymbolicLink() || !rtPreSt.isDirectory())) {
+    throw new Error(`Refusing symbolic link or non-directory at ${runtimeParent}`);
+  }
+  mkdirSync11(runtimeParent, { recursive: true, mode: 448 });
+  const rtPostSt = lstatSync12(runtimeParent, { throwIfNoEntry: false });
+  if (!rtPostSt || rtPostSt.isSymbolicLink() || !rtPostSt.isDirectory() || realpathSync7(runtimeParent) !== runtimeParent) {
+    throw new Error(`Refusing unsafe readonly-runtime directory at ${runtimeParent}`);
+  }
+  try {
+    chmodSync5(runtimeParent, 448);
+  } catch {
+  }
+  const dir = mkdtempSync5(join25(runtimeParent, prefix));
+  try {
+    chmodSync5(dir, 448);
+  } catch {
+  }
+  return dir;
+}
 function stageReadonlyGeminiHome(userHome, { platform: platform4 = process.platform, allowCodegraph = false, repoRoot = null } = {}) {
-  const root = mkdtempSync5(join25(tmpdir6(), "agb-ro-"));
+  const root = createReadonlyRuntimeScratch("agb-ro-", userHome);
   const agbHome = join25(root, ".agb_home");
   try {
     mkdirSync11(agbHome, { recursive: true, mode: 448 });
@@ -14398,7 +14439,7 @@ function stageReadonlyGeminiHome(userHome, { platform: platform4 = process.platf
     agbHome,
     cleanup: () => {
       try {
-        rmSync8(root, { recursive: true, force: true });
+        forceRemoveTree(root);
       } catch {
       }
     }
@@ -14551,8 +14592,8 @@ function buildSpawnEnv({
     spawnEnv.GIT_CONFIG_GLOBAL = isWin ? "NUL" : "/dev/null";
     try {
       const realNodeDir = dirname17(realpathSync7(process.execPath));
-      const sep14 = process.platform === "win32" ? ";" : ":";
-      const effectiveSep = platform4 === process.platform ? sep14 : isWin ? ";" : ":";
+      const sep15 = process.platform === "win32" ? ";" : ":";
+      const effectiveSep = platform4 === process.platform ? sep15 : isWin ? ";" : ":";
       if (isWin) {
         let mergedPath = "";
         for (const k of Object.keys(spawnEnv)) {
@@ -15416,17 +15457,34 @@ async function prepareBuilderContainment({
               if (existsSync23(ldp)) seatbeltHoldoutDenyPaths.add(realpathSync7(ldp));
             } catch {
             }
+            const rrp = join25(h, ".adlc", "readonly-runtime");
+            seatbeltHoldoutDenyPaths.add(rrp);
+            try {
+              if (existsSync23(rrp)) seatbeltHoldoutDenyPaths.add(realpathSync7(rrp));
+            } catch {
+            }
           }
         }
         seatbeltHoldoutDenyPaths.add(join25(allowedDir, ".booster"));
         seatbeltHoldoutDenyPaths.add(join25(realAllowedDir, ".booster"));
         const inferredEnclosingRepo = resolveCanonicalBuilderRepo(allowedDir, repo);
+        const enclosingRepoCandidates = /* @__PURE__ */ new Set();
         for (const rRoot of [effectiveRepoRoot, inferredEnclosingRepo]) {
           if (rRoot && !/[\r\n\0]/.test(rRoot)) {
-            seatbeltHoldoutDenyPaths.add(join25(resolve12(rRoot), ".booster"));
+            const absRepo = resolve12(rRoot);
+            seatbeltHoldoutDenyPaths.add(join25(absRepo, ".booster"));
+            seatbeltHoldoutDenyPaths.add(join25(absRepo, ".worktrees", ".agb_home_stash"));
+            if (absRepo !== allowedDir && absRepo !== realAllowedDir && (allowedDir.startsWith(absRepo + sep5) || realAllowedDir.startsWith(absRepo + sep5))) {
+              enclosingRepoCandidates.add(absRepo);
+            }
             try {
               if (existsSync23(rRoot)) {
-                seatbeltHoldoutDenyPaths.add(join25(realpathSync7(rRoot), ".booster"));
+                const realRepo = realpathSync7(rRoot);
+                seatbeltHoldoutDenyPaths.add(join25(realRepo, ".booster"));
+                seatbeltHoldoutDenyPaths.add(join25(realRepo, ".worktrees", ".agb_home_stash"));
+                if (realRepo !== allowedDir && realRepo !== realAllowedDir && (allowedDir.startsWith(realRepo + sep5) || realAllowedDir.startsWith(realRepo + sep5))) {
+                  enclosingRepoCandidates.add(realRepo);
+                }
               }
             } catch {
             }
@@ -15443,6 +15501,28 @@ async function prepareBuilderContainment({
         const extraHoldoutDenies = [...seatbeltHoldoutDenyPaths].filter((p) => !/[\r\n\0]/.test(p)).map((p) => `
 (deny file-read* (subpath "${escSbpl(p)}"))
 (deny file-write* (subpath "${escSbpl(p)}"))`).join("");
+        let seatbeltEnclosingRepoGuard = "";
+        if (enclosingRepoCandidates.size > 0) {
+          for (const encRepoPath of enclosingRepoCandidates) {
+            seatbeltEnclosingRepoGuard += `
+(deny file-write* (subpath "${escSbpl(encRepoPath)}"))`;
+          }
+          seatbeltEnclosingRepoGuard += `
+(allow file-write* (subpath "${escapedAllowedDir}"))
+(allow file-write* (subpath "${escapedRealAllowedDir}"))`;
+          const testStateDir = env?.FAKE_STATE_DIR || process.env.FAKE_STATE_DIR;
+          if (testStateDir && isTestExecution(effectiveEnv) && existsSync23(testStateDir) && !/[\r\n\0]/.test(testStateDir)) {
+            try {
+              const realTestStateDir = realpathSync7(testStateDir);
+              const rel = relative8(canonicalTmp, realTestStateDir);
+              if (!rel.startsWith("..") && !isAbsolute7(rel)) {
+                seatbeltEnclosingRepoGuard += `
+(allow file-write* (subpath "${escSbpl(realTestStateDir)}"))`;
+              }
+            } catch {
+            }
+          }
+        }
         const seatbeltProfile = `(version 1)
 (allow default)
 (deny file-write*)
@@ -15451,7 +15531,7 @@ async function prepareBuilderContainment({
 (allow file-write* (subpath "/private/tmp"))
 (allow file-write* (subpath "/tmp"))
 (allow file-write* (subpath "/private/var/folders"))
-(allow file-write* (subpath "${escapedCanonicalTmp}"))
+(allow file-write* (subpath "${escapedCanonicalTmp}"))${seatbeltEnclosingRepoGuard}
 (allow file-write* (regex #"^/dev/(null|zero|dtracehelper|tty|ptmx|ttys[0-9]+)"))${extraReadPaths}${extraGitPaths}
 (deny file-write* (subpath "${escapedAllowedDir}/node_modules"))
 (deny file-write* (subpath "${escapedRealAllowedDir}/node_modules"))
@@ -15592,13 +15672,23 @@ async function runAgy({
   let readonlyHome = null;
   let readonlyCleanup = null;
   if (!isBuilder && !workerTicket) {
-    const stagedRo = stageReadonlyGeminiHome(userHome, {
-      platform: platform4,
-      allowCodegraph,
-      repoRoot: effectiveRepoRoot
-    });
-    readonlyHome = stagedRo.agbHome;
-    readonlyCleanup = stagedRo.cleanup;
+    try {
+      const stagedRo = stageReadonlyGeminiHome(userHome, {
+        platform: platform4,
+        allowCodegraph,
+        repoRoot: effectiveRepoRoot
+      });
+      readonlyHome = stagedRo.agbHome;
+      readonlyCleanup = stagedRo.cleanup;
+    } catch (err) {
+      return {
+        ok: false,
+        output: "",
+        ms: 0,
+        error: `Readonly Gemini home staging failed: ${err?.message ?? err}`,
+        kind: "containment_unavailable"
+      };
+    }
   }
   try {
     return await new Promise((resolve46) => {
@@ -16469,7 +16559,7 @@ import {
   writeFileSync as writeFileSync13
 } from "node:fs";
 import { homedir as homedir8, tmpdir as tmpdir7 } from "node:os";
-import { isAbsolute as isAbsolute8, join as join26, relative as relative9, resolve as resolve13, sep as sep5 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join26, relative as relative9, resolve as resolve13, sep as sep6 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID as randomUUID6 } from "node:crypto";
 function lstatOrNull2(p) {
@@ -16644,11 +16734,11 @@ function resolveTwinRuntimeBase({ runtimeRoot = null, env = process.env, bundled
 }
 function assertNoSymlinksUnder(baseDir, targetDir) {
   const rel = relative9(baseDir, targetDir);
-  if (rel === ".." || rel.startsWith(`..${sep5}`) || isAbsolute8(rel)) {
+  if (rel === ".." || rel.startsWith(`..${sep6}`) || isAbsolute8(rel)) {
     throw new Error(`Twin runtime directory escapes base: ${targetDir}`);
   }
   let cur = baseDir;
-  for (const part of rel.split(sep5).filter(Boolean)) {
+  for (const part of rel.split(sep6).filter(Boolean)) {
     cur = join26(cur, part);
     if (lstatOrNull2(cur)?.isSymbolicLink()) throw symlinkError(cur);
   }
@@ -17027,7 +17117,7 @@ var init_twins = __esm({
 
 // lib/plan-integrity.mjs
 import { existsSync as existsSync25, lstatSync as lstatSync14, mkdirSync as mkdirSync13, chmodSync as chmodSync7, realpathSync as realpathSync8, writeFileSync as writeFileSync14, renameSync as renameSync6 } from "node:fs";
-import { basename as basename9, dirname as dirname18, isAbsolute as isAbsolute9, join as join27, posix as posix2, relative as relative10, resolve as resolve14, sep as sep6 } from "node:path";
+import { basename as basename9, dirname as dirname18, isAbsolute as isAbsolute9, join as join27, posix as posix2, relative as relative10, resolve as resolve14, sep as sep7 } from "node:path";
 import { createHash as createHash5, randomUUID as randomUUID7 } from "node:crypto";
 function isSafePathSegment(seg) {
   return typeof seg === "string" && SAFE_SEGMENT_RE.test(seg) && !seg.includes("..");
@@ -17062,7 +17152,7 @@ function sanitizeRemoteUrl(remote) {
   return trimmed2.replace(/\/\/[^/@\s]+@/, "//");
 }
 function isEscapingRelative(rel) {
-  return rel === ".." || rel.startsWith(`..${sep6}`) || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute9(rel);
+  return rel === ".." || rel.startsWith(`..${sep7}`) || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute9(rel);
 }
 function writeArtifactFileAtomically(dir, filename, content, { rootDir } = {}) {
   if (!isSafePathSegment(filename)) {
@@ -17101,12 +17191,12 @@ function writeArtifactFileAtomically(dir, filename, content, { rootDir } = {}) {
           if (!matched) {
             return { ok: false, path: null, error: `artifact directory escapes root: ${resolvedDir}` };
           }
-          relFromRoot = tail.join(sep6);
+          relFromRoot = tail.join(sep7);
         }
       }
       targetDir = relFromRoot ? join27(realRoot, relFromRoot) : realRoot;
       let cur = realRoot;
-      for (const seg of relFromRoot.split(sep6).filter(Boolean)) {
+      for (const seg of relFromRoot.split(sep7).filter(Boolean)) {
         cur = join27(cur, seg);
         try {
           const st = lstatSync14(cur);
@@ -19186,7 +19276,7 @@ var init_adlc_tool = __esm({
       "AGB_DEV_ALLOW_UNVERIFIED_PLUGIN",
       "ADLC_P4_ENFORCEMENT"
     ]);
-    SENSITIVE_ADLC_ENV_RE = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE|CERT|(?:_URL|_URI|_DSN)$|^(?:NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH)$/i;
+    SENSITIVE_ADLC_ENV_RE = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE|CERT|(?:_URL|_URI|_DSN)$|^(?:NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|AGB_HOLDOUT_DIR)$/i;
     ALLOWED_LLM_TOOL_ENV_KEYS = [
       "ANTHROPIC_API_KEY",
       "OPENAI_API_KEY",
@@ -20527,7 +20617,7 @@ var init_shape = __esm({
 // lib/test-impact.mjs
 import { execFileSync as execFileSync13 } from "node:child_process";
 import { existsSync as existsSync30, lstatSync as lstatSync16, readdirSync as readdirSync15, readFileSync as readFileSync25, realpathSync as realpathSync11 } from "node:fs";
-import { extname as extname3, join as join33, posix as posix5, relative as relative13, resolve as resolve18, sep as sep7 } from "node:path";
+import { extname as extname3, join as join33, posix as posix5, relative as relative13, resolve as resolve18, sep as sep8 } from "node:path";
 function isGlobalFallbackPath(relPath) {
   const norm = String(relPath || "").replace(/\\/g, "/").trim();
   return GLOBAL_FALLBACK_PATTERNS.some((re) => re.test(norm));
@@ -20599,7 +20689,7 @@ function isContainedValidTestFile(relPath, repoRoot, realTestRoot) {
     if (!existsSync30(full) || lstatSync16(full).isSymbolicLink()) return false;
     const realFull = realpathSync11(full);
     const relToTest = relative13(realTestRoot, realFull);
-    if (!relToTest || relToTest === ".." || relToTest.startsWith(`..${sep7}`) || relToTest.startsWith("../")) {
+    if (!relToTest || relToTest === ".." || relToTest.startsWith(`..${sep8}`) || relToTest.startsWith("../")) {
       return false;
     }
     return true;
@@ -21714,7 +21804,7 @@ import {
   writeFileSync as writeFileSync18
 } from "node:fs";
 import { homedir as homedir11, platform as platform2, tmpdir as tmpdir9 } from "node:os";
-import { basename as basename10, dirname as dirname20, isAbsolute as isAbsolute12, join as join37, relative as relative15, resolve as resolve21, sep as sep8 } from "node:path";
+import { basename as basename10, dirname as dirname20, isAbsolute as isAbsolute12, join as join37, relative as relative15, resolve as resolve21, sep as sep9 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID13 } from "node:crypto";
 function symlinkError2(targetPath) {
   const err = new Error(`Refusing to access symbolic link in holdout store: ${targetPath}`);
@@ -21741,11 +21831,11 @@ function assertNoSymlinkChain(baseDir, targetDir) {
   const resolvedBase = resolve21(baseDir);
   const resolvedTarget = resolve21(targetDir);
   const rel = relative15(resolvedBase, resolvedTarget);
-  if (rel === ".." || rel.startsWith(`..${sep8}`) || isAbsolute12(rel)) {
+  if (rel === ".." || rel.startsWith(`..${sep9}`) || isAbsolute12(rel)) {
     throw new Error(`Holdout target escapes base directory: ${resolvedTarget}`);
   }
   let cur = resolvedBase;
-  for (const part of rel.split(sep8).filter(Boolean)) {
+  for (const part of rel.split(sep9).filter(Boolean)) {
     cur = join37(cur, part);
     const st = lstatOrNull4(cur);
     if (st?.isSymbolicLink()) {
@@ -22690,7 +22780,7 @@ function resolveEnclosingRepoForGate(realCwd, repo) {
       if (existsSync34(realRepo)) realRepo = realpathSync13(realRepo);
     } catch {
     }
-    if (realCwd && realCwd !== realRepo && realCwd.startsWith(realRepo + sep8)) {
+    if (realCwd && realCwd !== realRepo && realCwd.startsWith(realRepo + sep9)) {
       return realRepo;
     }
   }
@@ -22702,7 +22792,7 @@ function resolveExternalGitDirsForGate(realCwd) {
     if (!p) return;
     try {
       const rp = realpathSync13(p);
-      if (rp === realCwd || rp.startsWith(realCwd + sep8) || realCwd.startsWith(rp + sep8)) return;
+      if (rp === realCwd || rp.startsWith(realCwd + sep9) || realCwd.startsWith(rp + sep9)) return;
       if (lstatOrNull4(rp)?.isDirectory()) dirs.add(rp);
     } catch {
     }
@@ -22741,10 +22831,10 @@ function resolveExternalGitDirsForGate(realCwd) {
   return [...dirs];
 }
 function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombstoneProcessEnv = false } = {}) {
-  const isTrustedKey = (k) => trustedEnvKeys instanceof Set && trustedEnvKeys.has(k);
+  const isTrustedKey = (k) => k.toUpperCase() !== "AGB_HOLDOUT_DIR" && trustedEnvKeys instanceof Set && trustedEnvKeys.has(k);
   const copy = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
+    if (isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
       if (tombstoneProcessEnv) copy[k] = void 0;
       continue;
     }
@@ -22760,7 +22850,7 @@ function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombsto
         }
         continue;
       }
-      if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
+      if (isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
         if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) copy[k] = void 0;
         continue;
       }
@@ -22786,6 +22876,26 @@ function collectHoldoutMaskDirs({
     } catch {
     }
   };
+  let realCwd = null;
+  if (cwd && typeof cwd === "string") {
+    realCwd = resolve21(cwd);
+    try {
+      if (existsSync34(realCwd)) realCwd = realpathSync13(realCwd);
+    } catch {
+    }
+    addWithReal(join37(cwd, ".booster"));
+  }
+  const effectiveRepo = repo ?? (realCwd ? resolveEnclosingRepoForGate(realCwd, null) : null);
+  let realEffectiveRepo = null;
+  if (effectiveRepo) {
+    realEffectiveRepo = resolve21(effectiveRepo);
+    try {
+      if (existsSync34(realEffectiveRepo)) realEffectiveRepo = realpathSync13(realEffectiveRepo);
+    } catch {
+    }
+    addWithReal(join37(effectiveRepo, ".booster"));
+    addWithReal(join37(effectiveRepo, ".worktrees", ".agb_home_stash"));
+  }
   const homes = /* @__PURE__ */ new Set([homedir11()]);
   if (!bundled && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim() && !/[\r\n\0]/.test(env.AGB_HOME_DIR)) {
     homes.add(resolve21(env.AGB_HOME_DIR.trim()));
@@ -22810,25 +22920,21 @@ function collectHoldoutMaskDirs({
       } catch {
       }
     }
+    const readonlyRuntimePath = join37(h, ".adlc", "readonly-runtime");
+    if (existsSync34(h) && !lstatOrNull4(h)?.isSymbolicLink() && h !== realCwd && h !== realEffectiveRepo && !lstatOrNull4(join37(h, ".adlc"))?.isSymbolicLink()) {
+      try {
+        if (!lstatOrNull4(readonlyRuntimePath)) {
+          mkdirSync17(readonlyRuntimePath, { recursive: true, mode: 448 });
+        }
+      } catch {
+      }
+    }
     addWithReal(holdoutPath);
     addWithReal(join37(h, ".adlc", "live-diff-tmp"));
+    addWithReal(readonlyRuntimePath);
   }
   if (!bundled && typeof env?.AGB_HOLDOUT_DIR === "string" && env.AGB_HOLDOUT_DIR.trim()) {
     addWithReal(env.AGB_HOLDOUT_DIR.trim());
-  }
-  let realCwd = null;
-  if (cwd && typeof cwd === "string") {
-    realCwd = resolve21(cwd);
-    try {
-      if (existsSync34(realCwd)) realCwd = realpathSync13(realCwd);
-    } catch {
-    }
-    addWithReal(join37(cwd, ".booster"));
-  }
-  const effectiveRepo = repo ?? (realCwd ? resolveEnclosingRepoForGate(realCwd, null) : null);
-  if (effectiveRepo) {
-    addWithReal(join37(effectiveRepo, ".booster"));
-    addWithReal(join37(effectiveRepo, ".worktrees", ".agb_home_stash"));
   }
   return [...dirs];
 }
@@ -23030,7 +23136,7 @@ import { chmodSync as chmodSync9, existsSync as existsSync35, lstatSync as lstat
 import { execFileSync as execFileSync15, spawnSync as spawnSync7 } from "node:child_process";
 import crypto5 from "node:crypto";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
-import path2, { basename as basename11, dirname as dirname21, isAbsolute as isAbsolute13, join as join38, resolve as resolve22, sep as sep9 } from "node:path";
+import path2, { basename as basename11, dirname as dirname21, isAbsolute as isAbsolute13, join as join38, resolve as resolve22, sep as sep10 } from "node:path";
 function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commitUnstaged = true } = {}) {
   const nestedGit = findNestedWorktreeGitEntry(worktreePath);
   if (nestedGit) {
@@ -23397,12 +23503,12 @@ async function checkFlailDetector({ logFile, scope, adlcBin, cwd }) {
   let targetFile = logFile;
   if (logFile.endsWith(".jsonl")) {
     const { readFileSync: readFileSync49, writeFileSync: writeFileSync35 } = await import("node:fs");
-    const { tmpdir: tmpdir19 } = await import("node:os");
-    const { join: join61 } = await import("node:path");
+    const { tmpdir: tmpdir17 } = await import("node:os");
+    const { join: join60 } = await import("node:path");
     const { randomUUID: randomUUID21 } = await import("node:crypto");
     try {
       const lines = readFileSync49(logFile, "utf8").trim().split("\n").filter(Boolean);
-      targetFile = join61(tmpdir19(), `flail-${randomUUID21()}.log`);
+      targetFile = join60(tmpdir17(), `flail-${randomUUID21()}.log`);
       tmpDirToClean = targetFile;
       let legacyContent = "";
       for (const line of lines) {
@@ -23480,7 +23586,7 @@ function isRegularNonSymlinkRelFile(realWorktree, rel) {
     let cur = realWorktree;
     for (let i = 0; i < parts.length; i += 1) {
       cur = join38(cur, parts[i]);
-      if (cur === realWorktree || !cur.startsWith(realWorktree + sep9)) return false;
+      if (cur === realWorktree || !cur.startsWith(realWorktree + sep10)) return false;
       const st = lstatSync20(cur, { throwIfNoEntry: false });
       if (!st || st.isSymbolicLink()) return false;
       if (i < parts.length - 1 && !st.isDirectory()) return false;
@@ -23524,18 +23630,18 @@ function listProtectedWorktreeFiles(realWorktree, extraRelFiles = [], { includeT
     if (!rel || typeof rel !== "string" || isAbsolute13(rel) || rel.includes("\\")) return;
     if (typeof filterRel === "function" && !filterRel(rel)) return;
     const candidate = resolve22(realWorktree, rel);
-    if (candidate === realWorktree || !candidate.startsWith(realWorktree + sep9)) return;
+    if (candidate === realWorktree || !candidate.startsWith(realWorktree + sep10)) return;
     try {
       const st = lstatSync20(candidate);
       if (st.isSymbolicLink()) {
         if (!includeSymlinks) return;
         const realParent = realpathSync14(dirname21(candidate));
-        if (realParent === realWorktree || realParent.startsWith(realWorktree + sep9)) {
+        if (realParent === realWorktree || realParent.startsWith(realWorktree + sep10)) {
           out.add(join38(realParent, basename11(candidate)));
         }
         try {
           const realTarget = realpathSync14(candidate);
-          if (realTarget.startsWith(realWorktree + sep9) && lstatSync20(realTarget).isFile()) {
+          if (realTarget.startsWith(realWorktree + sep10) && lstatSync20(realTarget).isFile()) {
             out.add(realTarget);
           }
         } catch {
@@ -23544,7 +23650,7 @@ function listProtectedWorktreeFiles(realWorktree, extraRelFiles = [], { includeT
       }
       if (!st.isFile()) return;
       const realCand = realpathSync14(candidate);
-      if (realCand.startsWith(realWorktree + sep9)) out.add(realCand);
+      if (realCand.startsWith(realWorktree + sep10)) out.add(realCand);
     } catch {
     }
   };
@@ -23562,7 +23668,7 @@ function collectStrictWorktreeAncestors(realWorktree, absFiles) {
   const dirs = /* @__PURE__ */ new Set();
   for (const f of absFiles) {
     let cur = dirname21(f);
-    while (cur && cur !== realWorktree && cur.startsWith(realWorktree + sep9)) {
+    while (cur && cur !== realWorktree && cur.startsWith(realWorktree + sep10)) {
       dirs.add(cur);
       const next = dirname21(cur);
       if (next === cur) break;
@@ -23576,7 +23682,7 @@ function resolveEnclosingWorktreeRepoRoot(realWorktree) {
   const repoRoot = dirname21(dirname21(realWorktree));
   try {
     const rp = realpathSync14(repoRoot);
-    if (lstatSync20(rp).isDirectory() && realWorktree.startsWith(rp + sep9)) return rp;
+    if (lstatSync20(rp).isDirectory() && realWorktree.startsWith(rp + sep10)) return rp;
   } catch {
   }
   return null;
@@ -23587,7 +23693,7 @@ function resolveExternalWorktreeReadOnlyDirs(realWorktree) {
     if (!p) return false;
     try {
       const rp = realpathSync14(p);
-      if (rp === realWorktree || rp.startsWith(realWorktree + sep9) || realWorktree.startsWith(rp + sep9)) {
+      if (rp === realWorktree || rp.startsWith(realWorktree + sep10) || realWorktree.startsWith(rp + sep10)) {
         return false;
       }
       if (lstatSync20(rp).isDirectory()) {
@@ -23755,14 +23861,20 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   protectFiles = [],
   railGlobs = []
 } = {}) {
-  if (env.AGB_SANDBOX_GATES === "0") return { ok: true, cmd: cmd2 };
-  if (!sandboxTmpDir || !isGateSandboxAvailableForPlatform(env, plat)) {
-    return { ok: false, error: `consensus-fix skipped: gate sandbox unavailable on ${plat}` };
-  }
   let realWorktree = resolve22(worktree);
   try {
     realWorktree = realpathSync14(worktree);
   } catch {
+  }
+  const unsetKeys = Object.keys(env).filter((k) => k.length > 0 && !/[\0=]/.test(k) && isSensitiveGateEnvKey(k));
+  const envScrubArgs = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => k.startsWith("-") ? [`-u${k}`] : ["-u", k])] : [];
+  const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)} || exit 126; exit $__agb_rc` : sandboxCmd;
+  if (env.AGB_SANDBOX_GATES === "0") {
+    const unsandboxedCmd = plat !== "win32" && envScrubArgs.length > 0 ? [...envScrubArgs, "/bin/sh", "-c", cmd2].map(shellQuote).join(" ") : cmd2;
+    return { ok: true, cmd: withPostSanitize(unsandboxedCmd) };
+  }
+  if (!sandboxTmpDir || !isGateSandboxAvailableForPlatform(env, plat)) {
+    return { ok: false, error: `consensus-fix skipped: gate sandbox unavailable on ${plat}` };
   }
   let realSandboxTmpDir = resolve22(sandboxTmpDir);
   try {
@@ -23773,28 +23885,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   const detectedEnclosingRepo = resolveEnclosingWorktreeRepoRoot(realWorktree);
   const enclosingRepoRoot = protectHostWorktree ? detectedEnclosingRepo : null;
   const maskRepoRoot = repo ?? detectedEnclosingRepo;
-  const maskDirSet = new Set(collectHoldoutMaskDirs({ cwd: worktree, repo: maskRepoRoot, env }));
-  const maskHomes = /* @__PURE__ */ new Set([homedir12()]);
-  if (!IS_BUNDLED2 && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim() && !/[\r\n\0]/.test(env.AGB_HOME_DIR)) {
-    maskHomes.add(resolve22(env.AGB_HOME_DIR.trim()));
-  }
-  if (typeof env?.HOME === "string" && env.HOME.trim() && !/[\r\n\0]/.test(env.HOME)) {
-    maskHomes.add(resolve22(env.HOME.trim()));
-  }
-  for (const mh of maskHomes) {
-    const ldp = join38(mh, ".adlc", "live-diff-tmp");
-    if (!/[\r\n\0]/.test(ldp)) {
-      maskDirSet.add(ldp);
-      try {
-        if (existsSync35(ldp)) maskDirSet.add(realpathSync14(ldp));
-      } catch {
-      }
-    }
-  }
-  const maskDirs = [...maskDirSet];
-  const unsetKeys = Object.keys(env).filter((k) => k.length > 0 && !/[\0=]/.test(k) && isSensitiveGateEnvKey(k));
-  const envScrubArgs = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => k.startsWith("-") ? [`-u${k}`] : ["-u", k])] : [];
-  const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)} || exit 126; exit $__agb_rc` : sandboxCmd;
+  const maskDirs = collectHoldoutMaskDirs({ cwd: worktree, repo: maskRepoRoot, env });
   if (plat === "darwin") {
     const defaultProfile = join38(realSandboxTmpDir, "gate.sb");
     const profileFile = existsSync35(defaultProfile) ? join38(realSandboxTmpDir, `gate-${crypto5.randomUUID()}.sb`) : defaultProfile;
@@ -25061,7 +25152,7 @@ async function prepareProsecutionPrecheck({
   let blastRadius;
   let contextPack;
   try {
-    const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = mkdtempSync9(join39(tmpdir11(), "agb-prosecute-norepo-"));
+    const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = createReadonlyRuntimeScratch("agb-prosecute-norepo-");
     const effectiveRootRepo = hasTargetRepo ? rootRepo ?? worktree : effectiveWorktree;
     const scope = Array.isArray(ticket?.scope) ? ticket.scope : [];
     const contextTag = seed ? deriveDeterministicFenceTag(seed, `callers:${diffText}`) : void 0;
@@ -29020,7 +29111,7 @@ var init_escape = __esm({
 });
 
 // node_modules/minimatch/dist/esm/index.js
-var import_brace_expansion, minimatch, starDotExtRE, starDotExtTest, starDotExtTestDot, starDotExtTestNocase, starDotExtTestNocaseDot, starDotStarRE, starDotStarTest, starDotStarTestDot, dotStarRE, dotStarTest, starRE, starTest, starTestDot, qmarksRE, qmarksTestNocase, qmarksTestNocaseDot, qmarksTestDot, qmarksTest, qmarksTestNoExt, qmarksTestNoExtDot, defaultPlatform, path3, sep10, GLOBSTAR, qmark2, star2, twoStarDot, twoStarNoDot, filter, ext, defaults, braceExpand, makeRe, match, globMagic, regExpEscape2, Minimatch;
+var import_brace_expansion, minimatch, starDotExtRE, starDotExtTest, starDotExtTestDot, starDotExtTestNocase, starDotExtTestNocaseDot, starDotStarRE, starDotStarTest, starDotStarTestDot, dotStarRE, dotStarTest, starRE, starTest, starTestDot, qmarksRE, qmarksTestNocase, qmarksTestNocaseDot, qmarksTestDot, qmarksTest, qmarksTestNoExt, qmarksTestNoExtDot, defaultPlatform, path3, sep11, GLOBSTAR, qmark2, star2, twoStarDot, twoStarNoDot, filter, ext, defaults, braceExpand, makeRe, match, globMagic, regExpEscape2, Minimatch;
 var init_esm = __esm({
   "node_modules/minimatch/dist/esm/index.js"() {
     import_brace_expansion = __toESM(require_brace_expansion(), 1);
@@ -29093,8 +29184,8 @@ var init_esm = __esm({
       win32: { sep: "\\" },
       posix: { sep: "/" }
     };
-    sep10 = defaultPlatform === "win32" ? path3.win32.sep : path3.posix.sep;
-    minimatch.sep = sep10;
+    sep11 = defaultPlatform === "win32" ? path3.win32.sep : path3.posix.sep;
+    minimatch.sep = sep11;
     GLOBSTAR = /* @__PURE__ */ Symbol("globstar **");
     minimatch.GLOBSTAR = GLOBSTAR;
     qmark2 = "[^/]";
@@ -29965,8 +30056,7 @@ import {
   writeFileSync as writeFileSync24,
   writeSync as writeSync5
 } from "node:fs";
-import { tmpdir as tmpdir13 } from "node:os";
-import { dirname as dirname26, isAbsolute as isAbsolute17, join as join45, relative as relative18, resolve as resolve32, sep as sep11 } from "node:path";
+import { dirname as dirname26, isAbsolute as isAbsolute17, join as join45, relative as relative18, resolve as resolve32, sep as sep12 } from "node:path";
 import { pathToFileURL as pathToFileURL3 } from "node:url";
 function getMatcher(pattern, nocase) {
   const key2 = `${nocase ? "i" : "s"}:${pattern}`;
@@ -30561,7 +30651,7 @@ function restoreSavedSnapshotIntoWorktree(repo, worktreePath, ticket, { restored
         return null;
       }
       const realCur = realpathSync17(cur);
-      if (!realCur.startsWith(realWt + sep11)) return null;
+      if (!realCur.startsWith(realWt + sep12)) return null;
     }
     const leaf = join45(cur, segments[segments.length - 1]);
     const leafSt = lstatOrNull5(leaf);
@@ -31092,7 +31182,7 @@ ${failedGate.output ?? ""}` : gateRes?.error || "gates failed"
         prosecutorModel = pools.prosecutorFor(referenceBuilder);
       } catch {
       }
-      prosecuteScratch = mkdtempSync10(join45(tmpdir13(), "agb-rescue-prosecute-"));
+      prosecuteScratch = createReadonlyRuntimeScratch("agb-rescue-prosecute-");
       verdict = await prosecuteFn({
         ticket: canonicalTicket,
         diff: diffText,
@@ -31324,6 +31414,7 @@ var init_rescue = __esm({
     init_active_rails();
     init_adlc_bridge();
     init_adlc_tool();
+    init_agy();
     init_gates();
     init_holdout();
     init_twins();
@@ -31382,8 +31473,8 @@ import {
   unlinkSync as unlinkSync10,
   chmodSync as chmodSync17
 } from "node:fs";
-import { join as join53, dirname as dirname31, resolve as resolve41, basename as basename16 } from "node:path";
-import { homedir as homedir15, tmpdir as tmpdir17 } from "node:os";
+import { join as join52, dirname as dirname31, resolve as resolve41, basename as basename16 } from "node:path";
+import { homedir as homedir15, tmpdir as tmpdir15 } from "node:os";
 import { randomUUID as randomUUID20 } from "node:crypto";
 function isBundledRuntime2() {
   return IS_BUNDLED_STATUSLINE || true;
@@ -31568,7 +31659,7 @@ function findAdlcRoot(targetDir, resolvedHome) {
   const stopHome = resolvedHome ? resolve41(resolvedHome) : null;
   let stopTmp = null;
   try {
-    stopTmp = resolve41(tmpdir17());
+    stopTmp = resolve41(tmpdir15());
   } catch {
   }
   while (true) {
@@ -31576,7 +31667,7 @@ function findAdlcRoot(targetDir, resolvedHome) {
     if (cur === parent) break;
     if (stopHome && cur === stopHome) break;
     if (stopTmp && cur === stopTmp) break;
-    const marker = join53(cur, ".adlc");
+    const marker = join52(cur, ".adlc");
     try {
       const st = lstatSync32(marker);
       if (!st.isSymbolicLink() && st.isDirectory()) {
@@ -31590,8 +31681,8 @@ function findAdlcRoot(targetDir, resolvedHome) {
 }
 function readActiveTicketsAndRails(adlcRoot) {
   if (!adlcRoot) return { activeIds: [], railCount: 0 };
-  const dotDir = join53(adlcRoot, ".adlc");
-  const ticketsDir = join53(dotDir, "tickets");
+  const dotDir = join52(adlcRoot, ".adlc");
+  const ticketsDir = join52(dotDir, "tickets");
   try {
     const dotStat = lstatSync32(dotDir);
     if (dotStat.isSymbolicLink() || !dotStat.isDirectory()) return { activeIds: [], railCount: 0 };
@@ -31611,7 +31702,7 @@ function readActiveTicketsAndRails(adlcRoot) {
   for (const entry of entries) {
     if (!entry.name.endsWith(".json") || entry.name === ".store.json") continue;
     if (entry.isSymbolicLink()) continue;
-    const shardPath = join53(ticketsDir, entry.name);
+    const shardPath = join52(ticketsDir, entry.name);
     try {
       const st = lstatSync32(shardPath);
       if (st.isSymbolicLink() || !st.isFile()) continue;
@@ -31638,8 +31729,8 @@ function readActiveTicketsAndRails(adlcRoot) {
 }
 function readActiveBoosterRun(adlcRoot) {
   if (!adlcRoot) return null;
-  const boosterDir = join53(adlcRoot, ".booster");
-  const runPath = join53(boosterDir, "run.json");
+  const boosterDir = join52(adlcRoot, ".booster");
+  const runPath = join52(boosterDir, "run.json");
   try {
     const dirStat = lstatSync32(boosterDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
@@ -31763,9 +31854,9 @@ function installCliStatusLineSettings({
   force = false
 } = {}) {
   const resolvedHome = resolve41(resolveHomeDir(home));
-  const geminiDir = join53(resolvedHome, ".gemini");
-  const cliDir = join53(geminiDir, "antigravity-cli");
-  const settingsPath = join53(cliDir, "settings.json");
+  const geminiDir = join52(resolvedHome, ".gemini");
+  const cliDir = join52(geminiDir, "antigravity-cli");
+  const settingsPath = join52(cliDir, "settings.json");
   const checkChain = [resolvedHome, geminiDir, cliDir, settingsPath];
   if (hasSymlinkInChain(checkChain)) {
     return {
@@ -31870,9 +31961,9 @@ function installCliStatusLineSettings({
 }
 function uninstallCliStatusLineSettings({ home } = {}) {
   const resolvedHome = resolve41(resolveHomeDir(home));
-  const geminiDir = join53(resolvedHome, ".gemini");
-  const cliDir = join53(geminiDir, "antigravity-cli");
-  const settingsPath = join53(cliDir, "settings.json");
+  const geminiDir = join52(resolvedHome, ".gemini");
+  const cliDir = join52(geminiDir, "antigravity-cli");
+  const settingsPath = join52(cliDir, "settings.json");
   const checkChain = [resolvedHome, geminiDir, cliDir, settingsPath];
   if (hasSymlinkInChain(checkChain)) {
     return {
@@ -31953,7 +32044,7 @@ __export(sync_models_exports, {
   syncModels: () => syncModels
 });
 import { existsSync as existsSync50, mkdirSync as mkdirSync31, readFileSync as readFileSync44, realpathSync as realpathSync23, writeFileSync as writeFileSync31 } from "node:fs";
-import { basename as basename18, dirname as dirname33, join as join56 } from "node:path";
+import { basename as basename18, dirname as dirname33, join as join55 } from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 function parseAgyModelsOutput(rawOutput) {
   return parseAgyModelRows(rawOutput);
@@ -32036,8 +32127,8 @@ function buildModelsReferencePayload(liveModels = parseAgyModelsOutput(CACHED_MO
 function isBoosterRepoCheckout(dir) {
   if (!dir) return false;
   try {
-    if (!existsSync50(join56(dir, "lib", "models.mjs"))) return false;
-    const pkgPath = join56(dir, "package.json");
+    if (!existsSync50(join55(dir, "lib", "models.mjs"))) return false;
+    const pkgPath = join55(dir, "package.json");
     if (!existsSync50(pkgPath)) return false;
     const pkg = JSON.parse(readFileSync44(pkgPath, "utf8"));
     return pkg?.name === "antigravity-booster";
@@ -32121,9 +32212,9 @@ function syncModels({
   const writtenPaths = [];
   if (write) {
     const payload = buildModelsReferencePayload(liveModels);
-    const refDir = join56(effectiveRootDir, "skills", "adversarial-review", "references");
+    const refDir = join55(effectiveRootDir, "skills", "adversarial-review", "references");
     mkdirSync31(refDir, { recursive: true });
-    const refPath = join56(refDir, "models.json");
+    const refPath = join55(refDir, "models.json");
     writeFileSync31(refPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
     writtenPaths.push(refPath);
   }
@@ -32217,18 +32308,18 @@ import {
   rmSync as rmSync26,
   existsSync as existsSync51
 } from "node:fs";
-import { join as join57, basename as basename19 } from "node:path";
+import { join as join56, basename as basename19 } from "node:path";
 import { homedir as homedir17 } from "node:os";
 import { execFileSync as execFileSync28 } from "node:child_process";
 import { randomBytes as randomBytes5 } from "node:crypto";
 function boosterDataDir2(home = homedir17()) {
-  return join57(home, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster");
+  return join56(home, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster");
 }
 function migrationLockDir(home = homedir17()) {
-  return join57(boosterDataDir2(home), MIGRATION_LOCK_DIRNAME);
+  return join56(boosterDataDir2(home), MIGRATION_LOCK_DIRNAME);
 }
 function migrationStatePath(home = homedir17()) {
-  return join57(boosterDataDir2(home), MIGRATION_STATE_FILENAME);
+  return join56(boosterDataDir2(home), MIGRATION_STATE_FILENAME);
 }
 function parseProcStatStartTime(content) {
   if (typeof content !== "string") return null;
@@ -32265,16 +32356,16 @@ function isAlive2(holder, deps = defaultDeps()) {
 }
 function readLockMeta(lockDir) {
   try {
-    const meta = JSON.parse(readFileSync45(join57(lockDir, "meta.json"), "utf8"));
+    const meta = JSON.parse(readFileSync45(join56(lockDir, "meta.json"), "utf8"));
     return meta && typeof meta === "object" ? meta : null;
   } catch {
     return null;
   }
 }
 function writeMetaAtomic(lockDir, meta) {
-  const tmp = join57(lockDir, `.meta.${process.pid}.${randomBytes5(4).toString("hex")}`);
+  const tmp = join56(lockDir, `.meta.${process.pid}.${randomBytes5(4).toString("hex")}`);
   writeFileSync32(tmp, JSON.stringify(meta), { mode: 384 });
-  renameSync19(tmp, join57(lockDir, "meta.json"));
+  renameSync19(tmp, join56(lockDir, "meta.json"));
 }
 function newToken(pid) {
   return `${pid}:${Date.now()}:${randomBytes5(8).toString("hex")}`;
@@ -32388,7 +32479,7 @@ function clearMigrationState(home) {
   rmSync26(migrationStatePath(home), { force: true });
 }
 function removeImportEntry(home, name) {
-  const p = join57(home, ".gemini", "config", "import_manifest.json");
+  const p = join56(home, ".gemini", "config", "import_manifest.json");
   if (!existsSync51(p)) return;
   const m = JSON.parse(readFileSync45(p, "utf8"));
   if (!Array.isArray(m?.imports)) return;
@@ -32413,13 +32504,13 @@ function finishUninstall({ home = homedir17(), token, uninstallerDir, agyBin, ba
     if (state?.state !== "ROLLED_BACK_PENDING_UNINSTALL") {
       return { ok: false, error: `refusing --finish-uninstall: state is ${state?.state ?? "INITIAL"}, not ROLLED_BACK_PENDING_UNINSTALL` };
     }
-    if (baseline !== void 0 && baseline !== join57(state.baselineSnapshotDir ?? "", "pre-migration.baseline.json")) {
+    if (baseline !== void 0 && baseline !== join56(state.baselineSnapshotDir ?? "", "pre-migration.baseline.json")) {
       return { ok: false, error: `refusing --finish-uninstall: --baseline ${baseline} is not this migration's baseline` };
     }
     handle = adoptMigrationLock({ home, token, deps });
-    if (uninstallerDir) writeFileSync32(join57(uninstallerDir, "handover.ack"), `${process.pid}
+    if (uninstallerDir) writeFileSync32(join56(uninstallerDir, "handover.ack"), `${process.pid}
 `);
-    const pluginDir = join57(home, ".gemini", "config", "plugins", "antigravity-booster");
+    const pluginDir = join56(home, ".gemini", "config", "plugins", "antigravity-booster");
     if (existsSync51(pluginDir)) {
       assertMigrationLockHeld(handle);
       const run = uninstall ?? (() => execFileSync28(agyBin, ["plugin", "uninstall", "antigravity-booster"], {
@@ -32499,26 +32590,26 @@ import {
   copyFileSync as copyFileSync8,
   realpathSync as realpathSync24,
   statSync as statSync11,
-  mkdtempSync as mkdtempSync13
+  mkdtempSync as mkdtempSync12
 } from "node:fs";
-import { join as join58, dirname as dirname34, resolve as resolve43, sep as sep13, isAbsolute as isAbsolute20, delimiter as delimiter2 } from "node:path";
-import { homedir as homedir18, tmpdir as tmpdir18 } from "node:os";
+import { join as join57, dirname as dirname34, resolve as resolve43, sep as sep14, isAbsolute as isAbsolute20, delimiter as delimiter2 } from "node:path";
+import { homedir as homedir18, tmpdir as tmpdir16 } from "node:os";
 import { execFileSync as execFileSync29, spawn as spawn7 } from "node:child_process";
 import { randomBytes as randomBytes6 } from "node:crypto";
 function paths(home) {
   const data = boosterDataDir2(home);
   return {
     data,
-    snapshots: join58(data, "snapshots"),
+    snapshots: join57(data, "snapshots"),
     plugins: pluginsDirFor(home),
-    importManifest: join58(home, ".gemini", "config", "import_manifest.json"),
-    skills: join58(home, ".gemini", "skills"),
-    shim: join58(home, ".local", "bin", "agb")
+    importManifest: join57(home, ".gemini", "config", "import_manifest.json"),
+    skills: join57(home, ".gemini", "skills"),
+    shim: join57(home, ".local", "bin", "agb")
   };
 }
 function newSnapshotDir(p) {
   const stamp = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${randomBytes6(3).toString("hex")}`;
-  const dir = join58(p.snapshots, stamp);
+  const dir = join57(p.snapshots, stamp);
   mkdirSync33(dir, { recursive: true });
   return dir;
 }
@@ -32539,7 +32630,7 @@ function treeSize(dir) {
   let total = 0;
   for (const e of readdirSync25(dir, { withFileTypes: true })) {
     if (STAGE_COPY_EXCLUSIONS.includes(e.name)) continue;
-    const full = join58(dir, e.name);
+    const full = join57(dir, e.name);
     if (e.isDirectory()) total += treeSize(full);
     else if (e.isFile()) total += statSync11(full).size;
   }
@@ -32614,7 +32705,7 @@ function scanSkillSymlinks(skillsDir) {
   if (!existsSync52(skillsDir)) return [];
   const links = [];
   for (const e of readdirSync25(skillsDir, { withFileTypes: true })) {
-    if (e.isSymbolicLink()) links.push({ name: e.name, target: readlinkSync6(join58(skillsDir, e.name)) });
+    if (e.isSymbolicLink()) links.push({ name: e.name, target: readlinkSync6(join57(skillsDir, e.name)) });
   }
   return links.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -32635,7 +32726,7 @@ function realOrResolved(p) {
 function boosterCheckoutFor(target) {
   let dir = dirname34(target);
   while (dir && dir !== dirname34(dir)) {
-    const pkg = join58(dir, "package.json");
+    const pkg = join57(dir, "package.json");
     if (existsSync52(pkg) && readJson(pkg, {})?.name === BOOSTER_PLUGIN_NAME) return dir;
     dir = dirname34(dir);
   }
@@ -32645,22 +32736,22 @@ function isOwnedSkillLink(link, { skillsDir, home, npmRoot }) {
   const raw = isAbsolute20(link.target) ? link.target : resolve43(skillsDir, link.target);
   const target = realOrResolved(raw);
   const roots = [
-    join58(pluginsDirFor(home), BOOSTER_PLUGIN_NAME),
-    join58(pluginsDirFor(home), ADLC_ANTIGRAVITY_PLUGIN_NAME)
+    join57(pluginsDirFor(home), BOOSTER_PLUGIN_NAME),
+    join57(pluginsDirFor(home), ADLC_ANTIGRAVITY_PLUGIN_NAME)
   ];
-  if (npmRoot) roots.push(join58(npmRoot, BOOSTER_PLUGIN_NAME));
+  if (npmRoot) roots.push(join57(npmRoot, BOOSTER_PLUGIN_NAME));
   if ([raw, target].some((t) => roots.some((r) => isUnder(t, realOrResolved(r)) || isUnder(t, r)))) return true;
-  if ([raw, target].some((t) => t.split(sep13).join("/").includes("/node_modules/@adlc/antigravity/") || t.split(sep13).join("/").endsWith("/node_modules/@adlc/antigravity"))) return true;
+  if ([raw, target].some((t) => t.split(sep14).join("/").includes("/node_modules/@adlc/antigravity/") || t.split(sep14).join("/").endsWith("/node_modules/@adlc/antigravity"))) return true;
   for (const t of [raw, target]) {
     const checkout = boosterCheckoutFor(t);
-    if (checkout && isUnder(t, join58(checkout, "skills"))) return true;
+    if (checkout && isUnder(t, join57(checkout, "skills"))) return true;
   }
   return false;
 }
 function recreateSymlinks(p, links, log2) {
   mkdirSync33(p.skills, { recursive: true });
   for (const { name, target } of links) {
-    const at = join58(p.skills, name);
+    const at = join57(p.skills, name);
     let present = false;
     try {
       lstatSync34(at);
@@ -32677,8 +32768,8 @@ function recreateSymlinks(p, links, log2) {
   }
 }
 function restorePluginDir(p, name, fromDir) {
-  const dest = join58(p.plugins, name);
-  const tmp = join58(p.plugins, `.${name}.restore-${process.pid}-${randomBytes6(3).toString("hex")}`);
+  const dest = join57(p.plugins, name);
+  const tmp = join57(p.plugins, `.${name}.restore-${process.pid}-${randomBytes6(3).toString("hex")}`);
   mkdirSync33(p.plugins, { recursive: true });
   copyPluginTree(fromDir, tmp);
   rmSync27(dest, { recursive: true, force: true });
@@ -32694,37 +32785,37 @@ function agyUninstall(agyBin, name, home) {
 function step3Snapshot(ctx, state) {
   const { p, home } = ctx;
   for (const name of PLUGIN_NAMES) {
-    const dir = join58(p.plugins, name);
+    const dir = join57(p.plugins, name);
     if (existsSync52(dir) && treeSize(dir) > SNAPSHOT_SIZE_CAP_BYTES) {
       throw new MigrateError(`staged plugin ${dir} exceeds ${SNAPSHOT_SIZE_CAP_BYTES / 1024 / 1024} MB after excluding ${STAGE_COPY_EXCLUSIONS.join(", ")}; remove large files from it (or reinstall it cleanly) and re-run agb migrate`);
     }
   }
   for (const name of PLUGIN_NAMES) {
-    const present = STAGE_COPY_EXCLUSIONS.filter((x) => existsSync52(join58(p.plugins, name, x)));
+    const present = STAGE_COPY_EXCLUSIONS.filter((x) => existsSync52(join57(p.plugins, name, x)));
     if (present.length) {
-      ctx.warn(`warning: ${join58(p.plugins, name)} contains ${present.join(", ")}; these are not snapshotted (spec D13) and will not come back on rollback. Copy them elsewhere first if you need them.`);
+      ctx.warn(`warning: ${join57(p.plugins, name)} contains ${present.join(", ")}; these are not snapshotted (spec D13) and will not come back on rollback. Copy them elsewhere first if you need them.`);
     }
   }
   const snap = newSnapshotDir(p);
   const plugins = {};
   for (const name of PLUGIN_NAMES) {
-    const dir = join58(p.plugins, name);
+    const dir = join57(p.plugins, name);
     plugins[name] = { previouslyAbsent: !existsSync52(dir) };
-    if (existsSync52(dir)) copyPluginTree(dir, join58(snap, "plugins", name));
+    if (existsSync52(dir)) copyPluginTree(dir, join57(snap, "plugins", name));
   }
   const shimPreviouslyAbsent = !existsSync52(p.shim);
   if (!shimPreviouslyAbsent) {
-    mkdirSync33(join58(snap, "shim"), { recursive: true });
-    copyFileSync8(p.shim, join58(snap, "shim", "agb"));
+    mkdirSync33(join57(snap, "shim"), { recursive: true });
+    copyFileSync8(p.shim, join57(snap, "shim", "agb"));
   }
   const importEntries = ourEntries(p);
-  writeJsonAtomic(join58(snap, "import_manifest.json"), { imports: importEntries });
+  writeJsonAtomic(join57(snap, "import_manifest.json"), { imports: importEntries });
   const links = scanSkillSymlinks(p.skills);
   const next = { ...state ?? {}, snapshotDir: snap, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   if (!next.baselineSnapshotDir) {
     let settingsPreviouslyHadStatusLine = false;
     try {
-      const parsedSettings = JSON.parse(readFileSync46(join58(home, ".gemini", "antigravity-cli", "settings.json"), "utf8"));
+      const parsedSettings = JSON.parse(readFileSync46(join57(home, ".gemini", "antigravity-cli", "settings.json"), "utf8"));
       settingsPreviouslyHadStatusLine = Boolean(parsedSettings?.statusLine || parsedSettings?.title);
     } catch {
     }
@@ -32737,7 +32828,7 @@ function step3Snapshot(ctx, state) {
       originalSkillSymlinks: links,
       excludedPaths: [...INSTALL_COPY_EXCLUSIONS]
     };
-    const file = join58(snap, "pre-migration.baseline.json");
+    const file = join57(snap, "pre-migration.baseline.json");
     writeFileSync33(file, JSON.stringify(baseline, null, 2) + "\n", { mode: 292, flag: "wx" });
     next.baselineSnapshotDir = snap;
     next.hasEverMigrated = false;
@@ -32766,9 +32857,9 @@ function step5Stage(ctx, state) {
   if (!r1?.ok) throw new MigrateError(`installing antigravity-booster failed: ${r1?.error ?? "unknown error"}`);
   const r2 = ctx.installAdlc({ home, agyBin });
   if (!r2?.ok) throw new MigrateError(`installing adlc-antigravity failed: ${r2?.error ?? "unknown error"}`);
-  const vb = validateBooster(agyBin, join58(p.plugins, BOOSTER_PLUGIN_NAME), home);
+  const vb = validateBooster(agyBin, join57(p.plugins, BOOSTER_PLUGIN_NAME), home);
   if (!vb.ok) throw new MigrateError(vb.error);
-  const va = agyValidate(agyBin, join58(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME), home);
+  const va = agyValidate(agyBin, join57(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME), home);
   if (!va.ok) throw new MigrateError(va.error);
   const names = new Set(ourEntries(p).map((e) => e.name));
   const missing = PLUGIN_NAMES.filter((n) => !names.has(n));
@@ -32780,7 +32871,7 @@ function step6Finalize(ctx, state) {
   const { p, home, lock } = ctx;
   assertMigrationLockHeld(lock);
   for (const { name, target } of state.recordedSymlinks ?? []) {
-    const at = join58(p.skills, name);
+    const at = join57(p.skills, name);
     try {
       if (lstatSync34(at).isSymbolicLink() && readlinkSync6(at) === target) unlinkSync11(at);
     } catch {
@@ -32788,22 +32879,22 @@ function step6Finalize(ctx, state) {
   }
   const shim = installTerminalShim({ home, force: true });
   if (!shim.ok) throw new MigrateError(shim.error);
-  const adlcManifest = readJson(join58(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME, "plugin.json"), {});
+  const adlcManifest = readJson(join57(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME, "plugin.json"), {});
   assertMigrationLockHeld(lock);
   return writeMigrationState(home, {
     ...state,
     state: "MIGRATED",
     hasEverMigrated: true,
     postMigrationSnapshots: {
-      boosterDigest: digestOrNull(join58(p.plugins, BOOSTER_PLUGIN_NAME)),
-      adlcAntigravityDigest: digestOrNull(join58(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME)),
+      boosterDigest: digestOrNull(join57(p.plugins, BOOSTER_PLUGIN_NAME)),
+      adlcAntigravityDigest: digestOrNull(join57(p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME)),
       adlcAntigravityVersion: adlcManifest?.version ?? BUNDLED_ADLC_ANTIGRAVITY_VERSION,
       migratedAt: (/* @__PURE__ */ new Date()).toISOString()
     }
   });
 }
 function readBaseline(state) {
-  const file = join58(state?.baselineSnapshotDir ?? "", "pre-migration.baseline.json");
+  const file = join57(state?.baselineSnapshotDir ?? "", "pre-migration.baseline.json");
   const b = readJson(file, null);
   if (!b || typeof b !== "object" || !b.plugins || !Array.isArray(b.originalSkillSymlinks)) {
     throw new MigrateError(`baseline snapshot ${file} is missing or unreadable; refusing to continue`);
@@ -32811,24 +32902,24 @@ function readBaseline(state) {
   return b;
 }
 function defaultUninstallerArgv(home) {
-  const staged = join58(pluginsDirFor(home), BOOSTER_PLUGIN_NAME);
+  const staged = join57(pluginsDirFor(home), BOOSTER_PLUGIN_NAME);
   if (process.platform === "win32") {
-    return { argv: [process.execPath, join58(staged, "dist", "agb.mjs")], cwd: home };
+    return { argv: [process.execPath, join57(staged, "dist", "agb.mjs")], cwd: home };
   }
-  return { argv: ["/bin/sh", join58(staged, "bin", "node-launcher.sh"), "dist/agb.mjs"], cwd: staged };
+  return { argv: ["/bin/sh", join57(staged, "bin", "node-launcher.sh"), "dist/agb.mjs"], cwd: staged };
 }
 async function handOverUninstall(ctx) {
   const { home, lock, agyBin, log: log2, err } = ctx;
-  const dir = mkdtempSync13(join58(ctx.tmpParent ?? tmpdir18(), UNINSTALLER_DIR_PREFIX));
+  const dir = mkdtempSync12(join57(ctx.tmpParent ?? tmpdir16(), UNINSTALLER_DIR_PREFIX));
   chmodSync18(dir, 448);
   const rawLauncher = ctx.uninstaller ?? defaultUninstallerArgv(home);
   const isWin = process.platform === "win32";
-  const staged = join58(pluginsDirFor(home), BOOSTER_PLUGIN_NAME);
+  const staged = join57(pluginsDirFor(home), BOOSTER_PLUGIN_NAME);
   let launcherArgv = [...rawLauncher.argv];
   let launcherCwd = rawLauncher.cwd ?? home;
   if (isWin && !ctx.uninstaller) {
-    const stagedBundle = join58(staged, "dist", "agb.mjs");
-    const tempBundle = join58(dir, "agb-uninstaller.mjs");
+    const stagedBundle = join57(staged, "dist", "agb.mjs");
+    const tempBundle = join57(dir, "agb-uninstaller.mjs");
     if (existsSync52(stagedBundle)) {
       try {
         copyFileSync8(stagedBundle, tempBundle);
@@ -32838,7 +32929,7 @@ async function handOverUninstall(ctx) {
     }
     launcherCwd = home;
   }
-  const baselineFile = join58(readMigrationState(home)?.baselineSnapshotDir ?? "", "pre-migration.baseline.json");
+  const baselineFile = join57(readMigrationState(home)?.baselineSnapshotDir ?? "", "pre-migration.baseline.json");
   const args = [
     ...launcherArgv,
     "migrate",
@@ -32859,7 +32950,7 @@ async function handOverUninstall(ctx) {
   } else {
     const quoted = args.map((a) => `'${String(a).replace(/'/g, `'\\''`)}'`).join(" ");
     const scriptName = isWin ? "uninstall.cmd" : "uninstall.sh";
-    const script = join58(dir, scriptName);
+    const script = join57(dir, scriptName);
     if (isWin) {
       writeFileSync33(script, `@echo off\r
 cd /d "${launcherCwd}" || exit /b 1\r
@@ -32890,7 +32981,7 @@ exec ${quoted}
       err("error: the detached uninstaller could not remove antigravity-booster; state is ROLLED_BACK_PENDING_UNINSTALL. Re-run `agb migrate --rollback` to retry.");
       return 1;
     }
-    if (existsSync52(join58(dir, "handover.ack")) && !acked) {
+    if (existsSync52(join57(dir, "handover.ack")) && !acked) {
       acked = true;
       log2("The detached uninstaller has taken over the lock and is removing antigravity-booster.");
     }
@@ -32924,7 +33015,7 @@ function agbElsewhereOnPath(p, env, platform4 = process.platform) {
   const binNames = platform4 === "win32" ? ["agb.cmd", "agb.ps1", "agb"] : ["agb"];
   for (const d of pathValue.split(pathSep).filter(Boolean)) {
     for (const binName of binNames) {
-      const c = join58(d, binName);
+      const c = join57(d, binName);
       if (existsSync52(c) && realOrResolved(c) !== realOrResolved(p.shim)) return true;
     }
   }
@@ -32945,7 +33036,7 @@ async function restoreFromBaseline(ctx, state) {
   if (baseline.shimPreviouslyAbsent) rmSync27(p.shim, { force: true });
   else {
     mkdirSync33(dirname34(p.shim), { recursive: true });
-    copyFileSync8(join58(base, "shim", "agb"), p.shim);
+    copyFileSync8(join57(base, "shim", "agb"), p.shim);
     chmodSync18(p.shim, 493);
   }
   if (baseline.shimPreviouslyAbsent || baseline.settingsPreviouslyHadStatusLine !== true) {
@@ -32954,20 +33045,20 @@ async function restoreFromBaseline(ctx, state) {
   assertMigrationLockHeld(lock);
   const adlc = ADLC_ANTIGRAVITY_PLUGIN_NAME;
   if (baseline.plugins[adlc]?.previouslyAbsent) {
-    if (existsSync52(join58(p.plugins, adlc))) {
+    if (existsSync52(join57(p.plugins, adlc))) {
       try {
         agyUninstall(agyBin, adlc, home);
       } catch (e) {
         warn(`warning: agy plugin uninstall ${adlc} failed (${e.message}); removing its directory`);
       }
-      rmSync27(join58(p.plugins, adlc), { recursive: true, force: true });
+      rmSync27(join57(p.plugins, adlc), { recursive: true, force: true });
     }
-  } else restorePluginDir(p, adlc, join58(base, "plugins", adlc));
-  if (!boosterWasAbsent) restorePluginDir(p, BOOSTER_PLUGIN_NAME, join58(base, "plugins", BOOSTER_PLUGIN_NAME));
+  } else restorePluginDir(p, adlc, join57(base, "plugins", adlc));
+  if (!boosterWasAbsent) restorePluginDir(p, BOOSTER_PLUGIN_NAME, join57(base, "plugins", BOOSTER_PLUGIN_NAME));
   assertMigrationLockHeld(lock);
   restoreImportEntries(p, baseline.importEntries ?? [], { keep: boosterWasAbsent ? [BOOSTER_PLUGIN_NAME] : [] });
   for (const name of PLUGIN_NAMES) {
-    const dir = join58(p.plugins, name);
+    const dir = join57(p.plugins, name);
     if (existsSync52(dir) && !(name === BOOSTER_PLUGIN_NAME && boosterWasAbsent)) {
       const v = agyValidate(agyBin, dir, home);
       if (!v.ok) warn(`warning: restored ${name} did not validate: ${v.error}`);
@@ -32985,8 +33076,8 @@ async function restoreFromBaseline(ctx, state) {
 function modifiedSinceMigration(ctx, state) {
   const snap = state.postMigrationSnapshots ?? {};
   const changed = [];
-  if (digestOrNull(join58(ctx.p.plugins, BOOSTER_PLUGIN_NAME)) !== snap.boosterDigest) changed.push(BOOSTER_PLUGIN_NAME);
-  if (digestOrNull(join58(ctx.p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME)) !== snap.adlcAntigravityDigest) changed.push(ADLC_ANTIGRAVITY_PLUGIN_NAME);
+  if (digestOrNull(join57(ctx.p.plugins, BOOSTER_PLUGIN_NAME)) !== snap.boosterDigest) changed.push(BOOSTER_PLUGIN_NAME);
+  if (digestOrNull(join57(ctx.p.plugins, ADLC_ANTIGRAVITY_PLUGIN_NAME)) !== snap.adlcAntigravityDigest) changed.push(ADLC_ANTIGRAVITY_PLUGIN_NAME);
   return changed;
 }
 async function rollbackLocked(ctx) {
@@ -33043,7 +33134,7 @@ async function migrateLocked(ctx) {
       err("Rollback was previously interrupted. Run 'agb migrate --rollback' to complete restoration before re-running migration.");
       return 1;
     case "ROLLED_BACK_PENDING_UNINSTALL":
-      if (existsSync52(join58(p.plugins, BOOSTER_PLUGIN_NAME))) {
+      if (existsSync52(join57(p.plugins, BOOSTER_PLUGIN_NAME))) {
         log2("Notice: a previous rollback did not finish uninstalling antigravity-booster; finishing it now. Re-run `agb migrate` afterwards.");
         ctx.keepLock = true;
         return handOverUninstall(ctx);
@@ -33051,7 +33142,7 @@ async function migrateLocked(ctx) {
       state = writeMigrationState(home, { ...state, state: "ROLLED_BACK" });
     // falls through: booster already gone, start clean
     case "ROLLED_BACK":
-      writeJsonAtomic(join58(p.snapshots, `archived-state-${Date.now()}.json`), state);
+      writeJsonAtomic(join57(p.snapshots, `archived-state-${Date.now()}.json`), state);
       clearMigrationState(home);
       state = null;
       break;
@@ -33177,7 +33268,7 @@ var init_migrate2 = __esm({
     COMPLETION_NOTICE = "Migration successful. Global npm package may be uninstalled: npm uninstall -g antigravity-booster. CLI commands remain available via ~/.local/bin/agb and slash commands (/agb-doctor, /agb-bootstrap, /agb-migrate).";
     MigrateError = class extends Error {
     };
-    isUnder = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep13) ? parent : parent + sep13);
+    isUnder = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep14) ? parent : parent + sep14);
     sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
   }
 });
@@ -33201,7 +33292,7 @@ import {
   realpathSync as realpathSync25,
   constants as constants8
 } from "node:fs";
-import { join as join59, dirname as dirname35, resolve as resolve44, relative as relative20, isAbsolute as isAbsolute21 } from "node:path";
+import { join as join58, dirname as dirname35, resolve as resolve44, relative as relative20, isAbsolute as isAbsolute21 } from "node:path";
 import { fileURLToPath as fileURLToPath7 } from "node:url";
 import { timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 function lstatOrNull6(targetPath) {
@@ -33237,7 +33328,7 @@ function resolveSafeEventsPath(repoPath) {
     }
     return { ok: false, code: "IO_ERROR", error: `Failed to resolve repository path: ${err.message}` };
   }
-  const boosterDir = join59(realRepo, ".booster");
+  const boosterDir = join58(realRepo, ".booster");
   const boosterStat = lstatOrNull6(boosterDir);
   if (!boosterStat) {
     return { ok: true, runId: null, eventsPath: null };
@@ -33245,7 +33336,7 @@ function resolveSafeEventsPath(repoPath) {
   if (boosterStat.isSymbolicLink() || !boosterStat.isDirectory()) {
     return { ok: false, code: "SYMLINK", error: "Refusing to read events from symlinked or non-directory .booster path" };
   }
-  const runJsonPath = join59(boosterDir, "run.json");
+  const runJsonPath = join58(boosterDir, "run.json");
   const runJsonStat = lstatOrNull6(runJsonPath);
   if (!runJsonStat) {
     return { ok: true, runId: null, eventsPath: null };
@@ -33274,7 +33365,7 @@ function resolveSafeEventsPath(repoPath) {
     return { ok: false, code: "INVALID_RUN_ID", error: "Rejected empty, whitespace, or invalid runId in .booster/run.json" };
   }
   const runId = trimmedRunId;
-  const logsDir = join59(boosterDir, "logs");
+  const logsDir = join58(boosterDir, "logs");
   const logsStat = lstatOrNull6(logsDir);
   if (!logsStat) {
     return { ok: true, runId, eventsPath: null };
@@ -33282,7 +33373,7 @@ function resolveSafeEventsPath(repoPath) {
   if (logsStat.isSymbolicLink() || !logsStat.isDirectory()) {
     return { ok: false, code: "SYMLINK", error: "Refusing to read events from symlinked or non-directory .booster/logs path" };
   }
-  const runLogDir = join59(logsDir, runId);
+  const runLogDir = join58(logsDir, runId);
   const runLogStat = lstatOrNull6(runLogDir);
   if (!runLogStat) {
     return { ok: true, runId, eventsPath: null };
@@ -33290,7 +33381,7 @@ function resolveSafeEventsPath(repoPath) {
   if (runLogStat.isSymbolicLink() || !runLogStat.isDirectory()) {
     return { ok: false, code: "SYMLINK", error: "Refusing to read events from symlinked or non-directory run log directory" };
   }
-  const eventsPath = join59(runLogDir, "events.jsonl");
+  const eventsPath = join58(runLogDir, "events.jsonl");
   const eventsStat = lstatOrNull6(eventsPath);
   if (!eventsStat) {
     return { ok: true, runId, eventsPath: null };
@@ -33525,9 +33616,9 @@ function serveSidecar(repoPath, port = 3333, token = null, options = {}) {
       res.writeHead(403);
       return res.end("Forbidden");
     }
-    let filePath = join59(__dirname, safePath);
+    let filePath = join58(__dirname, safePath);
     if (!existsSync53(filePath)) {
-      filePath = join59(__dirname, "..", "sidecars", safePath);
+      filePath = join58(__dirname, "..", "sidecars", safePath);
     }
     if (!existsSync53(filePath)) {
       res.writeHead(404);
@@ -33589,7 +33680,7 @@ var init_server = __esm({
 
 // bin/agb.mjs
 import { readFileSync as readFileSync48, writeFileSync as writeFileSync34, mkdirSync as mkdirSync34, appendFileSync as appendFileSync3, existsSync as existsSync54 } from "node:fs";
-import { resolve as resolve45, join as join60 } from "node:path";
+import { resolve as resolve45, join as join59 } from "node:path";
 import { fileURLToPath as fileURLToPath8 } from "node:url";
 import { execFileSync as execFileSync30 } from "node:child_process";
 
@@ -33607,7 +33698,7 @@ init_gates();
 init_prosecute();
 import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync3, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { homedir as homedir14, tmpdir as tmpdir14 } from "node:os";
+import { homedir as homedir14, tmpdir as tmpdir13 } from "node:os";
 import path4, { join as join47, resolve as resolve34, isAbsolute as isAbsolute18, dirname as dirname28, basename as basename14 } from "node:path";
 import { pathToFileURL as pathToFileURL4 } from "node:url";
 import crypto8 from "node:crypto";
@@ -37994,7 +38085,7 @@ Fix: ${agyCheck.fix}`);
         });
         release = acq.release;
         status.pools(pools.snapshot());
-        scratch = mkdtempSync11(join47(tmpdir14(), "agb-holdout-author-"));
+        scratch = createReadonlyRuntimeScratch("agb-holdout-author-");
         const res = await invokeHoldoutAuthor({
           ticket: t,
           model: acq.model,
@@ -38350,7 +38441,7 @@ Fix: ${agyCheck.fix}`);
         });
         tried.add(activeProsecutor);
         status.pools(pools.snapshot());
-        const scratch = mkdtempSync11(join47(tmpdir14(), "agb-prosecute-"));
+        const scratch = createReadonlyRuntimeScratch("agb-prosecute-");
         const safeId = t.id.replace(/[\/\\]/g, "_");
         if (release.isActive && !release.isActive()) {
           rmSync20(scratch, { recursive: true, force: true });
@@ -39732,7 +39823,7 @@ ${postDarkCheck.error}`);
           restoreWorktreeCommittedState(integrationPath, { purgeRootNodeModules: false });
           const modifiedTests = diffFiles.filter((p) => p.startsWith("test/"));
           if (modifiedTests.length > 0 && gate?.test) {
-            const hollowSandboxDir = process.env.AGB_SANDBOX_GATES !== "0" ? mkdtempSync11(join47(tmpdir14(), "agb-ht-sbx-")) : null;
+            const hollowSandboxDir = process.env.AGB_SANDBOX_GATES !== "0" ? mkdtempSync11(join47(tmpdir13(), "agb-ht-sbx-")) : null;
             let htTwinHandle = null;
             try {
               const effectiveHollowCmd = resolveHollowTestCommand(diffFiles, {
@@ -40619,7 +40710,7 @@ init_plugin_paths();
 init_shape();
 init_context_slice();
 init_decision_engine();
-import { tmpdir as tmpdir15 } from "node:os";
+import { tmpdir as tmpdir14 } from "node:os";
 import { execFileSync as execFileSync22 } from "node:child_process";
 import {
   chmodSync as chmodSync15,
@@ -40919,7 +41010,7 @@ ${JSON.stringify(compactFindings, null, 2)}
 
 Respond with ONLY JSON matching ARBITER_TRIAGE_SCHEMA.`;
 }
-var NO_REPO_SENTINEL = join48(tmpdir15(), `agb-no-repo-${process.pid}-${randomUUID17()}`);
+var NO_REPO_SENTINEL = join48(tmpdir14(), `agb-no-repo-${process.pid}-${randomUUID17()}`);
 var SEAM_LENSES = Object.freeze(["contracts", "correctness_redteam", "security"]);
 var DEFAULT_PRIOR_FINDINGS_REL = join48(".review", "last-findings.json");
 var LENS_ALIASES = {
@@ -43127,9 +43218,8 @@ async function runGateTicket(repo, ticketId, opts = {}) {
 // lib/handoff.mjs
 import { execFileSync as execFileSync26 } from "node:child_process";
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { mkdtempSync as mkdtempSync12, realpathSync as realpathSync22, rmSync as rmSync24 } from "node:fs";
-import { tmpdir as tmpdir16 } from "node:os";
-import { join as join52, resolve as resolve40 } from "node:path";
+import { realpathSync as realpathSync22, rmSync as rmSync24 } from "node:fs";
+import { resolve as resolve40 } from "node:path";
 
 // lib/accept.mjs
 init_context_slice();
@@ -43148,7 +43238,7 @@ import {
   rmSync as rmSync23,
   writeFileSync as writeFileSync29
 } from "node:fs";
-import { dirname as dirname30, isAbsolute as isAbsolute19, join as join51, relative as relative19, resolve as resolve39, sep as sep12 } from "node:path";
+import { dirname as dirname30, isAbsolute as isAbsolute19, join as join51, relative as relative19, resolve as resolve39, sep as sep13 } from "node:path";
 var SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 var VALID_HUNK_VERDICTS = /* @__PURE__ */ new Set(["accepted", "flagged", "pending"]);
 function assertNotSymlink5(targetPath) {
@@ -43364,15 +43454,15 @@ function assertNoSymlinkAncestors(rootAnchor, targetPath) {
   if (!rel.startsWith("..") && !isAbsolute19(rel)) {
     let cur2 = absRoot;
     assertNotSymlink5(cur2);
-    for (const seg of rel.split(sep12).filter(Boolean)) {
+    for (const seg of rel.split(sep13).filter(Boolean)) {
       cur2 = join51(cur2, seg);
       assertNotSymlink5(cur2);
     }
     return;
   }
-  const parts = absTarget.split(sep12);
-  let cur = absTarget.startsWith(sep12) ? sep12 : parts[0];
-  for (let i = absTarget.startsWith(sep12) ? 1 : 1; i < parts.length; i += 1) {
+  const parts = absTarget.split(sep13);
+  let cur = absTarget.startsWith(sep13) ? sep13 : parts[0];
+  for (let i = absTarget.startsWith(sep13) ? 1 : 1; i < parts.length; i += 1) {
     if (!parts[i]) continue;
     cur = join51(cur, parts[i]);
     assertNotSymlink5(cur);
@@ -43460,7 +43550,7 @@ function resolveContainedRepoFile(canonRepo, relFile) {
     return null;
   }
   let cur = canonRepo;
-  for (const seg of lexRel.split(sep12).filter(Boolean)) {
+  for (const seg of lexRel.split(sep13).filter(Boolean)) {
     cur = join51(cur, seg);
     const st = assertNotSymlink5(cur);
     if (!st) return null;
@@ -44040,11 +44130,12 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         };
       } else {
         const prosModel = pools.prosecutorFor(builderModel) ?? PROSECUTORS.gemini;
-        const prosecuteScratch = mkdtempSync12(join52(tmpdir16(), "agb-handoff-prosecute-"));
+        let prosecuteScratch = null;
         const prevAgyBin = process.env.AGB_AGY_BIN;
         if (agyBin) process.env.AGB_AGY_BIN = agyBin;
         let prosRes;
         try {
+          prosecuteScratch = createReadonlyRuntimeScratch("agb-handoff-prosecute-");
           prosRes = await prosecute({
             ticket,
             diff: diffText,
@@ -44065,9 +44156,11 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             if (prevAgyBin === void 0) delete process.env.AGB_AGY_BIN;
             else process.env.AGB_AGY_BIN = prevAgyBin;
           }
-          try {
-            rmSync24(prosecuteScratch, { recursive: true, force: true });
-          } catch {
+          if (prosecuteScratch) {
+            try {
+              rmSync24(prosecuteScratch, { recursive: true, force: true });
+            } catch {
+            }
           }
         }
         const passedPros = prosRes.verdict === "ship";
@@ -44136,7 +44229,7 @@ init_doctor2();
 init_cli_statusline();
 init_plugin_paths();
 import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync24, lstatSync as lstatSync33, readlinkSync as readlinkSync5, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync25, readFileSync as readFileSync43, appendFileSync as appendFileSync2 } from "node:fs";
-import { join as join54, resolve as resolve42, dirname as dirname32, basename as basename17 } from "node:path";
+import { join as join53, resolve as resolve42, dirname as dirname32, basename as basename17 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 import { homedir as homedir16 } from "node:os";
 import { execSync as execSync2, execFileSync as execFileSync27 } from "node:child_process";
@@ -44164,8 +44257,8 @@ function isNpxTemp(filePath = fileURLToPath5(import.meta.url), env = process.env
 function copyDirSync(src, dest) {
   mkdirSync30(dest, { recursive: true });
   for (const entry of readdirSync24(src, { withFileTypes: true })) {
-    const srcPath = join54(src, entry.name);
-    const destPath = join54(dest, entry.name);
+    const srcPath = join53(src, entry.name);
+    const destPath = join53(dest, entry.name);
     if (entry.isDirectory()) {
       copyDirSync(srcPath, destPath);
     } else {
@@ -44318,13 +44411,13 @@ function pruneBoosterSkillSymlinks(skillsDir, skillsSrc) {
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
   let removed = 0;
   for (const entry of readdirSync24(skillsDir, { withFileTypes: true })) {
-    const dst = join54(skillsDir, entry.name);
+    const dst = join53(skillsDir, entry.name);
     const st = lstatSync33(dst, { throwIfNoEntry: false });
     if (!st || !st.isSymbolicLink()) continue;
     try {
       const target = resolve42(dirname32(dst), readlinkSync5(dst));
       const normalizedTarget = target.replace(/\\/g, "/");
-      if (target === resolve42(join54(skillsSrc, entry.name)) || normalizedTarget.includes("/antigravity-booster/skills/")) {
+      if (target === resolve42(join53(skillsSrc, entry.name)) || normalizedTarget.includes("/antigravity-booster/skills/")) {
         rmSync25(dst, { recursive: true, force: true });
         removed += 1;
       }
@@ -44346,7 +44439,7 @@ function bootstrap(options = {}) {
     return { skipped: true, reason: "ANTIGRAVITY_RESOLVING_ENVIRONMENT" };
   }
   const explicitDestination = options.destination !== void 0;
-  const destination = explicitDestination ? options.destination : join54(home, ".gemini", "skills");
+  const destination = explicitDestination ? options.destination : join53(home, ".gemini", "skills");
   const resolvedAgyBin = agyBin ?? env.AGB_AGY_BIN ?? resolveAgyBinary(home);
   let hasErrors = false;
   const tempRun = isNpxTemp();
@@ -44388,13 +44481,13 @@ function bootstrap(options = {}) {
     }
     const skills = readdirSync24(skillsSrc, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
     for (const retired of ["modernize", "release", "release-audit"]) {
-      const retiredDst = join54(destination, retired);
+      const retiredDst = join53(destination, retired);
       const retiredStat = lstatSync33(retiredDst, { throwIfNoEntry: false });
       if (retiredStat && retiredStat.isSymbolicLink()) {
         try {
           const target = resolve42(dirname32(retiredDst), readlinkSync5(retiredDst));
           const normalizedTarget = target.replace(/\\/g, "/");
-          if (target === resolve42(join54(skillsSrc, retired)) || !existsSync49(retiredDst) && normalizedTarget.endsWith(`/antigravity-booster/skills/${retired}`)) {
+          if (target === resolve42(join53(skillsSrc, retired)) || !existsSync49(retiredDst) && normalizedTarget.endsWith(`/antigravity-booster/skills/${retired}`)) {
             rmSync25(retiredDst, { recursive: true, force: true });
             console.log(`removed stale internal skill symlink: ${retired}`);
           }
@@ -44403,8 +44496,8 @@ function bootstrap(options = {}) {
       }
     }
     for (const name of skills) {
-      const src = join54(skillsSrc, name);
-      const dst = join54(destination, name);
+      const src = join53(skillsSrc, name);
+      const dst = join53(destination, name);
       const dstStat = lstatSync33(dst, { throwIfNoEntry: false });
       if (dstStat) {
         const isSymlink = dstStat.isSymbolicLink();
@@ -44489,7 +44582,7 @@ init_cli_statusline();
 // lib/accept-tui.mjs
 init_tui();
 init_terminal_osc();
-import { join as join55 } from "node:path";
+import { join as join54 } from "node:path";
 function recomputeCounts(dossier) {
   const hunks = Array.isArray(dossier.hunks) ? dossier.hunks : [];
   let acceptedHunks = 0;
@@ -44594,7 +44687,7 @@ function renderAcceptTuiFrame(dossier, { selectedIndex = 0, repo = null, osc8 = 
     const safeFile = sanitizeOscField(String(sel.file ?? ""));
     const safeId = sanitizeOscField(String(sel.id ?? "H"));
     const locLabel = `${safeFile}:${sel.newStart}`;
-    const linkedLoc = osc8 && repo && safeFile ? formatOsc8FileLink(join55(repo, safeFile), locLabel, { line: sel.newStart, enabled: true }) : locLabel;
+    const linkedLoc = osc8 && repo && safeFile ? formatOsc8FileLink(join54(repo, safeFile), locLabel, { line: sel.newStart, enabled: true }) : locLabel;
     const verdictBadge = sel.verdict === "accepted" ? `${ANSI.brightGreen}[ACCEPTED]${ANSI.reset}` : sel.verdict === "flagged" ? `${ANSI.brightRed}[FLAGGED FOR RESCUE]${ANSI.reset}` : `${ANSI.yellow}[PENDING]${ANSI.reset}`;
     lines.push("");
     lines.push(
@@ -44900,7 +44993,7 @@ function printCmdUsage(name) {
 }
 if (cmd === "--version" || cmd === "-v" || cmd === "version") {
   const repoCwd = fileURLToPath8(new URL("..", import.meta.url));
-  const pkg = JSON.parse(readFileSync48(join60(repoCwd, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync48(join59(repoCwd, "package.json"), "utf8"));
   if (rest.includes("--verbose") || rest.includes("-v") || rest.includes("--provenance")) {
     let commit = null;
     let date = null;
@@ -45737,7 +45830,7 @@ ${built.prompts.convert.prompt}`);
       const allFiles = [];
       for (const suite of listed.suites) {
         const sDir = resolveHoldoutDir({ repo: targetRepo, runId: suite.runId, ticketId: suite.ticketId });
-        for (const f of suite.files) allFiles.push(join60(sDir, f.filename));
+        for (const f of suite.files) allFiles.push(join59(sDir, f.filename));
       }
       const execRes = await runHoldoutScenarios(allFiles, {
         candidateWorktree: targetRepo,
@@ -46105,8 +46198,8 @@ ${built.prompts.convert.prompt}`);
     if (rows.some((r) => r.ok > 0)) {
       try {
         const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-        const calDir = process.env.AGB_CALIBRATION_DIR || join60(process.cwd(), "docs", "calibration");
-        const calFile = join60(calDir, `probes-${day}.md`);
+        const calDir = process.env.AGB_CALIBRATION_DIR || join59(process.cwd(), "docs", "calibration");
+        const calFile = join59(calDir, `probes-${day}.md`);
         const table = [
           `## ${model} \u2014 probed ${(/* @__PURE__ */ new Date()).toISOString()}`,
           "",

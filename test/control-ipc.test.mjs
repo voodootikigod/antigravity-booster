@@ -910,10 +910,12 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
 
     // 5h. Phase B default runMaskedWorktreeGates preserves gate.twins *_URL + preload while scrubbing host secrets & NODE_OPTIONS
     const savedRescueEnv = {
+      PATH: process.env.PATH,
       AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
       ADLC_ADMIN_KEY: process.env.ADLC_ADMIN_KEY,
       NODE_OPTIONS: process.env.NODE_OPTIONS,
     };
+    const fakeRescueSbxBin = mkdtempSync(join(tmpdir(), 'agb-rescue-sbx-bin-'));
     try {
       process.env.AGB_SANDBOX_GATES = '0';
       process.env.ADLC_ADMIN_KEY = 'canary-rescue-admin-secret';
@@ -961,7 +963,80 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
       assert.equal(twinRescue.ok, true, `Phase B default runMaskedWorktreeGates must preserve twin *_URL while scrubbing host secrets: ${twinRescue.error}`);
       assert.match(capturedHollowCmd, /BILLING_BASE_URL=/);
       assert.doesNotMatch(capturedHollowCmd, /--zero-fill-buffers|canary-rescue-admin-secret/);
+
+      if (process.platform !== 'win32') {
+        writeFileSync(
+          join(fakeRescueSbxBin, 'bwrap'),
+          [
+            `#!${process.execPath}`,
+            'import { spawnSync } from "node:child_process";',
+            'const args = process.argv.slice(2);',
+            'const dash = args.indexOf("--");',
+            'const cmd = args.slice(dash + 1);',
+            'const r = spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit", env: process.env });',
+            'process.exit(r.status ?? 1);',
+          ].join('\n') + '\n',
+          { mode: 0o755 }
+        );
+        writeFileSync(
+          join(fakeRescueSbxBin, 'sandbox-exec'),
+          '#!/bin/sh\nif [ "$1" = "-f" ]; then shift 2; fi\nexec "$@"\n',
+          { mode: 0o755 }
+        );
+        process.env.PATH = `${fakeRescueSbxBin}:${savedRescueEnv.PATH ?? ''}`;
+        process.env.AGB_SANDBOX_GATES = '1';
+
+        const twinSbxGateScript =
+          `${JSON.stringify(process.execPath)} -e ` +
+          JSON.stringify(
+            'if (process.env.ADLC_ADMIN_KEY) process.exit(45);' +
+              'if (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes("--import=file://") || process.env.NODE_OPTIONS.includes("--zero-fill-buffers")) process.exit(46);' +
+              'if (!process.env.BILLING_BASE_URL) process.exit(47);' +
+              'fetch(process.env.BILLING_BASE_URL + "/health").then(r => r.json()).then(b => { if (!b.ok) process.exit(48); }).catch(() => process.exit(49));'
+          );
+        writeFileSync(
+          join(repo, 'package.json'),
+          JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: twinSbxGateScript } }, null, 2) + '\n'
+        );
+        execFileSync('git', ['-C', repo, 'add', 'package.json']);
+        execFileSync('git', ['-C', repo, 'commit', '-qm', 'configure sandboxed twin test script']);
+
+        let capturedHollowSbxCmd = '';
+        const twinSbxRescue = await runInteractiveRescue(repo, 'T-TWIN-RESCUE-SBX', {
+          ticket: { id: 'T-TWIN-RESCUE-SBX', title: 'Sandboxed twin rescue', scope: ['lib/**'], rails: [] },
+          gate: {
+            test: 'npm test',
+            twins: [
+              {
+                name: 'billing-twin',
+                envVar: 'BILLING_BASE_URL',
+                routes: [{ method: 'GET', path: '/health', status: 200, body: { ok: true } }],
+              },
+            ],
+          },
+          spawnInteractive: async ({ worktreePath }) => {
+            writeFileSync(join(worktreePath, 'lib', 'feature.mjs'), 'export const v = 888;\n');
+            return 0;
+          },
+          railsGuardFn: async () => ({ violations: [] }),
+          runHollowTestFn: async ({ testCmd }) => {
+            capturedHollowSbxCmd = testCmd;
+            return { ok: true, total: 1, killed: 1, survived: 0, mutants: [] };
+          },
+          prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+          recordGateFn: async () => ({ ok: true }),
+        });
+        assert.equal(
+          twinSbxRescue.ok,
+          true,
+          `Sandboxed agb rescue must allowlist NODE_OPTIONS preload and twin *_URL while scrubbing host NODE_OPTIONS: ${twinSbxRescue.error}`
+        );
+        assert.match(capturedHollowSbxCmd, /BILLING_BASE_URL=/);
+        assert.match(capturedHollowSbxCmd, /NODE_OPTIONS=.*--import=file:\/\//);
+        assert.doesNotMatch(capturedHollowSbxCmd, /--zero-fill-buffers|canary-rescue-admin-secret/);
+      }
     } finally {
+      rmSync(fakeRescueSbxBin, { recursive: true, force: true });
       for (const [k, v] of Object.entries(savedRescueEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

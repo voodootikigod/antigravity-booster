@@ -56,7 +56,7 @@ test('runPlan: AC1 — a converging consensus-fix candidate is applied and ships
     );
     assert.deepEqual(report.merged, ['T1']);
     const invocations = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
-    assert.match(invocations, /test-cmd=true/, 'invoked with the plan\'s gate test command');
+    assert.match(invocations, /test-cmd=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+'\/bin\/sh' '-c' )?'?true'?/, 'invoked with the plan\'s gate test command');
     assert.match(invocations, /files=T1\.txt/, 'invoked with the strike\'s changed files');
     assert.match(invocations, /rails= require-rails=false/, 'no --rails/--require-rails when ticket declares no rails');
     // FAKE_PROSECUTOR_VERDICT=block-then-ship means the SECOND prosecution
@@ -169,7 +169,7 @@ test('runPlan: consensus-fix candidate violating rails is discarded and falls ba
     assert.equal(readFileSync(join(repo, 'RAIL.txt'), 'utf8'), 'frozen rail\n');
     // When rails are declared, consensus-fix receives the validated regression testCmd + --require-rails (never raw path globs)
     const invocations = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
-    assert.match(invocations, /rails=true require-rails=true/);
+    assert.match(invocations, /rails=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+'\/bin\/sh' '-c' )?'?true'? require-rails=true/);
     assert.doesNotMatch(invocations, /rails=RAIL\.txt/);
     const gmInv = readFileSync(join(state, 'gate-manifest-invocations'), 'utf8');
     assert.doesNotMatch(gmInv, /"consensusFix":true/, 'no-op/rail-violating consensus-fix must fall back to Strike-2 regeneration, never ship as consensusFix:true');
@@ -203,7 +203,7 @@ test('runPlan: consensus-fix passes gate.build as --rails + --require-rails whil
     );
     assert.deepEqual(r1.merged, ['T1']);
     const inv1 = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
-    assert.match(inv1, /test-cmd=npm test files=T1\.txt rails=npm run lint-check require-rails=true/);
+    assert.match(inv1, /test-cmd=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+'\/bin\/sh' '-c' )?'?npm test'? files=T1\.txt rails=(?:'\/usr\/bin\/env' (?:'-u[^']*' |'-u' '[^']+' )+'\/bin\/sh' '-c' )?'?npm run lint-check'? require-rails=true/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
@@ -251,12 +251,23 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
     chmodSync(bwrapPath, 0o755);
     const envWithBwrap = { PATH: `${fakeBin}:${process.env.PATH}` };
 
-    // 1. AGB_SANDBOX_GATES=0 returns raw command untouched
+    // 1. AGB_SANDBOX_GATES=0 returns raw command when no sensitive keys exist, and scrubs LLM/sensitive keys via /usr/bin/env -u when present
     const disabled = wrapConsensusGateCommand("pytest -k 'unit'", repo, {
       env: { ...envWithBwrap, AGB_SANDBOX_GATES: '0' },
       sandboxTmpDir: sbxDir,
     });
     assert.deepEqual(disabled, { ok: true, cmd: "pytest -k 'unit'" });
+
+    const disabledWithSecrets = wrapConsensusGateCommand("pytest -k 'unit'", repo, {
+      env: { ...envWithBwrap, AGB_SANDBOX_GATES: '0', OPENAI_API_KEY: 'sk-live', AGB_HOLDOUT_DIR: '/tmp/h' },
+      plat: 'linux',
+      sandboxTmpDir: sbxDir,
+    });
+    assert.equal(disabledWithSecrets.ok, true);
+    assert.match(
+      disabledWithSecrets.cmd,
+      /^'\/usr\/bin\/env'.*'-u' 'OPENAI_API_KEY'.*'-u' 'AGB_HOLDOUT_DIR'.*'\/bin\/sh' '-c' 'pytest -k '\\''unit'\\'''$/,
+    );
 
     // 2. Missing sandboxTmpDir fails closed
     const missingDir = wrapConsensusGateCommand('true', repo, {
@@ -727,6 +738,8 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.ok(denyRepoBoosterReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <repo>/.booster after worktree allow');
       assert.ok(denyRepoBoosterWriteIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must write-deny <repo>/.booster after worktree allow');
       assert.ok(denyLiveDiffReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <HOME>/.adlc/live-diff-tmp');
+      const denyReadonlyRtIdx = darwinSbProfile.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(join(isolatedHomeMask, '.adlc', 'readonly-runtime')))}))`);
+      assert.ok(denyReadonlyRtIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <HOME>/.adlc/readonly-runtime');
 
       const linuxBoosterWrap = wrapConsensusGateCommand('true', wt, {
         env: envMask,
@@ -742,6 +755,10 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.ok(
         linuxBoosterWrap.cmd.includes(`'--tmpfs' '${realpathSync(join(isolatedHomeMask, '.adlc', 'live-diff-tmp'))}'`),
         'Linux consensus/hollow-test bwrap must --tmpfs mask <HOME>/.adlc/live-diff-tmp',
+      );
+      assert.ok(
+        linuxBoosterWrap.cmd.includes(`'--tmpfs' '${realpathSync(join(isolatedHomeMask, '.adlc', 'readonly-runtime'))}'`),
+        'Linux consensus/hollow-test bwrap must --tmpfs mask <HOME>/.adlc/readonly-runtime',
       );
       assert.ok(darwinHyphenWrap.cmd.includes("'-u-S DUMMY_KEY /bin/echo ESCAPED_HOST_BWRAP'"));
     } finally {

@@ -497,6 +497,8 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       assert.ok(masks.includes(join(encRepo, '.booster')), 'enclosing <repo>/.booster inferred when repo omitted');
       assert.ok(masks.includes(join(encRepo, '.worktrees', '.agb_home_stash')), 'enclosing .agb_home_stash masked');
       assert.ok(masks.includes(join(encHome, '.adlc', 'live-diff-tmp')), 'HOME/.adlc/live-diff-tmp masked');
+      assert.ok(masks.includes(join(encHome, '.adlc', 'readonly-runtime')), 'HOME/.adlc/readonly-runtime masked');
+      assert.equal(existsSync(join(encHome, '.adlc', 'readonly-runtime')), true, 'HOME/.adlc/readonly-runtime pre-created for bwrap tmpfs');
 
       const t2Holdout = stageHoldoutScenarios({
         repo: encRepo,
@@ -700,6 +702,43 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           tmpfsHoldoutRootIdx !== -1 && roT2FileIdx > tmpfsHoldoutRootIdx,
           'runHoldoutScenarios bwrap must --tmpfs mask holdoutRoot before --ro-bind of target ticket scenario file'
         );
+
+        // Exercise non-.worktrees nested worktree (explicit repo fallback in resolveEnclosingRepoForGate) + commondir resolution in resolveExternalGitDirsForGate
+        const nestedWt = join(encRepo, 'nested', 'wt');
+        const extGitDir = join(encRepo, 'ext-git-worktrees', 'wt');
+        const extCommonDir = join(encRepo, 'ext-common-git');
+        mkdirSync(nestedWt, { recursive: true });
+        mkdirSync(extGitDir, { recursive: true });
+        mkdirSync(extCommonDir, { recursive: true });
+        writeFileSync(join(extGitDir, 'commondir'), '../../ext-common-git\n');
+        writeFileSync(join(nestedWt, '.git'), `gitdir: ${extGitDir}\n`);
+
+        const darwinNestedGate = await runMaskedWorktreeGate('test', 'true', nestedWt, {
+          sandbox: true,
+          repo: encRepo,
+          plat: 'darwin',
+          env: darwinEnv,
+        });
+        assert.equal(darwinNestedGate.ok, true, darwinNestedGate.output);
+        const nestedSbText = readFileSync(capturedGateSb, 'utf8');
+        const nestedDenyRepoIdx = nestedSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`);
+        const nestedAllowWtIdx = nestedSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(nestedWt)}))`);
+        assert.ok(nestedDenyRepoIdx !== -1 && nestedAllowWtIdx > nestedDenyRepoIdx, 'explicit repo fallback must write-protect encRepo before nestedWt');
+        assert.ok(nestedSbText.includes(`(deny file-write* (subpath ${JSON.stringify(extCommonDir)}))`), 'commondir target must be write-denied on darwin');
+
+        const linuxNestedGate = await runMaskedWorktreeGate('test', 'true', nestedWt, {
+          sandbox: true,
+          repo: encRepo,
+          plat: 'linux',
+          env: linuxFakeEnv,
+        });
+        assert.equal(linuxNestedGate.ok, true, linuxNestedGate.output);
+        const nestedBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
+        const nestedRoRepoIdx = findPairIdx(nestedBwrapArgs, '--ro-bind', encRepo);
+        const nestedBindWtIdx = findPairIdx(nestedBwrapArgs, '--bind', nestedWt);
+        const nestedRoCommonIdx = findPairIdx(nestedBwrapArgs, '--ro-bind', extCommonDir);
+        assert.ok(nestedRoRepoIdx !== -1 && nestedBindWtIdx > nestedRoRepoIdx, 'explicit repo fallback must --ro-bind encRepo before --bind nestedWt');
+        assert.ok(nestedRoCommonIdx > nestedBindWtIdx, 'commondir target must be --ro-bind protected after --bind nestedWt');
       }
     } finally {
       rmSync(encRepo, { recursive: true, force: true });

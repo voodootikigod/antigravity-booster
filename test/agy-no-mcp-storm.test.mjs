@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   runAgy,
   buildSpawnEnv,
+  prepareBuilderContainment,
   stageHooksOnlyBoosterPlugin,
   stageFilteredMcpConfig,
   stageIsolatedGeminiHome,
@@ -309,6 +310,11 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
     assert.equal(report.AGB_WORKER_MODE, 'readonly');
     assert.equal(report.AGB_USER_HOME, fx.userHome);
     assert.notEqual(report.HOME, fx.userHome);
+    const expectedReadonlyBase = join(realpathSync(fx.userHome), '.adlc', 'readonly-runtime');
+    assert.ok(
+      report.HOME.startsWith(expectedReadonlyBase),
+      `readonly HOME (${report.HOME}) must be staged under ${expectedReadonlyBase}, never shared os.tmpdir()`,
+    );
     assert.match(report.HOME, /agb-ro-.*[/\\]\.agb_home$/);
     assert.equal(report.USERPROFILE, report.HOME);
     assert.equal(report.XDG_CONFIG_HOME, join(report.HOME, '.config'));
@@ -323,7 +329,7 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
     assert.equal(existsSync(report.HOME), false, 'ephemeral agb-ro-* .agb_home must be removed in finally');
     assert.equal(existsSync(dirname(report.HOME)), false, 'ephemeral agb-ro-* root must be removed in finally');
 
-    // Also verify cleanup happens when spawn fails synchronously (isolated TMPDIR avoids racing parallel test files)
+    // Also verify cleanup happens when spawn fails synchronously (and symlinked readonly-runtime degrades cleanly)
     const privateTmp = join(fx.root, 'private-tmp');
     mkdirSync(privateTmp, { recursive: true });
     const savedTmpdir = process.env.TMPDIR;
@@ -339,10 +345,21 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
       assert.equal(failRes.ok, false);
       assert.equal(failRes.kind, 'spawn');
       assert.deepEqual(
-        readdirSync(privateTmp).filter((d) => d.startsWith('agb-ro-')),
+        readdirSync(expectedReadonlyBase).filter((d) => d.startsWith('agb-ro-')),
         [],
-        'failed readonly spawn must not leak agb-ro-* dirs',
+        'failed readonly spawn must not leak agb-ro-* dirs in .adlc/readonly-runtime',
       );
+      rmSync(expectedReadonlyBase, { recursive: true, force: true });
+      symlinkSync(privateTmp, expectedReadonlyBase, 'dir');
+      const symRes = await runAgy({
+        bin: fx.mockAgyBin,
+        model: 'gemini-4-neon-medium',
+        prompt: 'symlink readonly-runtime probe',
+        role: 'prosecutor',
+        worker: { mode: 'readonly' },
+      });
+      assert.equal(symRes.ok, false, 'symlinked .adlc/readonly-runtime must fail closed without throwing');
+      assert.equal(symRes.kind, 'containment_unavailable');
     } finally {
       if (savedTmpdir === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = savedTmpdir;
@@ -743,6 +760,58 @@ test('stageIsolatedGeminiHome stages only Library/Keychains on darwin for agy 1.
     stageIsolatedGeminiHome(agbLinux, userHome, { mode: 'readonly', platform: 'linux' });
     assert.equal(existsSync(join(agbLinux, 'Library')), false);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareBuilderContainment darwin Seatbelt write-protects enclosing tmpdir repo while allowing worktree and denying .agb_home_stash + readonly-runtime', { skip: process.platform === 'win32' }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-sbpl-enc-')));
+  const userHome = join(root, 'home');
+  const tmpRepo = join(root, 'repo');
+  const wt = join(tmpRepo, '.worktrees', 'agb-t1');
+  const fakeSbDir = join(root, 'sb-bin');
+  const fakeState = join(root, 'fake-state');
+  let cleanup = null;
+  const savedPath = process.env.PATH;
+  try {
+    mkdirSync(join(userHome, '.gemini'), { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(fakeSbDir, { recursive: true });
+    mkdirSync(fakeState, { recursive: true });
+    writeFileSync(join(fakeSbDir, 'sandbox-exec'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    process.env.PATH = `${fakeSbDir}:${savedPath}`;
+
+    const prep = await prepareBuilderContainment({
+      agyBin: FAKE_AGY,
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: { ...process.env, FAKE_STATE_DIR: fakeState },
+      userHome,
+      platform: 'darwin',
+    });
+    cleanup = prep.cleanup;
+    assert.equal(prep.ok, true, prep.error);
+    assert.equal(prep.launchBin, 'sandbox-exec');
+    assert.equal(prep.launchArgs[0], '-p');
+    const sbProfile = prep.launchArgs[1];
+    const canonicalTmp = realpathSync(tmpdir());
+    const allowTmpIdx = sbProfile.indexOf(`(allow file-write* (subpath "${canonicalTmp}"))`);
+    const denyRepoIdx = sbProfile.indexOf(`(deny file-write* (subpath "${tmpRepo}"))`);
+    const allowWtAfterIdx = sbProfile.lastIndexOf(`(allow file-write* (subpath "${wt}"))`);
+    const allowStateIdx = sbProfile.lastIndexOf(`(allow file-write* (subpath "${fakeState}"))`);
+    assert.ok(allowTmpIdx !== -1 && denyRepoIdx > allowTmpIdx, 'enclosing tmpRepo write-deny must follow canonical tmpdir write-allow');
+    assert.ok(allowWtAfterIdx > denyRepoIdx, 'worktree write-allow must be re-emitted after enclosing tmpRepo write-deny');
+    assert.ok(allowStateIdx > denyRepoIdx, 'FAKE_STATE_DIR write-allow must follow enclosing tmpRepo write-deny');
+    assert.ok(sbProfile.includes(`(deny file-read* (subpath "${join(tmpRepo, '.worktrees', '.agb_home_stash')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(tmpRepo, '.worktrees', '.agb_home_stash')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-read* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
+  } finally {
+    process.env.PATH = savedPath;
+    try { cleanup?.(); } catch {}
     rmSync(root, { recursive: true, force: true });
   }
 });
