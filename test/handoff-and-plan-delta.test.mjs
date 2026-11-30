@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,21 +121,60 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     assert.match(md, /READY FOR P6 HANDOFF/);
     assert.match(md, /src\/widget\.mjs/);
 
-    // 5. Symlinked <opts.env.AGB_HOME_DIR>/.adlc/readonly-runtime degrades cleanly to { ok: false, stage: 'prosecute' } without throwing (even with cached status.json quota)
+    // 5. opts.env (AGB_AGY_BIN + AGB_HOME_DIR without opts.agyBin) threads cleanly through refreshQuota -> prosecute -> runAgy, cleans up scratch, and degrades cleanly when symlinked
+    const validHandoffHome = join(htmlDir, 'valid-handoff-home');
+    mkdirSync(join(validHandoffHome, '.gemini'), { recursive: true });
+    const envOnlyRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      recordManifest: false,
+      env: { ...process.env, AGB_AGY_BIN: FAKE_AGY, AGB_HOME_DIR: validHandoffHome },
+    });
+    assert.equal(envOnlyRes.ok, true, `expected opts.env AGB_AGY_BIN + AGB_HOME_DIR to succeed: ${JSON.stringify(envOnlyRes)}`);
+    assert.equal(envOnlyRes.prosecution.verdict, 'ship');
+    const validRoDir = join(realpathSync(validHandoffHome), '.adlc', 'readonly-runtime');
+    assert.deepEqual(
+      readdirSync(validRoDir).filter((d) => d.startsWith('agb-handoff-prosecute-')),
+      [],
+      'agb-handoff-prosecute-* scratch dir must be removed in finally',
+    );
+
     const symHandoffHome = join(htmlDir, 'sym-handoff-home');
     mkdirSync(join(symHandoffHome, '.adlc'), { recursive: true });
     symlinkSync(htmlDir, join(symHandoffHome, '.adlc', 'readonly-runtime'), 'dir');
-    mkdirSync(join(repo, '.booster'), { recursive: true });
+    const reqSymRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      requireProsecutor: true,
+      agyBin: FAKE_AGY,
+      recordManifest: false,
+      env: { ...process.env, AGB_HOME_DIR: symHandoffHome },
+    });
+    assert.equal(reqSymRes.ok, false);
+    assert.equal(reqSymRes.stage, 'prosecute_unavailable');
+
+    const postQuotaHome = join(htmlDir, 'post-quota-sym-home');
+    mkdirSync(postQuotaHome, { recursive: true });
+    const postQuotaSymAgy = join(htmlDir, 'post-quota-sym-agy.mjs');
     writeFileSync(
-      join(repo, '.booster', 'status.json'),
-      JSON.stringify({
-        updatedAt: new Date().toISOString(),
-        quota: {
-          gemini: { fiveHourRemainingPercent: 90, weeklyRemainingPercent: 90 },
-          'claude-gpt': { fiveHourRemainingPercent: 90, weeklyRemainingPercent: 90 },
-        },
-      }),
-      { mode: 0o600 }
+      postQuotaSymAgy,
+      [
+        '#!/usr/bin/env node',
+        "import { spawnSync } from 'node:child_process';",
+        "import { rmSync, symlinkSync } from 'node:fs';",
+        `const res = spawnSync(${JSON.stringify(FAKE_AGY)}, process.argv.slice(2), { stdio: 'inherit', env: process.env });`,
+        "if (process.argv.includes('/quota')) {",
+        `  const roPath = ${JSON.stringify(join(postQuotaHome, '.adlc', 'readonly-runtime'))};`,
+        '  rmSync(roPath, { recursive: true, force: true });',
+        `  symlinkSync(${JSON.stringify(htmlDir)}, roPath, 'dir');`,
+        '}',
+        'process.exit(res.status ?? 1);',
+      ].join('\n'),
+      { mode: 0o755 },
     );
     const symHandoffRes = await runTicketHandoff(repo, 'T-HO-1', {
       base: 'HEAD',
@@ -143,7 +182,7 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       sandbox: false,
       skipHollow: true,
       recordManifest: false,
-      env: { ...process.env, AGB_AGY_BIN: FAKE_AGY, AGB_HOME_DIR: symHandoffHome },
+      env: { ...process.env, AGB_AGY_BIN: postQuotaSymAgy, AGB_HOME_DIR: postQuotaHome },
     });
     assert.equal(symHandoffRes.ok, false);
     assert.equal(symHandoffRes.stage, 'prosecute');

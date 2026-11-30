@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -527,7 +527,8 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
   const binDir = mkdtempSync(join(tmpdir(), 'agb-prosecute-bin-'));
   const emptyBinDir = mkdtempSync(join(tmpdir(), 'agb-prosecute-empty-'));
   const isolatedTmp = mkdtempSync(join(tmpdir(), 'agb-prosecute-ht-tmp-'));
-  const tmpEnv = { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp };
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'agb-prosecute-ht-home-'));
+  const tmpEnv = { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp, AGB_HOME_DIR: isolatedHome };
   try {
     // 1. Missing worktree fails closed when sandboxing is enabled
     await withFakes({ ...tmpEnv, AGB_SANDBOX_GATES: undefined, FAKE_HOLLOW_TEST_MODE: 'clean' }, async () => {
@@ -580,19 +581,22 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
       const htLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
       assert.match(htLog, /^test-cmd='?bwrap'? .*--unshare-net.*npm test.* base=main/);
       assert.match(htLog, /\|\| exit 126/, 'sanitizePostRunWorktree post-trial purge must wrap hollow-test command');
-      assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
+      const expectedRoBase = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+      assert.ok(htLog.includes(expectedRoBase), 'sandbox control dir must be created inside isolated .adlc/readonly-runtime');
+      assert.equal(htLog.includes(join(isolatedTmp, 'agb-prosecute-ht-sbx-')), false, 'sandbox control dir must never live inside shared TMPDIR');
     }
 
-    // Unexpected operational throw (e.g. non-directory TMPDIR during mkdtempSync) degrades to { ok: false, error }
-    const badTmpFile = join(isolatedTmp, 'not-a-dir');
-    writeFileSync(badTmpFile, 'file\n');
-    await withFakes({ TMPDIR: badTmpFile, TMP: badTmpFile, TEMP: badTmpFile, AGB_SANDBOX_GATES: undefined }, async () => {
+    // Unexpected operational throw (e.g. non-directory AGB_HOME_DIR during createReadonlyRuntimeScratch) degrades to { ok: false, error }
+    const badHomeFile = join(isolatedTmp, 'not-a-dir');
+    writeFileSync(badHomeFile, 'file\n');
+    await withFakes({ AGB_HOME_DIR: badHomeFile, AGB_SANDBOX_GATES: undefined }, async () => {
       const degraded = await runHollowTest({ worktree, testCmd: 'npm test' });
       assert.equal(degraded.ok, false);
       assert.ok(degraded.error);
     });
 
-    const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-prosecute-ht-sbx-'));
+    const roRtDir = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime');
+    const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-prosecute-ht-sbx-')) : [];
     assert.deepEqual(leakedSbxDirs, [], 'sandbox temp dirs must be cleaned up');
   } finally {
     rmSync(worktree, { recursive: true, force: true });
@@ -600,6 +604,7 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
     rmSync(binDir, { recursive: true, force: true });
     rmSync(emptyBinDir, { recursive: true, force: true });
     rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedHome, { recursive: true, force: true });
   }
 });
 

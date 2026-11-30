@@ -12461,14 +12461,15 @@ function defaultAgyBin() {
     return process.env.AGB_AGY_BIN || "agy";
   }
 }
-async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TIMEOUT_MS } = {}) {
+async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TIMEOUT_MS, env = process.env } = {}) {
   let cleanup = null;
   try {
     const isBundled = Boolean(true);
-    const userHome = resolveUserHome({ env: process.env, bundled: isBundled });
+    const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+    const userHome = resolveUserHome({ env: effectiveEnv, bundled: isBundled });
     const staged = stageReadonlyGeminiHome(userHome, { allowCodegraph: false });
     cleanup = staged.cleanup;
-    const probeEnv = { ...process.env };
+    const probeEnv = { ...effectiveEnv };
     for (const k of Object.keys(probeEnv)) {
       if (/^(?:home|userprofile|xdg_config_home|agb_user_home|agb_worker_mode|agb_worker_ticket|agb_worker_build_cmd)$/i.test(k)) {
         delete probeEnv[k];
@@ -12766,7 +12767,7 @@ var init_pools = __esm({
           this.#remotePollTimer = null;
         }
       }
-      async refreshQuota(agyBin = defaultAgyBin(), { allowStatusCache = false } = {}) {
+      async refreshQuota(agyBin = defaultAgyBin(), { allowStatusCache = false, env = process.env } = {}) {
         if (allowStatusCache === true && process.env.AGB_IGNORE_STATUS_QUOTA_CACHE !== "1") {
           let bypassCache = this.circuitBreakerTripped || this.quotaRefreshFailures > 0;
           if (!bypassCache) {
@@ -12788,7 +12789,7 @@ var init_pools = __esm({
           }
         }
         try {
-          const data = await probeQuota(agyBin);
+          const data = await probeQuota(agyBin, { env });
           this.updateFromQuota(data);
           return { ok: true, quota: this.quota };
         } catch (err) {
@@ -14381,6 +14382,26 @@ function stageBuilderGeminiHome(cwd, userHome, platform4 = process.platform, opt
     repoRoot: opts?.repoRoot ?? worktreeDir
   });
 }
+function resolveWithExistingAncestorRealpath(p) {
+  const abs = resolve12(p);
+  try {
+    if (existsSync23(abs)) return realpathSync7(abs);
+  } catch {
+  }
+  const suffix = [];
+  let cur = abs;
+  while (cur && cur !== dirname17(cur)) {
+    suffix.unshift(basename8(cur));
+    cur = dirname17(cur);
+    try {
+      if (existsSync23(cur)) {
+        return join25(realpathSync7(cur), ...suffix);
+      }
+    } catch {
+    }
+  }
+  return abs;
+}
 function createReadonlyRuntimeScratch(prefix = "agb-ro-", userHome = resolveUserHome()) {
   const baseHome = typeof userHome === "string" && userHome.trim() ? resolve12(userHome.trim()) : homedir7();
   const homePreSt = lstatSync12(baseHome, { throwIfNoEntry: false });
@@ -14518,7 +14539,7 @@ function buildSpawnEnv({
   const isWin = platform4 === "win32";
   const effectiveIsBuilder = Boolean(isBuilder || role === "builder");
   const effectiveEnv = env ? { ...processEnv, ...env } : processEnv;
-  const resolvedUserHome = userHome ?? resolveUserHome({ env: processEnv });
+  const resolvedUserHome = userHome ?? resolveUserHome({ env: effectiveEnv });
   const effectiveRepoRoot = repoRoot ?? repo ?? cwd ?? null;
   const allowCodegraph = shouldProjectCodegraphMcp(effectiveRepoRoot, effectiveEnv);
   let spawnEnv = {};
@@ -14784,14 +14805,14 @@ async function prepareBuilderContainment({
   cleanup = () => {
     if (argsTempDir) {
       try {
-        rmSync8(argsTempDir, { recursive: true, force: true });
+        forceRemoveTree(argsTempDir);
       } catch {
       }
       argsTempDir = null;
     }
     if (bwrapTempDir) {
       try {
-        rmSync8(bwrapTempDir, { recursive: true, force: true });
+        forceRemoveTree(bwrapTempDir);
       } catch {
       }
       bwrapTempDir = null;
@@ -15244,16 +15265,26 @@ async function prepareBuilderContainment({
           }
         }
         const unbundledRun = false;
-        if (unbundledRun && typeof effectiveEnv?.AGB_HOLDOUT_DIR === "string" && effectiveEnv.AGB_HOLDOUT_DIR.trim()) {
-          const customHoldout = resolve12(effectiveEnv.AGB_HOLDOUT_DIR.trim());
-          const holdoutTargets = /* @__PURE__ */ new Set([customHoldout]);
-          try {
-            if (existsSync23(customHoldout)) holdoutTargets.add(realpathSync7(customHoldout));
-          } catch {
-          }
-          for (const hTarget of holdoutTargets) {
-            if (existsSync23(hTarget)) {
-              launchArgs.push("--tmpfs", hTarget);
+        if (unbundledRun) {
+          for (const rawCustomHoldout of [effectiveEnv?.AGB_HOLDOUT_DIR, process.env?.AGB_HOLDOUT_DIR]) {
+            if (typeof rawCustomHoldout === "string" && rawCustomHoldout.trim() && !/[\r\n\0]/.test(rawCustomHoldout)) {
+              const customHoldout = resolve12(rawCustomHoldout.trim());
+              const parentDir = dirname17(customHoldout);
+              try {
+                if (statSync6(parentDir).isDirectory() && !lstatSync12(customHoldout, { throwIfNoEntry: false })?.isSymbolicLink()) {
+                  const candidateReal = join25(realpathSync7(parentDir), basename8(customHoldout));
+                  if (candidateReal !== realAllowedDir && !candidateReal.startsWith(realAllowedDir + sep5)) {
+                    mkdirSync11(customHoldout, { recursive: true, mode: 448 });
+                  }
+                }
+              } catch {
+              }
+              const holdoutTargets = /* @__PURE__ */ new Set([customHoldout, resolveWithExistingAncestorRealpath(customHoldout)]);
+              for (const hTarget of holdoutTargets) {
+                if (existsSync23(hTarget)) {
+                  launchArgs.push("--tmpfs", hTarget);
+                }
+              }
             }
           }
         }
@@ -15443,62 +15474,57 @@ async function prepareBuilderContainment({
           }
         }
         const seatbeltHoldoutDenyPaths = /* @__PURE__ */ new Set();
+        const addSeatbeltDeny = (p) => {
+          if (!p || typeof p !== "string" || /[\r\n\0]/.test(p)) return;
+          const abs = resolve12(p);
+          seatbeltHoldoutDenyPaths.add(abs);
+          seatbeltHoldoutDenyPaths.add(resolveWithExistingAncestorRealpath(abs));
+        };
         for (const h of holdoutHomes) {
           if (h && !/[\r\n\0]/.test(h)) {
-            const hp = join25(h, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster", "holdouts");
-            seatbeltHoldoutDenyPaths.add(hp);
-            try {
-              if (existsSync23(hp)) seatbeltHoldoutDenyPaths.add(realpathSync7(hp));
-            } catch {
-            }
-            const ldp = join25(h, ".adlc", "live-diff-tmp");
-            seatbeltHoldoutDenyPaths.add(ldp);
-            try {
-              if (existsSync23(ldp)) seatbeltHoldoutDenyPaths.add(realpathSync7(ldp));
-            } catch {
-            }
-            const rrp = join25(h, ".adlc", "readonly-runtime");
-            seatbeltHoldoutDenyPaths.add(rrp);
-            try {
-              if (existsSync23(rrp)) seatbeltHoldoutDenyPaths.add(realpathSync7(rrp));
-            } catch {
-            }
+            addSeatbeltDeny(join25(h, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster", "holdouts"));
+            addSeatbeltDeny(join25(h, ".adlc", "live-diff-tmp"));
+            addSeatbeltDeny(join25(h, ".adlc", "readonly-runtime"));
           }
         }
-        seatbeltHoldoutDenyPaths.add(join25(allowedDir, ".booster"));
-        seatbeltHoldoutDenyPaths.add(join25(realAllowedDir, ".booster"));
+        addSeatbeltDeny(join25(allowedDir, ".booster"));
+        addSeatbeltDeny(join25(realAllowedDir, ".booster"));
         const inferredEnclosingRepo = resolveCanonicalBuilderRepo(allowedDir, repo);
         const enclosingRepoCandidates = /* @__PURE__ */ new Set();
         for (const rRoot of [effectiveRepoRoot, inferredEnclosingRepo]) {
           if (rRoot && !/[\r\n\0]/.test(rRoot)) {
             const absRepo = resolve12(rRoot);
-            seatbeltHoldoutDenyPaths.add(join25(absRepo, ".booster"));
-            seatbeltHoldoutDenyPaths.add(join25(absRepo, ".worktrees", ".agb_home_stash"));
-            if (absRepo !== allowedDir && absRepo !== realAllowedDir && (allowedDir.startsWith(absRepo + sep5) || realAllowedDir.startsWith(absRepo + sep5))) {
-              enclosingRepoCandidates.add(absRepo);
-            }
-            try {
-              if (existsSync23(rRoot)) {
-                const realRepo = realpathSync7(rRoot);
-                seatbeltHoldoutDenyPaths.add(join25(realRepo, ".booster"));
-                seatbeltHoldoutDenyPaths.add(join25(realRepo, ".worktrees", ".agb_home_stash"));
-                if (realRepo !== allowedDir && realRepo !== realAllowedDir && (allowedDir.startsWith(realRepo + sep5) || realAllowedDir.startsWith(realRepo + sep5))) {
-                  enclosingRepoCandidates.add(realRepo);
-                }
+            const realOrAncRepo = resolveWithExistingAncestorRealpath(absRepo);
+            addSeatbeltDeny(join25(absRepo, ".booster"));
+            addSeatbeltDeny(join25(absRepo, ".worktrees", ".agb_home_stash"));
+            addSeatbeltDeny(join25(realOrAncRepo, ".booster"));
+            addSeatbeltDeny(join25(realOrAncRepo, ".worktrees", ".agb_home_stash"));
+            for (const candRepo of [absRepo, realOrAncRepo]) {
+              if (candRepo !== allowedDir && candRepo !== realAllowedDir && (allowedDir.startsWith(candRepo + sep5) || realAllowedDir.startsWith(candRepo + sep5))) {
+                enclosingRepoCandidates.add(candRepo);
               }
-            } catch {
             }
           }
         }
-        if (unbundledSeatbelt && typeof effectiveEnv?.AGB_HOLDOUT_DIR === "string" && effectiveEnv.AGB_HOLDOUT_DIR.trim() && !/[\r\n\0]/.test(effectiveEnv.AGB_HOLDOUT_DIR)) {
-          const ch = resolve12(effectiveEnv.AGB_HOLDOUT_DIR.trim());
-          seatbeltHoldoutDenyPaths.add(ch);
-          try {
-            if (existsSync23(ch)) seatbeltHoldoutDenyPaths.add(realpathSync7(ch));
-          } catch {
+        if (unbundledSeatbelt) {
+          for (const rawCustomHoldout of [effectiveEnv?.AGB_HOLDOUT_DIR, process.env?.AGB_HOLDOUT_DIR]) {
+            if (typeof rawCustomHoldout === "string" && rawCustomHoldout.trim() && !/[\r\n\0]/.test(rawCustomHoldout)) {
+              addSeatbeltDeny(rawCustomHoldout.trim());
+            }
           }
         }
-        const extraHoldoutDenies = [...seatbeltHoldoutDenyPaths].filter((p) => !/[\r\n\0]/.test(p)).map((p) => `
+        const seatbeltUnlinkAncestors = /* @__PURE__ */ new Set();
+        for (const pRoot of [allowedDir, realAllowedDir, ...enclosingRepoCandidates, ...seatbeltHoldoutDenyPaths]) {
+          if (!pRoot || /[\r\n\0]/.test(pRoot)) continue;
+          let curAnc = dirname17(pRoot);
+          while (curAnc && curAnc !== "/" && curAnc !== dirname17(curAnc)) {
+            seatbeltUnlinkAncestors.add(curAnc);
+            curAnc = dirname17(curAnc);
+          }
+        }
+        const extraAncestorUnlinkDenies = [...seatbeltUnlinkAncestors].filter((p) => !/[\r\n\0]/.test(p)).map((p) => `
+(deny file-write-unlink (literal "${escSbpl(p)}"))`).join("");
+        const extraHoldoutDenies = extraAncestorUnlinkDenies + [...seatbeltHoldoutDenyPaths].filter((p) => !/[\r\n\0]/.test(p)).map((p) => `
 (deny file-read* (subpath "${escSbpl(p)}"))
 (deny file-write* (subpath "${escSbpl(p)}"))`).join("");
         let seatbeltEnclosingRepoGuard = "";
@@ -15607,8 +15633,9 @@ async function runAgy({
   cwd = typeof cwd === "string" && Boolean(cwd.trim()) ? cwd : void 0;
   const resolvedModel = resolveModelSlug(model);
   const isBundled = Boolean(true);
-  const userHome = resolveUserHome({ env: process.env, bundled: isBundled });
-  const agyBin = bin ?? process.env.AGB_AGY_BIN ?? (resolveAgyBinary(userHome) || "agy");
+  const effectiveCallEnv = env ? { ...process.env, ...env } : process.env;
+  const userHome = resolveUserHome({ env: effectiveCallEnv, bundled: isBundled });
+  const agyBin = bin ?? (isBundled ? null : effectiveCallEnv.AGB_AGY_BIN) ?? process.env.AGB_AGY_BIN ?? (resolveAgyBinary(userHome) || "agy");
   const effectiveTimeout = outputFormat === "stream-json" && (!timeout || timeout === "0") ? "0" : timeout;
   const pipePromptViaStdin = Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES;
   const args = pipePromptViaStdin ? ["--input-format", "text", "--print-timeout", effectiveTimeout, "--model", resolvedModel] : ["--print", prompt, "--print-timeout", effectiveTimeout, "--model", resolvedModel];
@@ -21801,6 +21828,7 @@ import {
   realpathSync as realpathSync13,
   renameSync as renameSync9,
   rmSync as rmSync12,
+  statSync as statSync9,
   writeFileSync as writeFileSync18
 } from "node:fs";
 import { homedir as homedir11, platform as platform2, tmpdir as tmpdir9 } from "node:os";
@@ -22480,6 +22508,7 @@ async function runHoldoutScenarios(holdoutFiles = [], {
   let cmdBin = process.execPath;
   let cmdArgs = nodeArgs;
   let sandboxTmp = null;
+  let holdoutProfileDir = null;
   let rawCombined = "";
   let exitOk = false;
   let timedOut = false;
@@ -22519,14 +22548,15 @@ async function runHoldoutScenarios(holdoutFiles = [], {
         ...realResolvedFiles.map((f) => dirname20(f))
       ])];
       if (plat === "darwin") {
-        const realSandboxTmp = (() => {
+        holdoutProfileDir = createReadonlyRuntimeScratch("agb-holdout-prof-", resolveUserHome({ env }));
+        const realHoldoutProfileDir = (() => {
           try {
-            return realpathSync13(sandboxTmp);
+            return realpathSync13(holdoutProfileDir);
           } catch {
-            return resolve21(sandboxTmp);
+            return resolve21(holdoutProfileDir);
           }
         })();
-        const profileFile = join37(realSandboxTmp, "holdout.sb");
+        const profileFile = join37(realHoldoutProfileDir, "holdout.sb");
         const maskRules = allMaskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
 (deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
         const allowedHoldoutReads = [];
@@ -22545,14 +22575,25 @@ async function runHoldoutScenarios(holdoutFiles = [], {
             anc = dirname20(anc);
           }
         }
-        const holdoutDenyRules = [...roProtectedDirs, realSandboxTmp].map((d) => `(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
+        const holdoutAncestors = /* @__PURE__ */ new Set();
+        for (const pRoot of [realHoldoutProfileDir, ...roProtectedDirs, ...allMaskDirs]) {
+          if (!pRoot || /[\r\n\0]/.test(pRoot)) continue;
+          let curAnc = dirname20(pRoot);
+          while (curAnc && curAnc !== "/" && curAnc !== dirname20(curAnc)) {
+            holdoutAncestors.add(curAnc);
+            curAnc = dirname20(curAnc);
+          }
+        }
+        const holdoutUnlinkDenies = [...holdoutAncestors].map((anc) => `(deny file-write-unlink (literal ${JSON.stringify(anc)}))`).join("\n");
+        const holdoutDenyRules = [...roProtectedDirs, realHoldoutProfileDir].map((d) => `(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
         const darwinProfile = [
           "(version 1)",
           "(allow default)",
           "(deny network*)",
           "(deny file-write*)",
-          holdoutDenyRules,
           `(allow file-write* (subpath ${JSON.stringify(realScratch)}) (subpath "/dev/null") (subpath "/dev/stdout") (subpath "/dev/stderr") (regex #"^/dev/(null|zero|dtracehelper|tty)"))`,
+          holdoutUnlinkDenies,
+          holdoutDenyRules,
           maskRules,
           ...allowedHoldoutReads
         ].join("\n") + "\n";
@@ -22632,7 +22673,13 @@ ${err?.stderr ?? ""}`;
   } finally {
     if (sandboxTmp) {
       try {
-        rmSync12(sandboxTmp, { recursive: true, force: true });
+        forceRemoveTree(sandboxTmp);
+      } catch {
+      }
+    }
+    if (holdoutProfileDir) {
+      try {
+        forceRemoveTree(holdoutProfileDir);
       } catch {
       }
     }
@@ -22871,10 +22918,7 @@ function collectHoldoutMaskDirs({
     if (!p || typeof p !== "string" || /[\r\n\0]/.test(p)) return;
     const abs = resolve21(p);
     dirs.add(abs);
-    try {
-      if (existsSync34(abs)) dirs.add(realpathSync13(abs));
-    } catch {
-    }
+    dirs.add(resolveWithExistingAncestorRealpath(abs));
   };
   let realCwd = null;
   if (cwd && typeof cwd === "string") {
@@ -22892,6 +22936,16 @@ function collectHoldoutMaskDirs({
     try {
       if (existsSync34(realEffectiveRepo)) realEffectiveRepo = realpathSync13(realEffectiveRepo);
     } catch {
+    }
+    const wtContainer = join37(realEffectiveRepo, ".worktrees");
+    const stashDir = join37(wtContainer, ".agb_home_stash");
+    if (realEffectiveRepo !== realCwd && existsSync34(wtContainer) && !lstatOrNull4(wtContainer)?.isSymbolicLink()) {
+      try {
+        if (!lstatOrNull4(stashDir)) {
+          mkdirSync17(stashDir, { recursive: true, mode: 448 });
+        }
+      } catch {
+      }
     }
     addWithReal(join37(effectiveRepo, ".booster"));
     addWithReal(join37(effectiveRepo, ".worktrees", ".agb_home_stash"));
@@ -22931,17 +22985,20 @@ function collectHoldoutMaskDirs({
       } catch {
       }
     }
+    const liveDiffTmpPath = join37(h, ".adlc", "live-diff-tmp");
     const readonlyRuntimePath = join37(h, ".adlc", "readonly-runtime");
     if (existsSync34(h) && !lstatOrNull4(h)?.isSymbolicLink() && realH !== realCwd && (!realCwd || !realH.startsWith(realCwd + sep9)) && realH !== realEffectiveRepo && !lstatOrNull4(join37(h, ".adlc"))?.isSymbolicLink()) {
-      try {
-        if (!lstatOrNull4(readonlyRuntimePath)) {
-          mkdirSync17(readonlyRuntimePath, { recursive: true, mode: 448 });
+      for (const adlcSub of [liveDiffTmpPath, readonlyRuntimePath]) {
+        try {
+          if (!lstatOrNull4(adlcSub)) {
+            mkdirSync17(adlcSub, { recursive: true, mode: 448 });
+          }
+        } catch {
         }
-      } catch {
       }
     }
     addWithReal(holdoutPath);
-    addWithReal(join37(h, ".adlc", "live-diff-tmp"));
+    addWithReal(liveDiffTmpPath);
     addWithReal(readonlyRuntimePath);
   }
   if (!bundled) {
@@ -22949,7 +23006,12 @@ function collectHoldoutMaskDirs({
       if (typeof rawHoldoutDir === "string" && rawHoldoutDir.trim() && !/[\r\n\0]/.test(rawHoldoutDir)) {
         const absHoldout = resolve21(rawHoldoutDir.trim());
         const holdoutParent = dirname20(absHoldout);
-        if (existsSync34(holdoutParent) && !lstatOrNull4(holdoutParent)?.isSymbolicLink()) {
+        let parentIsDir = false;
+        try {
+          parentIsDir = statSync9(holdoutParent).isDirectory();
+        } catch {
+        }
+        if (parentIsDir) {
           let realParent = holdoutParent;
           try {
             realParent = realpathSync13(holdoutParent);
@@ -23001,7 +23063,7 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
   let args = ["-c", cmd2];
   try {
     if (plat === "darwin") {
-      profileDir = mkdtempSync7(join37(tmpdir9(), "agb-masked-sbpl-"));
+      profileDir = createReadonlyRuntimeScratch("agb-masked-sbpl-", resolveUserHome({ env }));
       const realProfileDir = (() => {
         try {
           return realpathSync13(profileDir);
@@ -23023,7 +23085,15 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
       }
       const profAncestors = /* @__PURE__ */ new Set();
-      for (const pRoot of [realProfileDir, resolve21(profileDir)]) {
+      for (const pRoot of [
+        realProfileDir,
+        resolve21(profileDir),
+        realCwd,
+        ...enclosingRepoRoot ? [enclosingRepoRoot] : [],
+        ...extRoDirs,
+        ...maskDirs
+      ]) {
+        if (!pRoot || /[\r\n\0]/.test(pRoot)) continue;
         let curAnc = dirname20(pRoot);
         while (curAnc && curAnc !== "/" && curAnc !== dirname20(curAnc)) {
           profAncestors.add(curAnc);
@@ -23043,7 +23113,7 @@ ${denyLines}
       bin = "sandbox-exec";
       args = ["-f", profileFile, "/bin/sh", "-c", cmd2];
     } else {
-      emptyRoDir = mkdtempSync7(join37(tmpdir9(), "agb-masked-ro-"));
+      emptyRoDir = createReadonlyRuntimeScratch("agb-masked-ro-", resolveUserHome({ env }));
       const realEmptyRoDir = (() => {
         try {
           return realpathSync13(emptyRoDir);
@@ -23115,13 +23185,13 @@ ${err?.stderr ?? ""}`.slice(-2e3);
   } finally {
     if (profileDir) {
       try {
-        rmSync12(profileDir, { recursive: true, force: true });
+        forceRemoveTree(profileDir);
       } catch {
       }
     }
     if (emptyRoDir) {
       try {
-        rmSync12(emptyRoDir, { recursive: true, force: true });
+        forceRemoveTree(emptyRoDir);
       } catch {
       }
     }
@@ -23152,6 +23222,7 @@ var init_holdout = __esm({
     init_agy();
     init_gates();
     init_twins();
+    init_worktrees();
     execFileP3 = promisify5(execFile6);
     IS_BUNDLED4 = Boolean(true);
     SAFE_SEGMENT_RE2 = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -23536,12 +23607,12 @@ async function checkFlailDetector({ logFile, scope, adlcBin, cwd }) {
   let targetFile = logFile;
   if (logFile.endsWith(".jsonl")) {
     const { readFileSync: readFileSync49, writeFileSync: writeFileSync35 } = await import("node:fs");
-    const { tmpdir: tmpdir17 } = await import("node:os");
+    const { tmpdir: tmpdir16 } = await import("node:os");
     const { join: join60 } = await import("node:path");
     const { randomUUID: randomUUID21 } = await import("node:crypto");
     try {
       const lines = readFileSync49(logFile, "utf8").trim().split("\n").filter(Boolean);
-      targetFile = join60(tmpdir17(), `flail-${randomUUID21()}.log`);
+      targetFile = join60(tmpdir16(), `flail-${randomUUID21()}.log`);
       tmpDirToClean = targetFile;
       let legacyContent = "";
       for (const line of lines) {
@@ -23933,8 +24004,17 @@ function wrapConsensusGateCommand(cmd2, worktree, {
       extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(join38(realWorktree, ".git"))}))`);
       extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(join38(realWorktree, "node_modules"))}))`);
     }
+    const extProtectedDirs = protectHostWorktree ? resolveExternalWorktreeReadOnlyDirs(realWorktree) : [];
     const sbxAncestors = /* @__PURE__ */ new Set();
-    for (const sbxRoot of [realSandboxTmpDir, resolve22(sandboxTmpDir)]) {
+    for (const sbxRoot of [
+      realSandboxTmpDir,
+      resolve22(sandboxTmpDir),
+      realWorktree,
+      ...enclosingRepoRoot ? [enclosingRepoRoot] : [],
+      ...extProtectedDirs,
+      ...maskDirs
+    ]) {
+      if (!sbxRoot || /[\r\n\0]/.test(sbxRoot)) continue;
       let curAnc = dirname21(sbxRoot);
       while (curAnc && curAnc !== "/" && curAnc !== dirname21(curAnc)) {
         sbxAncestors.add(curAnc);
@@ -23947,7 +24027,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
     extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(realSandboxTmpDir)}))`);
     extraDenies.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
     if (protectHostWorktree) {
-      for (const extDir of resolveExternalWorktreeReadOnlyDirs(realWorktree)) {
+      for (const extDir of extProtectedDirs) {
         extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
       }
       if (allowTrackedBuildOutputs) {
@@ -24161,7 +24241,7 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
       return { ok: false, applied: false, error: "failed to read changed target files for consensus-fix" };
     }
     snapshotsToRestore = initialSnapshots;
-    sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
+    sandboxTmpDir = createReadonlyRuntimeScratch("agb-cf-sbx-");
     const cfChildEnv = scrubLlmAdlcEnv(process.env);
     try {
       chmodSync9(sandboxTmpDir, 448);
@@ -24838,6 +24918,7 @@ var init_scheduler_verify = __esm({
   "lib/scheduler-verify.mjs"() {
     init_tickets2();
     init_adlc_tool();
+    init_agy();
     init_gates();
     init_run_integrity();
     init_worktrees();
@@ -24921,7 +25002,6 @@ var init_scheduler_verify = __esm({
 
 // lib/prosecute.mjs
 import { existsSync as existsSync36, mkdtempSync as mkdtempSync9, readFileSync as readFileSync30, rmSync as rmSync14 } from "node:fs";
-import { tmpdir as tmpdir11 } from "node:os";
 import { basename as basename12, join as join39, resolve as resolve23 } from "node:path";
 function toNonNegInt2(val) {
   return typeof val === "number" && Number.isFinite(val) && val >= 0 ? Math.round(val) : 0;
@@ -25096,7 +25176,7 @@ async function runHollowTest({
   let hollowSandboxDir;
   try {
     if (useSandbox) {
-      hollowSandboxDir = mkdtempSync9(join39(tmpdir11(), "agb-prosecute-ht-sbx-"));
+      hollowSandboxDir = createReadonlyRuntimeScratch("agb-prosecute-ht-sbx-");
     }
     cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true, purgeRootNodeModules: shouldPurgeRootNm });
     let hollowTestCmd = effectiveTestCmd;
@@ -25176,7 +25256,8 @@ async function prepareProsecutionPrecheck({
   shortCircuitHollowTest = true,
   codegraph = true,
   seed,
-  hollowTest: hollowTestOpt
+  hollowTest: hollowTestOpt,
+  env
 } = {}) {
   const diffText = typeof diff === "string" ? diff : String(diff ?? "");
   const hollowTest = hollowTestOpt !== void 0 ? hollowTestOpt : worktree ? await runHollowTest({ worktree, rootRepo, testCmd, base, adlcBin, changedFiles: changedFiles2, codegraph }) : null;
@@ -25185,7 +25266,8 @@ async function prepareProsecutionPrecheck({
   let blastRadius = null;
   let contextPack = null;
   try {
-    const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = createReadonlyRuntimeScratch("agb-prosecute-norepo-");
+    const precheckHome = resolveUserHome({ env: env ? { ...process.env, ...env } : process.env });
+    const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = createReadonlyRuntimeScratch("agb-prosecute-norepo-", precheckHome);
     const effectiveRootRepo = hasTargetRepo ? rootRepo ?? worktree : effectiveWorktree;
     const scope = Array.isArray(ticket?.scope) ? ticket.scope : [];
     const contextTag = seed ? deriveDeterministicFenceTag(seed, `callers:${diffText}`) : void 0;
@@ -25261,6 +25343,8 @@ async function prosecute({
   model,
   builderModel = null,
   cwd,
+  bin,
+  env,
   logFile,
   worktree,
   rootRepo,
@@ -25314,7 +25398,8 @@ async function prosecute({
     shortCircuitHollowTest,
     codegraph,
     seed,
-    hollowTest: hollowTestOpt
+    hollowTest: hollowTestOpt,
+    env
   });
   const hollowTest = resolvedPrecheck?.hollowTest ?? null;
   const blastRadius = resolvedPrecheck?.blastRadius ?? null;
@@ -25364,6 +25449,8 @@ ${contextBlock}` : basePrompt;
     model,
     prompt: fullPrompt,
     cwd,
+    bin,
+    env,
     repo: worktree,
     timeout: "8m",
     logFile,
@@ -26131,7 +26218,7 @@ var init_tui = __esm({
 import { execFileSync as execFileSync17 } from "node:child_process";
 import net2 from "node:net";
 import crypto6 from "node:crypto";
-import { tmpdir as tmpdir12 } from "node:os";
+import { tmpdir as tmpdir11 } from "node:os";
 import { dirname as dirname23, isAbsolute as isAbsolute15, join as join41, relative as relative16, resolve as resolve27 } from "node:path";
 import {
   chmodSync as chmodSync10,
@@ -26342,7 +26429,7 @@ function resolveControlEndpoint(repo) {
     return primary;
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return join41(tmpdir12(), `agb-ctrl-${uid}-${hash}.sock`);
+  return join41(tmpdir11(), `agb-ctrl-${uid}-${hash}.sock`);
 }
 async function startControlServer(repo, handlers = {}, { runId = null } = {}) {
   const { canonicalRepo, boosterDir } = ensureSafeBoosterDir(repo);
@@ -29878,7 +29965,7 @@ var init_esm = __esm({
 });
 
 // lib/active-rails.mjs
-import { existsSync as existsSync40, lstatSync as lstatSync24, statSync as statSync9 } from "node:fs";
+import { existsSync as existsSync40, lstatSync as lstatSync24, statSync as statSync10 } from "node:fs";
 import { dirname as dirname25, join as join43, resolve as resolve31 } from "node:path";
 function isActiveTicket(ticket) {
   if (!ticket || typeof ticket !== "object") return true;
@@ -31510,7 +31597,7 @@ import {
   chmodSync as chmodSync17
 } from "node:fs";
 import { join as join52, dirname as dirname31, resolve as resolve41, basename as basename16 } from "node:path";
-import { homedir as homedir15, tmpdir as tmpdir15 } from "node:os";
+import { homedir as homedir15, tmpdir as tmpdir14 } from "node:os";
 import { randomUUID as randomUUID20 } from "node:crypto";
 function isBundledRuntime2() {
   return IS_BUNDLED_STATUSLINE || true;
@@ -31695,7 +31782,7 @@ function findAdlcRoot(targetDir, resolvedHome) {
   const stopHome = resolvedHome ? resolve41(resolvedHome) : null;
   let stopTmp = null;
   try {
-    stopTmp = resolve41(tmpdir15());
+    stopTmp = resolve41(tmpdir14());
   } catch {
   }
   while (true) {
@@ -32625,11 +32712,11 @@ import {
   chmodSync as chmodSync18,
   copyFileSync as copyFileSync8,
   realpathSync as realpathSync24,
-  statSync as statSync11,
+  statSync as statSync12,
   mkdtempSync as mkdtempSync12
 } from "node:fs";
 import { join as join57, dirname as dirname34, resolve as resolve43, sep as sep14, isAbsolute as isAbsolute20, delimiter as delimiter2 } from "node:path";
-import { homedir as homedir18, tmpdir as tmpdir16 } from "node:os";
+import { homedir as homedir18, tmpdir as tmpdir15 } from "node:os";
 import { execFileSync as execFileSync29, spawn as spawn7 } from "node:child_process";
 import { randomBytes as randomBytes6 } from "node:crypto";
 function paths(home) {
@@ -32668,7 +32755,7 @@ function treeSize(dir) {
     if (STAGE_COPY_EXCLUSIONS.includes(e.name)) continue;
     const full = join57(dir, e.name);
     if (e.isDirectory()) total += treeSize(full);
-    else if (e.isFile()) total += statSync11(full).size;
+    else if (e.isFile()) total += statSync12(full).size;
   }
   return total;
 }
@@ -32946,7 +33033,7 @@ function defaultUninstallerArgv(home) {
 }
 async function handOverUninstall(ctx) {
   const { home, lock, agyBin, log: log2, err } = ctx;
-  const dir = mkdtempSync12(join57(ctx.tmpParent ?? tmpdir16(), UNINSTALLER_DIR_PREFIX));
+  const dir = mkdtempSync12(join57(ctx.tmpParent ?? tmpdir15(), UNINSTALLER_DIR_PREFIX));
   chmodSync18(dir, 448);
   const rawLauncher = ctx.uninstaller ?? defaultUninstallerArgv(home);
   const isWin = process.platform === "win32";
@@ -33732,9 +33819,9 @@ init_stream_watchdog();
 init_doctor2();
 init_gates();
 init_prosecute();
-import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync3, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
+import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync3, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync11, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { homedir as homedir14, tmpdir as tmpdir13 } from "node:os";
+import { homedir as homedir14, tmpdir as tmpdir12 } from "node:os";
 import path4, { join as join47, resolve as resolve34, isAbsolute as isAbsolute18, dirname as dirname28, basename as basename14 } from "node:path";
 import { pathToFileURL as pathToFileURL4 } from "node:url";
 import crypto8 from "node:crypto";
@@ -37671,7 +37758,7 @@ Fix: ${agyCheck.fix}`);
       while (true) {
         const cand = join47(dir, "node_modules");
         try {
-          const st = statSync10(cand);
+          const st = statSync11(cand);
           if (st.isDirectory() && !existsSync44(join47(cand, ".agb-materialized"))) {
             return cand;
           }
@@ -39876,9 +39963,12 @@ ${postDarkCheck.error}`);
           restoreWorktreeCommittedState(integrationPath, { purgeRootNodeModules: false });
           const modifiedTests = diffFiles.filter((p) => p.startsWith("test/"));
           if (modifiedTests.length > 0 && gate?.test) {
-            const hollowSandboxDir = process.env.AGB_SANDBOX_GATES !== "0" ? mkdtempSync11(join47(tmpdir13(), "agb-ht-sbx-")) : null;
+            let hollowSandboxDir = null;
             let htTwinHandle = null;
             try {
+              if (process.env.AGB_SANDBOX_GATES !== "0") {
+                hollowSandboxDir = createReadonlyRuntimeScratch("agb-ht-sbx-");
+              }
               const effectiveHollowCmd = resolveHollowTestCommand(diffFiles, {
                 repo: integrationPath,
                 fallbackTestCmd: gate.test
@@ -40763,7 +40853,7 @@ init_plugin_paths();
 init_shape();
 init_context_slice();
 init_decision_engine();
-import { tmpdir as tmpdir14 } from "node:os";
+import { tmpdir as tmpdir13 } from "node:os";
 import { execFileSync as execFileSync22 } from "node:child_process";
 import {
   chmodSync as chmodSync15,
@@ -41063,7 +41153,7 @@ ${JSON.stringify(compactFindings, null, 2)}
 
 Respond with ONLY JSON matching ARBITER_TRIAGE_SCHEMA.`;
 }
-var NO_REPO_SENTINEL = join48(tmpdir14(), `agb-no-repo-${process.pid}-${randomUUID17()}`);
+var NO_REPO_SENTINEL = join48(tmpdir13(), `agb-no-repo-${process.pid}-${randomUUID17()}`);
 var SEAM_LENSES = Object.freeze(["contracts", "correctness_redteam", "security"]);
 var DEFAULT_PRIOR_FINDINGS_REL = join48(".review", "last-findings.json");
 var LENS_ALIASES = {
@@ -44153,10 +44243,11 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         prompt: promptText
       };
     } else {
-      const effectiveAgyBin = agyBin || env.AGB_AGY_BIN || resolveAgyBinary() || "agy";
+      const effectiveAgyBin = agyBin || env?.AGB_AGY_BIN || resolveAgyBinary() || "agy";
       const pools = new PoolSet(void 0, { repo: realRepo });
       const quotaRes = await pools.refreshQuota(effectiveAgyBin, {
-        allowStatusCache: !agyBin && !env.AGB_AGY_BIN
+        allowStatusCache: !agyBin && !env?.AGB_AGY_BIN,
+        env
       });
       if (!quotaRes.ok) {
         if (requireProsecutor) {
@@ -44185,8 +44276,6 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
       } else {
         const prosModel = pools.prosecutorFor(builderModel) ?? PROSECUTORS.gemini;
         let prosecuteScratch = null;
-        const prevAgyBin = process.env.AGB_AGY_BIN;
-        if (agyBin) process.env.AGB_AGY_BIN = agyBin;
         let prosRes;
         try {
           prosecuteScratch = createReadonlyRuntimeScratch(
@@ -44199,6 +44288,8 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             model: prosModel,
             builderModel,
             cwd: prosecuteScratch,
+            bin: effectiveAgyBin,
+            env,
             worktree: null,
             rootRepo: realRepo,
             testCmd,
@@ -44217,15 +44308,9 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             error: err?.message ?? String(err)
           };
         } finally {
-          if (agyBin) {
-            if (prevAgyBin === void 0) delete process.env.AGB_AGY_BIN;
-            else process.env.AGB_AGY_BIN = prevAgyBin;
-          }
-          if (prosecuteScratch) {
-            try {
-              forceRemoveTree(prosecuteScratch);
-            } catch {
-            }
+          try {
+            forceRemoveTree(prosecuteScratch);
+          } catch {
           }
         }
         const passedPros = prosRes.verdict === "ship";

@@ -4000,10 +4000,12 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
         )
     );
     assert.deepEqual(symReport.merged, []);
-    assert.match(symReport.failed['T-LEASE-REL'] ?? '', /Readonly runtime scratch failed|prosecution error/);
+    assert.match(symReport.failed['T-LEASE-REL'] ?? '', /Readonly runtime scratch failed/);
     const postRunJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
-    for (const pInfo of Object.values(postRunJson.pools ?? {})) {
-      assert.equal(pInfo.inFlight ?? 0, 0, 'prosecutor pool inFlight count must return to 0 on scratch staging failure');
+    const inFlightEntries = Object.entries(postRunJson.pools?.inFlight ?? {});
+    assert.ok(inFlightEntries.length > 0, 'expected postRunJson.pools.inFlight map to be populated');
+    for (const [poolName, count] of inFlightEntries) {
+      assert.equal(count, 0, `prosecutor pool '${poolName}' inFlight count must return to 0 on scratch staging failure`);
     }
   } finally {
     try { forceRemoveTree(repo); } catch {}

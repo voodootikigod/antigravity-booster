@@ -501,16 +501,25 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       assert.ok(masks.includes(join(encHome, '.adlc', 'readonly-runtime')), 'HOME/.adlc/readonly-runtime masked');
       assert.equal(existsSync(join(encHome, '.adlc', 'readonly-runtime')), true, 'HOME/.adlc/readonly-runtime pre-created for bwrap tmpfs');
 
-      // Scrubbing AGB_HOLDOUT_DIR from gateEnv via scrubDeterministicAdlcEnv / scrubLlmAdlcEnv must NEVER blind collectHoldoutMaskDirs
-      const uncreatedCustomHoldout = join(encRepo, 'custom-uncreated-holdouts');
+      // Scrubbing AGB_HOLDOUT_DIR from gateEnv via scrubDeterministicAdlcEnv / scrubLlmAdlcEnv must NEVER blind collectHoldoutMaskDirs,
+      // and symlinked parent directories (like macOS /tmp -> /private/tmp) must still pre-create & canonicalize uncreated AGB_HOLDOUT_DIR
+      const realHoldoutParent = join(encRepo, 'real-tmp-parent');
+      mkdirSync(realHoldoutParent, { recursive: true });
+      const symHoldoutParent = join(encRepo, 'sym-tmp-parent');
+      symlinkSync(realHoldoutParent, symHoldoutParent, 'dir');
+      const uncreatedViaSymParent = join(symHoldoutParent, 'custom-uncreated-holdouts');
+      const expectedCanonicalHoldout = join(realHoldoutParent, 'custom-uncreated-holdouts');
       const prevProcHoldout = process.env.AGB_HOLDOUT_DIR;
       try {
-        process.env.AGB_HOLDOUT_DIR = uncreatedCustomHoldout;
+        process.env.AGB_HOLDOUT_DIR = uncreatedViaSymParent;
         const detMasks = collectHoldoutMaskDirs({ cwd: encWt, env: scrubDeterministicAdlcEnv(process.env) });
         const llmMasks = collectHoldoutMaskDirs({ cwd: encWt, env: scrubLlmAdlcEnv(process.env) });
-        assert.ok(detMasks.includes(uncreatedCustomHoldout), 'scrubDeterministicAdlcEnv must still mask process.env.AGB_HOLDOUT_DIR');
-        assert.ok(llmMasks.includes(uncreatedCustomHoldout), 'scrubLlmAdlcEnv must still mask process.env.AGB_HOLDOUT_DIR');
-        assert.equal(existsSync(uncreatedCustomHoldout), true, 'custom AGB_HOLDOUT_DIR pre-created for Linux bwrap --tmpfs');
+        assert.ok(detMasks.includes(uncreatedViaSymParent), 'scrubDeterministicAdlcEnv must include lexical AGB_HOLDOUT_DIR');
+        assert.ok(detMasks.includes(expectedCanonicalHoldout), 'collectHoldoutMaskDirs must include canonical realpath of AGB_HOLDOUT_DIR under symlinked parent');
+        assert.ok(llmMasks.includes(expectedCanonicalHoldout), 'scrubLlmAdlcEnv must still mask canonical process.env.AGB_HOLDOUT_DIR');
+        assert.equal(existsSync(expectedCanonicalHoldout), true, 'custom AGB_HOLDOUT_DIR under symlinked parent pre-created for Linux bwrap --tmpfs');
+        assert.equal(existsSync(join(encRepo, '.worktrees', '.agb_home_stash')), true, '.agb_home_stash pre-created when .worktrees exists');
+        assert.equal(existsSync(join(encHome, '.adlc', 'live-diff-tmp')), true, 'live-diff-tmp pre-created for Linux bwrap --tmpfs');
       } finally {
         if (prevProcHoldout === undefined) delete process.env.AGB_HOLDOUT_DIR;
         else process.env.AGB_HOLDOUT_DIR = prevProcHoldout;

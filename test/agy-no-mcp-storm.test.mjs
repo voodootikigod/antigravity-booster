@@ -818,6 +818,14 @@ test('prepareBuilderContainment darwin Seatbelt write-protects enclosing tmpdir 
     assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(tmpRepo, '.worktrees', '.agb_home_stash')}"))`));
     assert.ok(sbProfile.includes(`(deny file-read* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
     assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
+    assert.ok(
+      sbProfile.indexOf(`(deny file-write-unlink (literal "${root}"))`) > allowTmpIdx,
+      'Seatbelt builder profile must deny file-write-unlink on intermediate tmpdir ancestors to prevent rename(2) bypass',
+    );
+    assert.ok(
+      sbProfile.indexOf(`(deny file-write-unlink (literal "${userHome}"))`) > allowTmpIdx,
+      'Seatbelt builder profile must deny file-write-unlink on userHome ancestor',
+    );
   } finally {
     process.env.PATH = savedPath;
     try { cleanup?.(); } catch {}

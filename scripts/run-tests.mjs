@@ -1,39 +1,39 @@
 #!/usr/bin/env node
-import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { forceRemoveTree } from '../lib/worktrees.mjs';
 
 let fallbackTestHome = null;
-const candidateHome = process.env.HOME || os.homedir();
-let needsFallbackHome = !candidateHome;
-if (!needsFallbackHome) {
-  try {
-    const st = lstatSync(candidateHome);
-    if (!st.isDirectory() || st.isSymbolicLink()) {
-      needsFallbackHome = true;
-    } else {
-      accessSync(candidateHome, fsConstants.W_OK | fsConstants.X_OK);
-      const adlcSt = lstatSync(join(candidateHome, '.adlc'), { throwIfNoEntry: false });
-      if (adlcSt && (adlcSt.isSymbolicLink() || !adlcSt.isDirectory())) {
-        needsFallbackHome = true;
-      }
+try {
+  const candidateHome = os.homedir();
+  if (lstatSync(candidateHome).isSymbolicLink()) throw new Error('symlink home');
+  accessSync(candidateHome, fsConstants.W_OK | fsConstants.X_OK);
+  for (const sub of [join(candidateHome, '.adlc'), join(candidateHome, '.adlc', 'readonly-runtime')]) {
+    const subSt = lstatSync(sub, { throwIfNoEntry: false });
+    if (subSt) {
+      if (subSt.isSymbolicLink() || !subSt.isDirectory()) throw new Error('unsafe sub');
+      accessSync(sub, fsConstants.W_OK | fsConstants.X_OK);
     }
-  } catch {
-    needsFallbackHome = true;
   }
-}
-if (needsFallbackHome) {
-  fallbackTestHome = mkdtempSync(join(os.tmpdir(), 'agb-hermetic-home-'));
+} catch {
+  const adlcRoot = resolve('.adlc');
+  mkdirSync(adlcRoot, { recursive: true, mode: 0o700 });
+  fallbackTestHome = mkdtempSync(join(adlcRoot, 'tmp-hermetic-home-'));
   process.env.HOME = fallbackTestHome;
 }
 const cleanupFallbackHome = () => {
-  if (fallbackTestHome) {
-    try { rmSync(fallbackTestHome, { recursive: true, force: true }); } catch {}
-    fallbackTestHome = null;
-  }
+  forceRemoveTree(fallbackTestHome);
+  fallbackTestHome = null;
 };
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    cleanupFallbackHome();
+    process.exit(130);
+  });
+}
 
 const rawArgs = process.argv.slice(2);
 let isCoverage = false;
