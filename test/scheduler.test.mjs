@@ -3244,13 +3244,15 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     symlinkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-sym.txt'));
     linkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-hard.txt'));
     symlinkSync(hostDir, join(wt2, 'sym-parent'));
-    const liveTmpBefore = execFileSync('node', ['-e', 'const fs=require("node:fs"),os=require("node:os");console.log(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith("agb-live-diff-")).length)'], { encoding: 'utf8' }).trim();
     const liveDiff = readLiveWorktreeDiff(wt2, 'main', liveGitDir);
-    const liveTmpAfter = execFileSync('node', ['-e', 'const fs=require("node:fs"),os=require("node:os");console.log(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith("agb-live-diff-")).length)'], { encoding: 'utf8' }).trim();
+    const liveDiffTmpDir = join(repo, '.booster', 'live-diff-tmp');
+    const leftoverLiveViews = existsSync(liveDiffTmpDir)
+      ? readdirSync(liveDiffTmpDir).filter((n) => n.startsWith('agb-live-diff-'))
+      : [];
     assert.match(liveDiff, /\+modified-live-readme/, 'tracked file modification included in live diff');
     assert.match(liveDiff, /\+safe-untracked-line/, 'regular untracked file included in live diff');
     assert.doesNotMatch(liveDiff, /TOP_SECRET_HOST_DATA/, 'symlinked, hardlinked, and symlinked-parent untracked files excluded');
-    assert.equal(liveTmpAfter, liveTmpBefore, 'agb-live-diff-* temp view cleaned up');
+    assert.deepEqual(leftoverLiveViews, [], 'repo-local .booster/live-diff-tmp/agb-live-diff-* temp view cleaned up');
 
     // 3b. readLiveWorktreeDiff respects core.filemode=false / core.symlinks=false (Windows worktrees) and SHA-256 objectformat
     const winSimRepo = mkdtempSync(join(tmpdir(), 'agb-r19-winsim-'));
@@ -3382,18 +3384,20 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
 
         assert.equal(commitPaths(cpRepo, [], 'noop'), false);
         assert.equal(commitPaths(cpRepo, null, 'noop'), false);
-        assert.equal(commitPaths(cpRepo, ['/abs.txt', '../up.txt', 'sub/../keep.txt', './keep.txt', 'a\\b.txt', 'AGENTS.md', '.adlc/x.json'], 'bad'), false);
+        assert.equal(commitPaths(cpRepo, ['/abs.txt', '../up.txt', 'sub/../keep.txt', './keep.txt', 'a\\b.txt', 'AGENTS.md', '.adlc/x.json', 'sub/node_modules/pkg/x.js'], 'bad'), false);
         assert.equal(commitPaths(cpRepo, ['keep.txt'], 'clean target'), false, 'unchanged target must return false');
 
         writeFileSync(join(cpRepo, 'keep.txt'), 'v2\n');
         writeFileSync(join(cpRepo, 'other.txt'), 'other-dirty\n');
+        writeFileSync(join(cpRepo, 'pre-staged-rogue.txt'), 'pre-staged\n');
+        execFileSync('git', ['add', 'other.txt', 'pre-staged-rogue.txt'], { cwd: cpRepo });
         writeFileSync(join(cpRepo, 'AGENTS.md'), 'charter\n');
         writeFileSync(join(cpRepo, 'axb.txt'), 'wildcard-bait\n');
         if (process.platform !== 'win32') {
           writeFileSync(join(cpRepo, 'a*b.txt'), 'literal-glob-name\n');
           assert.equal(commitPaths(cpRepo, ['keep.txt', 'a*b.txt'], 'selective literal commit'), true);
           const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n').sort();
-          assert.deepEqual(headFiles, ['a*b.txt', 'keep.txt'], '--literal-pathspecs must stage a*b.txt without expanding onto axb.txt or other.txt');
+          assert.deepEqual(headFiles, ['a*b.txt', 'keep.txt'], 'commitPaths must unstage pre-staged files outside safePaths and stage literal pathspecs only');
         } else {
           assert.equal(commitPaths(cpRepo, ['keep.txt'], 'selective commit'), true);
           const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n');

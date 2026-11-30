@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, lstatSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, lstatSync, realpathSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   runAgy,
   classifyAgyOutcome,
+  prepareBuilderContainment,
   stageBuilderGeminiHome,
   ALL_AGY_ERROR_KINDS,
   FAILURE_FINISHED_REASONS,
@@ -812,5 +813,35 @@ test('stageBuilderGeminiHome: unlinks pre-existing symlinks and wipes 0o500 tamp
     rmSync(wt, { recursive: true, force: true });
     rmSync(userHome, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('prepareBuilderContainment (darwin seatbelt): read- and write-denies <repo>/.booster and <home>/.adlc/live-diff-tmp even under /tmp', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-r23-sb-deny-')));
+  const repo = join(root, 'repo');
+  const cwd = join(repo, '.worktrees', 'agb-t1');
+  const home = join(root, 'home');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+  try {
+    const res = await prepareBuilderContainment({
+      agyBin: FAKE_AGY,
+      args: ['--print', 'hi'],
+      cwd,
+      repo,
+      userHome: home,
+      platform: 'darwin',
+      env: { AGB_MOCK_CONTAINMENT_MECHANISM: 'seatbelt' },
+    });
+    assert.equal(res.ok, true, res.error);
+    const sbpl = res.launchArgs[1];
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${repo}/.booster"))`));
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${repo}/.booster"))`));
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${home}/.adlc/live-diff-tmp"))`));
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${home}/.adlc/live-diff-tmp"))`));
+    res.cleanup?.();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

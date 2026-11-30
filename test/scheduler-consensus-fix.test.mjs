@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync, linkSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync, linkSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -549,7 +549,7 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     mkdirSync(join(wt, 'packages', 'local-pkg'), { recursive: true });
     mkdirSync(join(wt, 'sub', 'deep'), { recursive: true });
     mkdirSync(join(wt, 'dist'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'candidate', wt]);
+    execFileSync('git', ['init', '-q', '--template=', '-b', 'candidate', wt]);
     execFileSync('git', ['config', 'user.email', 't@t'], { cwd: wt });
     execFileSync('git', ['config', 'user.name', 't'], { cwd: wt });
     execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: wt });
@@ -562,12 +562,12 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       symlinkSync('f-0.mjs', join(wt, 'sub', 'link.mjs'));
     }
     execFileSync('git', ['add', '-A'], { cwd: wt });
-    execFileSync('git', ['commit', '-qm', 'many files'], { cwd: wt });
+    execFileSync('git', ['commit', '-qm', 'many files', '--no-verify', '--no-gpg-sign'], { cwd: wt });
 
     // Replace wt/.git with gitdir pointer to extGit after indexing files into extGit
     rmSync(extGit, { recursive: true, force: true });
     mkdirSync(join(repo, '.worktrees', '.attempt_git'), { recursive: true });
-    execFileSync('mv', [join(wt, '.git'), extGit]);
+    renameSync(join(wt, '.git'), extGit);
     mkdirSync(join(extGit, 'objects', 'info'), { recursive: true });
     writeFileSync(join(extGit, 'objects', 'info', 'alternates'), '../../../../.git/objects\n');
     writeFileSync(join(wt, '.git'), `gitdir: ${extGit}\n`);
@@ -884,6 +884,8 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
         '  printf "FIXED-BY-CONSENSUS\\n" > T1.txt',
         '  printf "POISONED-BY-REJECTED-CANDIDATE\\n" > dist/bundle.js',
         '  printf "POISON-UNTRACKED\\n" > T1-poison.txt',
+        '  printf "STAGED-ROGUE\\n" > T1-staged-rogue.txt',
+        '  git add T1-staged-rogue.txt',
         '  rm -f dist/readme-link 2>/dev/null || true',
         '  printf "CLOBBERED-SYMLINK\\n" > dist/readme-link',
         '  echo \'{"survivors":[{}],"discarded":[{}],"failed":[],"allDivergent":false,"applied":true}\'',
@@ -916,15 +918,21 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
     assert.equal(readFileSync(join(repo, 'T1.txt'), 'utf8'), 'FIXED-BY-CONSENSUS\n', 'winning consensus target file applied');
     assert.equal(readFileSync(join(repo, 'dist', 'bundle.js'), 'utf8'), 'clean-baseline-bundle\n', 'rejected candidate dist/bundle.js side effect must not enter HEAD');
     assert.equal(existsSync(join(repo, 'T1-poison.txt')), false, 'rejected candidate untracked in-scope file must not enter HEAD');
+    assert.equal(existsSync(join(repo, 'T1-staged-rogue.txt')), false, 'rejected candidate staged file must be unstaged and cleaned');
     if (process.platform !== 'win32') {
       assert.equal(lstatSync(join(repo, 'dist', 'readme-link')).isSymbolicLink(), true, 'clobbered tracked symlink restored from HEAD');
     }
 
-    // 2. Comma-delimiter injection ('src/a,/etc/passwd'), whitespace-padded names, and hardlinks are rejected before spawning adlc
+    // 2. Comma-delimiter injection ('src/a,/etc/passwd'), whitespace-padded names, hardlinks, and excluded projection roots are rejected before spawning adlc
     const commaState = mkdtempSync(join(tmpdir(), 'agb-cf-comma-state-'));
     try {
       mkdirSync(join(repo, 'src', 'a,evil'), { recursive: true });
       writeFileSync(join(repo, 'src', 'a,evil', 'payload.js'), '1\n');
+      mkdirSync(join(repo, '.adlc', 'tickets'), { recursive: true });
+      writeFileSync(join(repo, '.adlc', 'tickets', 't1.json'), '{}\n');
+      writeFileSync(join(repo, 'AGENTS.md'), 'charter\n');
+      mkdirSync(join(repo, 'sub', 'node_modules', 'pkg'), { recursive: true });
+      writeFileSync(join(repo, 'sub', 'node_modules', 'pkg', 'index.js'), '1\n');
       writeFileSync(join(repo, 'hard-orig.txt'), 'secret\n');
       linkSync(join(repo, 'hard-orig.txt'), join(repo, 'hard-dup.txt'));
       const commaRes = await withEnv(
@@ -933,15 +941,17 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
           runConsensusFix({
             worktree: repo,
             testCmd: 'true',
-            files: ['src/a,evil/payload.js', ' README.md ', 'hard-dup.txt'],
+            files: ['src/a,evil/payload.js', ' README.md ', 'hard-dup.txt', 'AGENTS.md', '.adlc/tickets/t1.json', 'sub/node_modules/pkg/index.js'],
             adlcBin: FAKE_ADLC,
           }),
       );
       assert.equal(commaRes.ok, false);
       assert.equal(commaRes.applied, false);
-      assert.equal(existsSync(join(commaState, 'consensus-fix-invocations')), false, 'comma/hardlink files must never reach adlc consensus-fix');
+      assert.equal(existsSync(join(commaState, 'consensus-fix-invocations')), false, 'comma/hardlink/excluded files must never reach adlc consensus-fix');
       rmSync(join(repo, 'hard-dup.txt'), { force: true });
       rmSync(join(repo, 'hard-orig.txt'), { force: true });
+      rmSync(join(repo, 'AGENTS.md'), { force: true });
+      rmSync(join(repo, 'sub'), { recursive: true, force: true });
       rmSync(join(repo, 'src'), { recursive: true, force: true });
     } finally {
       forceRemoveTree(commaState);
@@ -993,6 +1003,81 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
     }
     assert.equal(readFileSync(join(repo, '.env.local'), 'utf8'), 'KEEP_UNTRACKED=1\n', 'standalone untracked .env.local must survive');
     assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), 'dirty-standalone-readme\n', 'standalone uncommitted edit outside files must survive');
+
+    // 3b. applied:false (exit 2) after overwriting 0o444 target with poisoned 0o444 bytes restores initial snapshot bytes & mode
+    const roRevertAdlc = join(adlcDir, 'fake-adlc-ro-revert');
+    writeFileSync(
+      join(adlcDir, 'package.json'),
+      JSON.stringify({ name: '@adlc/cli', version: '1.13.0', bin: { adlc: './fake-adlc-ro-revert' } }),
+    );
+    writeFileSync(
+      roRevertAdlc,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "consensus-fix" ]; then',
+        '  rm -f RO.txt',
+        '  printf "POISONED-RO\\n" > RO.txt',
+        '  chmod 444 RO.txt',
+        '  echo \'{"survivors":[],"discarded":[{}],"failed":[],"allDivergent":true,"applied":false}\'',
+        '  exit 2',
+        'fi',
+        `exec "${FAKE_ADLC}" "$@"`,
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const roRevertRes = await withEnv(
+      { AGB_ADLC_BIN: roRevertAdlc, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runConsensusFix({
+          worktree: repo,
+          testCmd: 'true',
+          files: ['RO.txt'],
+          adlcBin: roRevertAdlc,
+        }),
+    );
+    assert.equal(roRevertRes.applied, false);
+    assert.equal(readFileSync(join(repo, 'RO.txt'), 'utf8'), 'FIXED-BY-CONSENSUS\n', 'poisoned 0o444 target reverted to pre-run snapshot');
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(join(repo, 'RO.txt')).mode & 0o777, 0o444, '0o444 mode preserved after revert');
+    }
+
+    // 3c. Replacing target file with a non-empty read-only directory is rejected and restored to regular file
+    const dirSwapAdlc = join(adlcDir, 'fake-adlc-dirswap');
+    writeFileSync(
+      join(adlcDir, 'package.json'),
+      JSON.stringify({ name: '@adlc/cli', version: '1.13.0', bin: { adlc: './fake-adlc-dirswap' } }),
+    );
+    writeFileSync(
+      dirSwapAdlc,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "consensus-fix" ]; then',
+        '  rm -f RO.txt',
+        '  mkdir -p RO.txt',
+        '  printf "nested\\n" > RO.txt/nested.txt',
+        '  chmod 555 RO.txt',
+        '  echo \'{"survivors":[{}],"discarded":[],"failed":[],"allDivergent":false,"applied":true}\'',
+        '  exit 0',
+        'fi',
+        `exec "${FAKE_ADLC}" "$@"`,
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const dirSwapRes = await withEnv(
+      { AGB_ADLC_BIN: dirSwapAdlc, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runConsensusFix({
+          worktree: repo,
+          testCmd: 'true',
+          files: ['RO.txt'],
+          adlcBin: dirSwapAdlc,
+        }),
+    );
+    assert.equal(dirSwapRes.ok, false);
+    assert.equal(dirSwapRes.applied, false);
+    assert.match(dirSwapRes.error, /replaced target file with non-regular file/);
+    assert.equal(lstatSync(join(repo, 'RO.txt')).isFile(), true, 'directory-swapped target restored to regular file');
+    assert.equal(readFileSync(join(repo, 'RO.txt'), 'utf8'), 'FIXED-BY-CONSENSUS\n', 'snapshot bytes restored over directory');
 
     if (process.platform !== 'win32') {
       const symSwapAdlc = join(adlcDir, 'fake-adlc-symswap');

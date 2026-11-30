@@ -5732,6 +5732,10 @@ function cleanupAdlcInflightAndRestoreHead(worktreePath, { resetTrackedHead = fa
     }
     if (resetTrackedHead) {
       try {
+        git(worktreePath, "reset", "-q", "HEAD", "--", ".");
+      } catch {
+      }
+      try {
         git(
           worktreePath,
           "clean",
@@ -5785,12 +5789,20 @@ function commitPaths(worktree, relPaths, message) {
           return false;
         }
         const segs = p.split("/");
-        if (segs.some((s) => !s || s === "." || s === "..")) return false;
+        if (segs.some((s) => !s || s === "." || s === ".." || isNodeModulesEntryName(s))) return false;
         return !COMMIT_PATHS_EXCLUDED_ROOTS.has(segs[0]);
       })
     )
   ];
   if (safePaths.length === 0) return false;
+  try {
+    git(worktree, "reset", "-q", "HEAD", "--", ".");
+  } catch {
+    try {
+      git(worktree, "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".");
+    } catch {
+    }
+  }
   git(worktree, "--literal-pathspecs", "add", "-A", "--", ...safePaths);
   const staged = git(worktree, "diff", "--cached", "--name-only");
   if (!staged.trim()) return false;
@@ -15382,6 +15394,12 @@ async function prepareBuilderContainment({
               if (existsSync23(hp)) seatbeltHoldoutDenyPaths.add(realpathSync7(hp));
             } catch {
             }
+            const ldp = join25(h, ".adlc", "live-diff-tmp");
+            seatbeltHoldoutDenyPaths.add(ldp);
+            try {
+              if (existsSync23(ldp)) seatbeltHoldoutDenyPaths.add(realpathSync7(ldp));
+            } catch {
+            }
           }
         }
         seatbeltHoldoutDenyPaths.add(join25(allowedDir, ".booster"));
@@ -15404,7 +15422,8 @@ async function prepareBuilderContainment({
           }
         }
         const extraHoldoutDenies = [...seatbeltHoldoutDenyPaths].filter((p) => !/[\r\n\0]/.test(p)).map((p) => `
-(deny file-read* (subpath "${escSbpl(p)}"))`).join("");
+(deny file-read* (subpath "${escSbpl(p)}"))
+(deny file-write* (subpath "${escSbpl(p)}"))`).join("");
         const seatbeltProfile = `(version 1)
 (allow default)
 (deny file-write*)
@@ -22741,7 +22760,7 @@ var init_holdout = __esm({
 });
 
 // lib/scheduler-verify.mjs
-import { chmodSync as chmodSync9, existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync8, readdirSync as readdirSync18, readFileSync as readFileSync29, readlinkSync as readlinkSync3, realpathSync as realpathSync14, rmSync as rmSync13, unlinkSync as unlinkSync7, writeFileSync as writeFileSync19 } from "node:fs";
+import { chmodSync as chmodSync9, existsSync as existsSync35, lstatSync as lstatSync20, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync8, readdirSync as readdirSync18, readFileSync as readFileSync29, readlinkSync as readlinkSync3, realpathSync as realpathSync14, rmSync as rmSync13, writeFileSync as writeFileSync19 } from "node:fs";
 import { execFileSync as execFileSync15, spawnSync as spawnSync6 } from "node:child_process";
 import crypto5 from "node:crypto";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
@@ -23188,7 +23207,9 @@ function isRegularNonSymlinkRelFile(realWorktree, rel) {
     return false;
   }
   const parts = rel.split("/");
-  if (parts.length === 0 || parts.some((p) => !p || p === "." || p === ".." || p.trim() !== p)) return false;
+  if (parts.length === 0 || CONSENSUS_EXCLUDED_ROOTS.has(parts[0]) || parts.some((p) => !p || p === "." || p === ".." || p.trim() !== p || isNodeModulesEntryName(p))) {
+    return false;
+  }
   let cur = realWorktree;
   for (let i = 0; i < parts.length; i += 1) {
     cur = join38(cur, parts[i]);
@@ -23700,10 +23721,8 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
         if (parentRel !== "." && hasSymlinkAlongRelPath(realWt, parentRel)) continue;
         const abs = resolve22(realWt, rel);
         mkdirSync18(dirname21(abs), { recursive: true });
-        if (lstatSync20(abs, { throwIfNoEntry: false })) {
-          unlinkSync7(abs);
-        }
-        writeFileSync19(abs, entry.buf, { mode: entry.mode });
+        forceRemoveTree(abs);
+        writeFileSync19(abs, entry.buf, { mode: entry.mode, flag: "wx" });
         chmodSync9(abs, entry.mode);
       } catch {
       }
@@ -23790,6 +23809,10 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
     } catch {
     }
     if (invokedAdlc && isEphemeralWt && hasCommittedHead) {
+      try {
+        gWt("reset", "-q", "HEAD", "--", ".");
+      } catch {
+      }
       try {
         gWt("clean", "-ffdx", ...CONSENSUS_ROOT_CLEAN_EXCLUDES);
       } catch {
@@ -24381,7 +24404,7 @@ async function runDeterministicAutofixNode({
     };
   }
 }
-var RAILS_GUARD_TIMEOUT_MS, FLAIL_DETECTOR_TIMEOUT_MS, CONSENSUS_FIX_TIMEOUT_MS, GATE_MANIFEST_TIMEOUT_MS, NULL_HOOKS_PATH3, shellQuote, POST_HOLLOW_TRIAL_PURGE_SCRIPT, CONSENSUS_ROOT_CLEAN_EXCLUDES, AUTOFIX_CLEAN_EXCLUDES;
+var RAILS_GUARD_TIMEOUT_MS, FLAIL_DETECTOR_TIMEOUT_MS, CONSENSUS_FIX_TIMEOUT_MS, GATE_MANIFEST_TIMEOUT_MS, NULL_HOOKS_PATH3, shellQuote, POST_HOLLOW_TRIAL_PURGE_SCRIPT, CONSENSUS_EXCLUDED_ROOTS, CONSENSUS_ROOT_CLEAN_EXCLUDES, AUTOFIX_CLEAN_EXCLUDES;
 var init_scheduler_verify = __esm({
   "lib/scheduler-verify.mjs"() {
     init_tickets2();
@@ -24438,6 +24461,7 @@ var init_scheduler_verify = __esm({
       "if(!ok){try{fs.unlinkSync(p);}catch{}if(fs.lstatSync(p,{throwIfNoEntry:false}))process.exit(126);}continue;}",
       'if(s.isDirectory())q.push({d:p,r:r?r+"/"+n:n,st:s});}}'
     ].join("");
+    CONSENSUS_EXCLUDED_ROOTS = /* @__PURE__ */ new Set(["AGENTS.md", ".git", ".adlc", ".booster", ".agb_home", "node_modules"]);
     CONSENSUS_ROOT_CLEAN_EXCLUDES = [
       "-e",
       "/.git",
@@ -24639,7 +24663,7 @@ async function runHollowTest({
   const hollowSandboxDir = useSandbox ? mkdtempSync9(join39(tmpdir11(), "agb-prosecute-ht-sbx-")) : null;
   try {
     const shouldPurgeRootNm = purgeRootNodeModules ?? (Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
-    cleanupAdlcInflightAndRestoreHead(worktree, { purgeRootNodeModules: shouldPurgeRootNm });
+    cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true, purgeRootNodeModules: shouldPurgeRootNm });
     let hollowTestCmd = effectiveTestCmd;
     if (useSandbox) {
       if (!worktree) {
@@ -25674,7 +25698,7 @@ import {
   realpathSync as realpathSync15,
   renameSync as renameSync11,
   rmSync as rmSync15,
-  unlinkSync as unlinkSync8,
+  unlinkSync as unlinkSync7,
   writeFileSync as writeFileSync21
 } from "node:fs";
 function getProcessStartTime4(pid) {
@@ -25892,7 +25916,7 @@ async function startControlServer(repo, handlers = {}, { runId = null } = {}) {
       const priorAlive = prior.ok && typeof prior.control?.pid === "number" && isProcessAlive3(prior.control.pid, prior.control.startTime ?? null);
       if (!priorAlive) {
         try {
-          unlinkSync8(endpoint);
+          unlinkSync7(endpoint);
         } catch (err) {
           if (err?.code !== "ENOENT") throw err;
         }
@@ -26022,7 +26046,7 @@ async function startControlServer(repo, handlers = {}, { runId = null } = {}) {
     }
     if (process.platform !== "win32") {
       try {
-        if (!lstatSync22(endpoint).isSymbolicLink()) unlinkSync8(endpoint);
+        if (!lstatSync22(endpoint).isSymbolicLink()) unlinkSync7(endpoint);
       } catch {
       }
     }
@@ -26049,13 +26073,13 @@ async function startControlServer(repo, handlers = {}, { runId = null } = {}) {
       if (process.platform !== "win32") {
         try {
           const st = lstatSync22(endpoint);
-          if (!st.isSymbolicLink()) unlinkSync8(endpoint);
+          if (!st.isSymbolicLink()) unlinkSync7(endpoint);
         } catch {
         }
       }
       try {
         const st = lstatSync22(controlFile);
-        if (!st.isSymbolicLink()) unlinkSync8(controlFile);
+        if (!st.isSymbolicLink()) unlinkSync7(controlFile);
       } catch {
       }
     })();
@@ -29620,7 +29644,7 @@ import {
   realpathSync as realpathSync17,
   renameSync as renameSync13,
   rmSync as rmSync18,
-  unlinkSync as unlinkSync9,
+  unlinkSync as unlinkSync8,
   writeFileSync as writeFileSync24,
   writeSync as writeSync5
 } from "node:fs";
@@ -30283,7 +30307,7 @@ function restoreSavedSnapshotIntoWorktree(repo, worktreePath, ticket, { restored
     const st = lstatOrNull5(targetPath);
     if (st && !st.isSymbolicLink() && st.isFile()) {
       try {
-        unlinkSync9(targetPath);
+        unlinkSync8(targetPath);
       } catch {
       }
     }
@@ -31031,17 +31055,17 @@ import {
   writeFileSync as writeFileSync30,
   closeSync as closeSync13,
   renameSync as renameSync18,
-  unlinkSync as unlinkSync11,
+  unlinkSync as unlinkSync10,
   chmodSync as chmodSync17
 } from "node:fs";
 import { join as join53, dirname as dirname31, resolve as resolve41, basename as basename16 } from "node:path";
-import { homedir as homedir14, tmpdir as tmpdir17 } from "node:os";
+import { homedir as homedir15, tmpdir as tmpdir17 } from "node:os";
 import { randomUUID as randomUUID20 } from "node:crypto";
 function isBundledRuntime2() {
   return IS_BUNDLED_STATUSLINE || true;
 }
 function resolveHomeDir(home) {
-  return home || (!isBundledRuntime2() ? process.env.AGB_HOME_DIR : void 0) || homedir14();
+  return home || (!isBundledRuntime2() ? process.env.AGB_HOME_DIR : void 0) || homedir15();
 }
 function stripControlAndAnsi(input) {
   if (typeof input !== "string" || input.length === 0) return "";
@@ -31403,7 +31427,7 @@ function writeSettingsAtomically(settingsPath, cliDir, checkChain, settingsObj) 
     return true;
   } catch {
     try {
-      unlinkSync11(tmpPath);
+      unlinkSync10(tmpPath);
     } catch {
     }
     return false;
@@ -31870,16 +31894,16 @@ import {
   existsSync as existsSync51
 } from "node:fs";
 import { join as join57, basename as basename19 } from "node:path";
-import { homedir as homedir16 } from "node:os";
+import { homedir as homedir17 } from "node:os";
 import { execFileSync as execFileSync28 } from "node:child_process";
 import { randomBytes as randomBytes5 } from "node:crypto";
-function boosterDataDir2(home = homedir16()) {
+function boosterDataDir2(home = homedir17()) {
   return join57(home, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster");
 }
-function migrationLockDir(home = homedir16()) {
+function migrationLockDir(home = homedir17()) {
   return join57(boosterDataDir2(home), MIGRATION_LOCK_DIRNAME);
 }
-function migrationStatePath(home = homedir16()) {
+function migrationStatePath(home = homedir17()) {
   return join57(boosterDataDir2(home), MIGRATION_STATE_FILENAME);
 }
 function parseProcStatStartTime(content) {
@@ -31953,7 +31977,7 @@ function reclaimDeadLock(lockDir, holder, deps) {
   }
   throw new MigrationLockError(holderMessage(grabbed ?? holder), "LOCK_HELD");
 }
-function acquireMigrationLock({ home = homedir16(), deps = defaultDeps(), maxAttempts = 3 } = {}) {
+function acquireMigrationLock({ home = homedir17(), deps = defaultDeps(), maxAttempts = 3 } = {}) {
   const lockDir = migrationLockDir(home);
   mkdirSync32(boosterDataDir2(home), { recursive: true });
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -31994,7 +32018,7 @@ function releaseMigrationLock(handle) {
   }
   return false;
 }
-function adoptMigrationLock({ home = homedir16(), token, deps = defaultDeps() } = {}) {
+function adoptMigrationLock({ home = homedir17(), token, deps = defaultDeps() } = {}) {
   const lockDir = migrationLockDir(home);
   const meta = readLockMeta(lockDir);
   if (!meta || !token || meta.token !== token) {
@@ -32009,7 +32033,7 @@ function invalidateMigrationLockToken(handle) {
   writeMetaAtomic(handle.lockDir, { ...meta, token: `invalidated:${meta.token}` });
   return true;
 }
-function breakMigrationLock({ home = homedir16(), confirmed = false, expectToken, deps = defaultDeps() } = {}) {
+function breakMigrationLock({ home = homedir17(), confirmed = false, expectToken, deps = defaultDeps() } = {}) {
   const lockDir = migrationLockDir(home);
   if (!existsSync51(lockDir)) return { present: false, removed: false, holder: null, alive: false };
   const holder = readLockMeta(lockDir);
@@ -32019,7 +32043,7 @@ function breakMigrationLock({ home = homedir16(), confirmed = false, expectToken
   rmSync26(lockDir, { recursive: true, force: true });
   return { present: true, removed: true, holder, alive };
 }
-function readMigrationState(home = homedir16()) {
+function readMigrationState(home = homedir17()) {
   const p = migrationStatePath(home);
   if (!existsSync51(p)) return null;
   const parsed = JSON.parse(readFileSync45(p, "utf8"));
@@ -32058,7 +32082,7 @@ function removeUninstallerDir(dir) {
     }
   }
 }
-function finishUninstall({ home = homedir16(), token, uninstallerDir, agyBin, baseline, deps = defaultDeps(), uninstall } = {}) {
+function finishUninstall({ home = homedir17(), token, uninstallerDir, agyBin, baseline, deps = defaultDeps(), uninstall } = {}) {
   let handle;
   try {
     const state = readMigrationState(home);
@@ -32145,7 +32169,7 @@ import {
   lstatSync as lstatSync34,
   readlinkSync as readlinkSync6,
   symlinkSync as symlinkSync6,
-  unlinkSync as unlinkSync12,
+  unlinkSync as unlinkSync11,
   renameSync as renameSync20,
   chmodSync as chmodSync18,
   copyFileSync as copyFileSync8,
@@ -32154,7 +32178,7 @@ import {
   mkdtempSync as mkdtempSync13
 } from "node:fs";
 import { join as join58, dirname as dirname34, resolve as resolve43, sep as sep13, isAbsolute as isAbsolute20, delimiter as delimiter2 } from "node:path";
-import { homedir as homedir17, tmpdir as tmpdir18 } from "node:os";
+import { homedir as homedir18, tmpdir as tmpdir18 } from "node:os";
 import { execFileSync as execFileSync29, spawn as spawn7 } from "node:child_process";
 import { randomBytes as randomBytes6 } from "node:crypto";
 function paths(home) {
@@ -32434,7 +32458,7 @@ function step6Finalize(ctx, state) {
   for (const { name, target } of state.recordedSymlinks ?? []) {
     const at = join58(p.skills, name);
     try {
-      if (lstatSync34(at).isSymbolicLink() && readlinkSync6(at) === target) unlinkSync12(at);
+      if (lstatSync34(at).isSymbolicLink() && readlinkSync6(at) === target) unlinkSync11(at);
     } catch {
     }
   }
@@ -32724,7 +32748,7 @@ async function migrateLocked(ctx) {
   return 0;
 }
 function buildContext(opts) {
-  const home = opts.home ?? homedir17();
+  const home = opts.home ?? homedir18();
   const out = opts.log ?? ((m) => process.stdout.write(`${m}
 `));
   const errOut = opts.err ?? ((m) => process.stderr.write(`${m}
@@ -32768,7 +32792,7 @@ async function migrate(opts = {}) {
     if (!ctx.keepLock) releaseMigrationLock(ctx.lock);
   }
 }
-async function breakLock({ home = homedir17(), force = false, confirm, log: log2, err, deps } = {}) {
+async function breakLock({ home = homedir18(), force = false, confirm, log: log2, err, deps } = {}) {
   const out = log2 ?? ((m) => process.stdout.write(`${m}
 `));
   const errOut = err ?? ((m) => process.stderr.write(`${m}
@@ -32801,7 +32825,7 @@ async function breakLock({ home = homedir17(), force = false, confirm, log: log2
     return 1;
   }
 }
-function finishUninstallCommand({ home = homedir17(), token, uninstallerDir, agyBin, baseline, err } = {}) {
+function finishUninstallCommand({ home = homedir18(), token, uninstallerDir, agyBin, baseline, err } = {}) {
   if (!baseline) {
     (err ?? ((m) => process.stderr.write(`${m}
 `)))("error: --finish-uninstall requires --baseline <pre-migration.baseline.json>");
@@ -33257,9 +33281,9 @@ init_stream_watchdog();
 init_doctor2();
 init_gates();
 init_prosecute();
-import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync10, constants as constants7 } from "node:fs";
+import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync3, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync10, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { tmpdir as tmpdir14 } from "node:os";
+import { homedir as homedir14, tmpdir as tmpdir14 } from "node:os";
 import path4, { join as join47, resolve as resolve34, isAbsolute as isAbsolute18, dirname as dirname28, basename as basename14 } from "node:path";
 import { pathToFileURL as pathToFileURL4 } from "node:url";
 import crypto8 from "node:crypto";
@@ -35547,7 +35571,7 @@ function safeWriteWorktreeFile(filePath, content) {
   try {
     const st = lstatSync27(filePath);
     if (st.isSymbolicLink()) {
-      unlinkSync10(filePath);
+      unlinkSync9(filePath);
     } else if (!st.isFile()) {
       rmSync20(filePath, { recursive: true, force: true });
     }
@@ -36385,6 +36409,75 @@ function readSafeNoFollowBytes(filePath, maxBytes) {
     closeSync12(fd);
   }
 }
+function allocateLiveDiffTmpView(pinnedGitDir) {
+  const inferredRepo = basename14(dirname28(pinnedGitDir)) === ".attempt_git" && basename14(dirname28(dirname28(pinnedGitDir))) === ".worktrees" ? dirname28(dirname28(dirname28(pinnedGitDir))) : null;
+  let rootContainer;
+  let outerDir;
+  if (inferredRepo) {
+    const repoSt = lstatSync27(inferredRepo, { throwIfNoEntry: false });
+    if (!repoSt || repoSt.isSymbolicLink() || !repoSt.isDirectory()) return null;
+    rootContainer = realpathSync18(inferredRepo);
+    outerDir = join47(rootContainer, ".booster");
+  } else {
+    const home = homedir14();
+    const homeSt = lstatSync27(home, { throwIfNoEntry: false });
+    if (!homeSt || homeSt.isSymbolicLink() || !homeSt.isDirectory()) return null;
+    rootContainer = realpathSync18(home);
+    outerDir = join47(rootContainer, ".adlc");
+  }
+  const outerExisted = existsSync44(outerDir);
+  const outerPreSt = lstatSync27(outerDir, { throwIfNoEntry: false });
+  if (outerPreSt && (outerPreSt.isSymbolicLink() || !outerPreSt.isDirectory())) return null;
+  mkdirSync25(outerDir, { recursive: true, mode: 448 });
+  const outerPostSt = lstatSync27(outerDir, { throwIfNoEntry: false });
+  if (!outerPostSt || outerPostSt.isSymbolicLink() || !outerPostSt.isDirectory()) return null;
+  if (realpathSync18(outerDir) !== outerDir) return null;
+  if (!outerExisted) {
+    try {
+      chmodSync14(outerDir, 448);
+    } catch {
+    }
+  }
+  const liveDiffParent = join47(outerDir, "live-diff-tmp");
+  const parentExisted = existsSync44(liveDiffParent);
+  const parentPreSt = lstatSync27(liveDiffParent, { throwIfNoEntry: false });
+  if (parentPreSt && (parentPreSt.isSymbolicLink() || !parentPreSt.isDirectory())) return null;
+  mkdirSync25(liveDiffParent, { recursive: true, mode: 448 });
+  const parentPostSt = lstatSync27(liveDiffParent, { throwIfNoEntry: false });
+  if (!parentPostSt || parentPostSt.isSymbolicLink() || !parentPostSt.isDirectory()) return null;
+  if (realpathSync18(liveDiffParent) !== liveDiffParent) return null;
+  try {
+    chmodSync14(liveDiffParent, 448);
+  } catch {
+  }
+  const tmpGitView = mkdtempSync11(join47(liveDiffParent, "agb-live-diff-"));
+  try {
+    chmodSync14(tmpGitView, 448);
+  } catch {
+  }
+  return {
+    inferredRepo: inferredRepo ? rootContainer : null,
+    tmpGitView,
+    cleanup() {
+      try {
+        forceRemoveTree(tmpGitView);
+      } catch {
+      }
+      if (!parentExisted) {
+        try {
+          rmdirSync3(liveDiffParent);
+        } catch {
+        }
+      }
+      if (!outerExisted) {
+        try {
+          rmdirSync3(outerDir);
+        } catch {
+        }
+      }
+    }
+  };
+}
 function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
   if (!worktreePath || !expectedGitDir || !existsSync44(worktreePath)) return "";
   const pinnedGitDir = resolve34(expectedGitDir);
@@ -36396,19 +36489,22 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
   } catch {
     return "";
   }
-  const tmpGitView = mkdtempSync11(join47(tmpdir14(), "agb-live-diff-"));
+  let liveTmp;
   try {
-    try {
-      chmodSync14(tmpGitView, 448);
-    } catch {
-    }
+    liveTmp = allocateLiveDiffTmpView(pinnedGitDir);
+  } catch {
+    return "";
+  }
+  if (!liveTmp) return "";
+  const { tmpGitView } = liveTmp;
+  try {
     mkdirSync25(join47(tmpGitView, "info"), { recursive: true, mode: 448 });
     mkdirSync25(join47(tmpGitView, "objects", "info"), { recursive: true, mode: 448 });
     mkdirSync25(join47(tmpGitView, "refs", "heads"), { recursive: true, mode: 448 });
-    writeFileSync26(join47(tmpGitView, "HEAD"), "ref: refs/heads/candidate\n", { mode: 384 });
-    const inferredRepoLayout = basename14(dirname28(pinnedGitDir)) === ".attempt_git" && basename14(dirname28(dirname28(pinnedGitDir))) === ".worktrees" ? (() => {
+    writeFileSync26(join47(tmpGitView, "HEAD"), "ref: refs/heads/candidate\n", { mode: 384, flag: "wx" });
+    const inferredRepoLayout = liveTmp.inferredRepo ? (() => {
       try {
-        return readRepoGitLayoutConfig(getGitCommonDir(dirname28(dirname28(dirname28(pinnedGitDir)))));
+        return readRepoGitLayoutConfig(getGitCommonDir(liveTmp.inferredRepo));
       } catch {
         return null;
       }
@@ -36433,7 +36529,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
         const cfgBuf = readSafeNoFollowBytes(join47(pinnedGitDir, cfgName), 16 * 1024);
         if (cfgBuf) {
           const cfgSrcPath = join47(tmpGitView, `${cfgName}.src`);
-          writeFileSync26(cfgSrcPath, cfgBuf, { mode: 384 });
+          writeFileSync26(cfgSrcPath, cfgBuf, { mode: 384, flag: "wx" });
           try {
             const rawCfg = execFileSync19(
               "git",
@@ -36478,7 +36574,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       ...isSha256 ? ["[extensions]", "	objectformat = sha256"] : []
     ];
     writeFileSync26(join47(tmpGitView, "config"), `${synthesizedConfigLines.join("\n")}
-`, { mode: 384 });
+`, { mode: 384, flag: "wx" });
     const pinnedObjDir = join47(pinnedGitDir, "objects");
     const pinnedObjSt = lstatSync27(pinnedObjDir, { throwIfNoEntry: false });
     if (!pinnedObjSt || pinnedObjSt.isSymbolicLink() || !pinnedObjSt.isDirectory()) return "";
@@ -36501,7 +36597,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       }
     }
     writeFileSync26(join47(tmpGitView, "objects", "info", "alternates"), `${altEntries.join("\n")}
-`, { mode: 384 });
+`, { mode: 384, flag: "wx" });
     const copyRefIfSafe = (refRel) => {
       const normalized = String(refRel ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
       if (!normalized || normalized.includes("..")) return false;
@@ -36518,11 +36614,12 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       const dstRef = join47(tmpGitView, "refs", "heads", normalized);
       mkdirSync25(dirname28(dstRef), { recursive: true, mode: 448 });
       writeFileSync26(dstRef, `${sha}
-`, { mode: 384 });
+`, { mode: 384, flag: "wx" });
       return true;
     };
-    copyRefIfSafe("candidate");
-    copyRefIfSafe(baseRef);
+    for (const refName of new Set(["candidate", baseRef].filter(Boolean))) {
+      copyRefIfSafe(refName);
+    }
     const packedBuf = (() => {
       try {
         return readSafeNoFollowBytes(join47(pinnedGitDir, "packed-refs"), 256 * 1024);
@@ -36537,7 +36634,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       });
       if (safePackedLines.length > 0) {
         writeFileSync26(join47(tmpGitView, "packed-refs"), `${safePackedLines.join("\n")}
-`, { mode: 384 });
+`, { mode: 384, flag: "wx" });
       }
     }
     const idxBuf = (() => {
@@ -36548,7 +36645,7 @@ function readLiveWorktreeDiff(worktreePath, baseRef, expectedGitDir) {
       }
     })();
     if (idxBuf) {
-      writeFileSync26(join47(tmpGitView, "index"), idxBuf, { mode: 384 });
+      writeFileSync26(join47(tmpGitView, "index"), idxBuf, { mode: 384, flag: "wx" });
     }
     const gitEnv = {
       ...sanitizedGitEnv(),
@@ -36688,10 +36785,7 @@ Binary file ${rel} added
     }
     return truncateUtf8ToBytes(chunks.join(""), MAX_IPC_DIFF_BYTES);
   } finally {
-    try {
-      forceRemoveTree(tmpGitView);
-    } catch {
-    }
+    liveTmp.cleanup();
   }
 }
 function readSavedRescueDiff(repo, ticketId) {
@@ -37144,6 +37238,14 @@ Fix: ${agyCheck.fix}`);
         purgeAtomicTemps: true
       });
       const env = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
+      try {
+        execFileSync19(
+          "git",
+          ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH5}`, "-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "submodule.recurse=no", "reset", "-q", "HEAD", "--", "."],
+          { cwd: wt, env, stdio: "ignore" }
+        );
+      } catch {
+      }
       try {
         execFileSync19(
           "git",
@@ -38847,7 +38949,7 @@ ${JSON.stringify(blocking, null, 2)}`;
                           if (cfGitPointerOk) {
                             restoreWorktreeBaseRef();
                             commitPaths(worktree, cf.modifiedFiles?.length ? cf.modifiedFiles : changed, `${t.id}: ${t.title} (consensus-fix)`);
-                            const cfScope = verifyScopeAndAntiNoOp(repo, worktree, baseRefSha, t);
+                            const cfScope = verifyScopeAndAntiNoOp(repo, worktree, baseRefSha, t, { commitUnstaged: false });
                             if (!cfScope.ok) {
                               safeResetToBase();
                               cfFailureReason = `consensus-fix candidate violated scope: ${cfScope.error}`;
@@ -39294,7 +39396,7 @@ ${postDarkCheck.error}`);
                   sandboxed: gateSandboxEnabled(process.env)
                 });
               }
-              cleanupAdlcInflightAndRestoreHead(integrationPath);
+              cleanupAdlcInflightAndRestoreHead(integrationPath, { resetTrackedHead: true });
               let hollowTestCmd = baseTestCmd;
               if (process.env.AGB_SANDBOX_GATES !== "0") {
                 const wrapped = wrapConsensusGateCommand(baseTestCmd, integrationPath, {
@@ -43684,7 +43786,7 @@ init_plugin_paths();
 import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync24, lstatSync as lstatSync33, readlinkSync as readlinkSync5, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync25, readFileSync as readFileSync43, appendFileSync as appendFileSync2 } from "node:fs";
 import { join as join54, resolve as resolve42, dirname as dirname32, basename as basename17 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
-import { homedir as homedir15 } from "node:os";
+import { homedir as homedir16 } from "node:os";
 import { execSync as execSync2, execFileSync as execFileSync27 } from "node:child_process";
 import { createRequire } from "node:module";
 var require2 = createRequire(import.meta.url);
@@ -43883,7 +43985,7 @@ function bootstrap(options = {}) {
   const {
     force = false,
     forceReinstall = false,
-    home = homedir15(),
+    home = homedir16(),
     pluginPath,
     agyBin,
     env = process.env
