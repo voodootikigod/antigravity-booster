@@ -45225,7 +45225,7 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
       const relPath = typeof shot?.path === "string" ? shot.path : "";
       const normRel = relPath.replace(/\\/g, "/");
       let dataUri = null;
-      if (normRel && normRel.startsWith(".booster/logs/") && !isAbsolute19(relPath) && !normRel.split("/").some((seg) => seg === "." || seg === "..")) {
+      if (normRel.startsWith(".booster/logs/") && !normRel.split("/").some((seg) => seg === "." || seg === "..")) {
         try {
           const fullShot = resolveContainedRepoFile(canonRepo, normRel);
           if (fullShot) {

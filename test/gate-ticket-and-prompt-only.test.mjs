@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,10 +58,21 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
     assert.equal(missing.ok, false);
     assert.equal(missing.kind, 'ticket_not_found');
 
-    // 2. Invalid base ref
+    // 2. Invalid base ref (and gitExec pipes git stderr rather than leaking to parent stderr)
     const badBase = await runGateTicket(repo, 'T-GT-1', { base: 'nonexistent-ref-xyz', sandbox: false });
     assert.equal(badBase.ok, false);
     assert.equal(badBase.kind, 'invalid_base_ref');
+    const stderrLeakProbe = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { runGateTicket } from './lib/gate-ticket.mjs'; const r = await runGateTicket(${JSON.stringify(repo)}, 'T-GT-1', { base: 'nonexistent-ref-xyz', sandbox: false }); if (r.kind !== 'invalid_base_ref') process.exit(2);`,
+      ],
+      { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    assert.equal(stderrLeakProbe.status, 0);
+    assert.equal(stderrLeakProbe.stderr, '', 'gitExec must pipe stderr so failed git probes never pollute parent stderr');
 
     // 3. Empty diff rejected
     const empty = await runGateTicket(repo, 'T-GT-1', { base: 'HEAD', sandbox: false });

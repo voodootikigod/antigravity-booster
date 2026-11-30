@@ -303,8 +303,9 @@ test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/O
     assert.match(htmlWithShot, /Browser Prosecutor \(Enforced\)/);
     assert.match(htmlWithShot, /<img src="data:image\/png;base64,/);
 
-    // 8. SEC-R42-02: readBrowserEvidenceSummary blocks non-.booster/logs paths, symlinked parent directories, and extension mismatch; controlRepo isolates verdicts/evidence from untrusted worktree
+    // 8. SEC-R42-02: readBrowserEvidenceSummary blocks non-.booster/logs paths (even valid .png), traversal segments, symlinked parent directories, and extension mismatch; controlRepo isolates verdicts/evidence from untrusted worktree
     writeFileSync(join(fx.dir, '.env'), 'TOP_SECRET_KEY=12345\n');
+    writeFileSync(join(fx.dir, 'src', 'outside.png'), onePxPng);
     mkdirSync(join(fx.dir, '.booster', 'logs'), { recursive: true });
     symlinkSync(brainOut, join(fx.dir, '.booster', 'logs', 'sym-leak'), 'dir');
     writeFileSync(join(brainOut, 'leaked.png'), onePxPng);
@@ -316,6 +317,8 @@ test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/O
         advisory: false,
         screenshots: [
           { name: 'env', path: '.env', bytes: 20, ext: '.png' },
+          { name: 'outside-png', path: 'src/outside.png', bytes: onePxPng.length, ext: '.png' },
+          { name: 'traversal-png', path: '.booster/logs/../../src/outside.png', bytes: onePxPng.length, ext: '.png' },
           { name: 'sym', path: '.booster/logs/sym-leak/leaked.png', bytes: onePxPng.length, ext: '.png' },
           { name: 'mismatch', path: '.booster/logs/gate-ticket/screenshots/01-home.png', bytes: onePxPng.length, ext: '.jpg' },
         ],
@@ -323,8 +326,10 @@ test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/O
     );
     const dBlockedShots = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
     assert.equal(dBlockedShots.browserEvidence.screenshots[0].dataUri, undefined, 'non-.booster/logs screenshot path must not be base64-embedded');
-    assert.equal(dBlockedShots.browserEvidence.screenshots[1].dataUri, undefined, 'symlinked ancestor under .booster/logs must be rejected');
-    assert.equal(dBlockedShots.browserEvidence.screenshots[2].dataUri, undefined, 'mismatched declared vs actual extension must be rejected');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[1].dataUri, undefined, 'in-repo .png outside .booster/logs must not be base64-embedded');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[2].dataUri, undefined, 'traversal under .booster/logs must be rejected');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[3].dataUri, undefined, 'symlinked ancestor under .booster/logs must be rejected');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[4].dataUri, undefined, 'mismatched declared vs actual extension must be rejected');
 
     const trustedControlRepo = mkdtempSync(join(tmpdir(), 'agb-accept-ctrl-'));
     try {
