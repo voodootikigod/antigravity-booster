@@ -11,6 +11,7 @@ import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
 
 import {
   runPlan,
+  assertBaselineGitlinksOnly,
   safeWriteWorktreeFile,
   setupAttemptGitDatabase,
   verifyWorktreeGitPointer,
@@ -25,7 +26,7 @@ import {
 import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
-  ensureGitignore, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
+  ensureGitignore, commitPaths, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
   forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, isNodeModulesEntryName, findNestedWorktreeGitEntry, purgeNestedGitAndRestoreWritePerms, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
@@ -3323,15 +3324,84 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
       execFileSync('git', ['commit', '-qm', 'base with submodule', '--no-gpg-sign', '--no-verify'], { cwd: submodRepo });
       const subWt = join(submodRepo, '.worktrees', 'agb-submod');
       mkdirSync(subWt, { recursive: true });
-      const { gitDir: subGitDir } = setupAttemptGitDatabase(submodRepo, subWt, 'main');
+      const { baseSha: subBaseSha, gitDir: subGitDir } = setupAttemptGitDatabase(submodRepo, subWt, 'main');
       writeFileSync(join(subWt, 'README.md'), 'submod-tracked-edit\n');
       const okSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
       assert.match(okSubDiff, /\+submod-tracked-edit/, 'untouched baseline 160000 submodule gitlink must not suppress tracked diffs');
 
+      // Direct unit coverage of shared assertBaselineGitlinksOnly helper
+      assert.doesNotThrow(() =>
+        assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+      );
       const rogueSubSha = '2222222222222222222222222222222222222222';
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${rogueSubSha} 0\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 1\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, null, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, rogueSubSha, process.env),
+        /unable to verify baseline gitlinks/,
+      );
+
+      // Inner readLiveWorktreeDiff hasStagedGitlink suppression: hardlink info/agb-base-sha so verifyWorktreeGitPointer passes
+      // while readSafeNoFollowBytes yields pinnedBaseSha === null inside readLiveWorktreeDiff (suppressing trackedDiff while keeping untracked diff).
+      const hardBaseRef = join(tmpdir(), `agb-r22-hardbase-${process.pid}`);
+      linkSync(join(subGitDir, 'info', 'agb-base-sha'), hardBaseRef);
+      writeFileSync(join(subWt, 'untracked-sub.txt'), 'untracked-survives\n');
+      try {
+        const innerSuppressedDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+        assert.doesNotMatch(innerSuppressedDiff, /\+submod-tracked-edit/, 'inner hasStagedGitlink must suppress trackedDiff when pinnedBaseSha is unavailable');
+        assert.match(innerSuppressedDiff, /\+untracked-survives/, 'inner hasStagedGitlink suppression still returns safe untracked diff');
+      } finally {
+        rmSync(hardBaseRef, { force: true });
+      }
+
       execFileSync('git', ['update-index', '--cacheinfo', `160000,${rogueSubSha},vendor/ext-sub`], { cwd: subWt });
       const blockedSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
       assert.equal(blockedSubDiff, '', 'tampered 160000 submodule gitlink must fail verification and return empty live diff');
+
+      // Direct unit coverage of commitPaths (--literal-pathspecs, selective staging, projection/traversal rejection)
+      const cpRepo = mkdtempSync(join(tmpdir(), 'agb-r22-commitpaths-'));
+      try {
+        execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'user.name', 'test'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: cpRepo });
+        writeFileSync(join(cpRepo, 'keep.txt'), 'v1\n');
+        writeFileSync(join(cpRepo, 'other.txt'), 'other-v1\n');
+        execFileSync('git', ['add', '-A'], { cwd: cpRepo });
+        execFileSync('git', ['commit', '-qm', 'init', '--no-gpg-sign', '--no-verify'], { cwd: cpRepo });
+
+        assert.equal(commitPaths(cpRepo, [], 'noop'), false);
+        assert.equal(commitPaths(cpRepo, null, 'noop'), false);
+        assert.equal(commitPaths(cpRepo, ['/abs.txt', '../up.txt', 'sub/../keep.txt', './keep.txt', 'a\\b.txt', 'AGENTS.md', '.adlc/x.json'], 'bad'), false);
+        assert.equal(commitPaths(cpRepo, ['keep.txt'], 'clean target'), false, 'unchanged target must return false');
+
+        writeFileSync(join(cpRepo, 'keep.txt'), 'v2\n');
+        writeFileSync(join(cpRepo, 'other.txt'), 'other-dirty\n');
+        writeFileSync(join(cpRepo, 'AGENTS.md'), 'charter\n');
+        writeFileSync(join(cpRepo, 'axb.txt'), 'wildcard-bait\n');
+        if (process.platform !== 'win32') {
+          writeFileSync(join(cpRepo, 'a*b.txt'), 'literal-glob-name\n');
+          assert.equal(commitPaths(cpRepo, ['keep.txt', 'a*b.txt'], 'selective literal commit'), true);
+          const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n').sort();
+          assert.deepEqual(headFiles, ['a*b.txt', 'keep.txt'], '--literal-pathspecs must stage a*b.txt without expanding onto axb.txt or other.txt');
+        } else {
+          assert.equal(commitPaths(cpRepo, ['keep.txt'], 'selective commit'), true);
+          const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n');
+          assert.deepEqual(headFiles, ['keep.txt']);
+        }
+      } finally {
+        forceRemoveTree(cpRepo);
+      }
     } finally {
       forceRemoveTree(submodRepo);
     }
