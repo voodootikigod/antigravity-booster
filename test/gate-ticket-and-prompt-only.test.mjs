@@ -180,6 +180,10 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         { mode: 0o755 },
       );
     }
+    mkdirSync(join(repo, 'packages', 'ws-pkg'), { recursive: true });
+    writeFileSync(join(repo, 'packages', 'ws-pkg', 'index.js'), 'export const ws = "repo";\n');
+    execFileSync('git', ['add', 'packages/ws-pkg/index.js'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'add monorepo workspace package'], { cwd: repo });
     const baseBeforeCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
     execFileSync('git', ['add', 'src/ok.mjs'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'commit in-scope change'], { cwd: repo });
@@ -286,10 +290,12 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
       assert.equal(opFail.kind, 'hollow_test_failed');
       assert.equal(opFail.stages.hollowTest?.exitCode, 1);
 
-      // 9c. Worktree + in-place node_modules containment: preserves ONLY symlinks/materializations resolving into realRepo/node_modules and rejects/purges spoofed symlinks, spoofed .agb-materialized, and nested src/node_modules
+      // 9c. Worktree + in-place node_modules containment, workspace symlinks, non-destructive external --worktree handling, post-Stage-3 recheck, and live POST_HOLLOW_TRIAL_PURGE_SCRIPT execution
       const { lstatSync } = await import('node:fs');
+      const { spawnSync } = await import('node:child_process');
       const { createWorktree, materializeWorktreeNodeModules } = await import('../lib/worktrees.mjs');
       const { validatePlan } = await import('../lib/plan-integrity.mjs');
+      const { wrapConsensusGateCommand } = await import('../lib/scheduler-verify.mjs');
       assert.throws(
         () => createWorktree(repo, 'integration-12345678', 'main'),
         /reserved for host integration worktrees/,
@@ -307,11 +313,13 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         reservedPlanErrs.some((e) => /reserved for host integration worktrees/.test(e)),
         JSON.stringify(reservedPlanErrs),
       );
+      writeFileSync(join(repo, '.git', 'info', 'exclude'), '.env.local\nother/\n', { flag: 'a' });
       const repoTrustedNm = join(repo, 'node_modules');
       mkdirSync(join(repoTrustedNm, 'pkg'), { recursive: true });
       writeFileSync(join(repoTrustedNm, 'pkg', 'index.js'), 'export default 1;\n');
       mkdirSync(join(repoTrustedNm, '@scope', 'subpkg'), { recursive: true });
       writeFileSync(join(repoTrustedNm, '@scope', 'subpkg', 'index.js'), 'export default 2;\n');
+      symlinkSync('../../packages/ws-pkg', join(repoTrustedNm, '@scope', 'ws-pkg'));
       const untrustedExtNm = mkdtempSync(join(tmpdir(), 'agb-gt-untrusted-nm-'));
       mkdirSync(join(untrustedExtNm, 'typescript'), { recursive: true });
       writeFileSync(join(untrustedExtNm, 'typescript', 'index.js'), 'evil();\n');
@@ -321,6 +329,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
       mkdirSync(join(repo, '.worktrees'), { recursive: true });
       execFileSync('git', ['worktree', 'add', '--detach', wtDir, 'HEAD'], { cwd: repo, stdio: 'ignore' });
       execFileSync('git', ['worktree', 'add', '--detach', customExternalWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      writeFileSync(join(customExternalWt, '.env.local'), 'SECRET=keep-me\n');
+
       try {
         // (i) Trusted symlink <wtDir>/node_modules -> <repo>/node_modules is preserved
         symlinkSync(repoTrustedNm, join(wtDir, 'node_modules'), 'dir');
@@ -347,14 +357,14 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           'Stage 5 must preserve symlinked <worktree>/node_modules resolving to realRepo/node_modules',
         );
 
-        // (ii) Genuine materializeWorktreeNodeModules directory is preserved across Stage 5
+        // (ii) Genuine materializeWorktreeNodeModules directory (including workspace symlink) is preserved across Stage 3 & Stage 5
         rmSync(join(wtDir, 'node_modules'), { force: true });
         assert.equal(materializeWorktreeNodeModules(wtDir, repoTrustedNm), true);
         const matWtPass = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
           worktree: wtDir,
           autocommit: true,
-          testCmd: 'true',
+          testCmd: 'test -f node_modules/pkg/index.js && test -f node_modules/@scope/ws-pkg/index.js',
           skipHollow: false,
           skipBrowser: true,
           recordManifest: false,
@@ -363,6 +373,7 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             AGB_ADLC_BIN: fakeAdlc,
             AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
             FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js node_modules/@scope/ws-pkg/index.js',
             FAKE_STATE_DIR: fakeGtState,
           },
         });
@@ -377,9 +388,45 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           true,
           'Stage 5 must preserve scoped package symlinks inside genuine materialized <worktree>/node_modules',
         );
+        assert.equal(
+          realpathSync(join(wtDir, 'node_modules', '@scope', 'ws-pkg')),
+          realpathSync(join(wtDir, 'packages', 'ws-pkg')),
+          'Stage 5 must preserve relative workspace symlink pointing into worktree package',
+        );
 
-        // (iii) Untrusted symlink <wtDir>/node_modules -> untrustedExtNm is purged
+        // (iii) Spoofed .agb-materialized symlink pointing into <wtDir>/.agb_home (under realRepo/.worktrees) is purged (SEC-R38-01)
         rmSync(join(wtDir, 'node_modules'), { recursive: true, force: true });
+        mkdirSync(join(wtDir, '.agb_home', 'evil-pkg'), { recursive: true });
+        writeFileSync(join(wtDir, '.agb_home', 'evil-pkg', 'index.js'), 'evil();\n');
+        mkdirSync(join(wtDir, 'node_modules'), { recursive: true });
+        writeFileSync(join(wtDir, 'node_modules', '.agb-materialized'), '');
+        symlinkSync('../.agb_home/evil-pkg', join(wtDir, 'node_modules', 'pkg'));
+        const spoofSelfLinkPass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: wtDir,
+          autocommit: true,
+          testCmd: 'true',
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js node_modules/@scope/ws-pkg/index.js',
+            FAKE_STATE_DIR: fakeGtState,
+          },
+        });
+        assert.equal(spoofSelfLinkPass.ok, true, JSON.stringify(spoofSelfLinkPass));
+        assert.equal(
+          existsSync(join(wtDir, 'node_modules')),
+          false,
+          'spoofed .agb-materialized symlink into <wtDir>/.agb_home must be purged and temporary materialization cleaned up',
+        );
+        rmSync(join(wtDir, '.agb_home'), { recursive: true, force: true });
+
+        // (iv) Untrusted symlink <wtDir>/node_modules -> untrustedExtNm & spoofed physical .agb-materialized are purged
         symlinkSync(untrustedExtNm, join(wtDir, 'node_modules'), 'dir');
         const badSymWtPass = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
@@ -398,13 +445,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           },
         });
         assert.equal(badSymWtPass.ok, true, JSON.stringify(badSymWtPass));
-        assert.equal(
-          lstatSync(join(wtDir, 'node_modules'), { throwIfNoEntry: false }),
-          undefined,
-          'untrusted <worktree>/node_modules symlink must be purged and temporary materialization cleaned up',
-        );
+        assert.equal(lstatSync(join(wtDir, 'node_modules'), { throwIfNoEntry: false }), undefined);
 
-        // (iv) Spoofed physical node_modules/.agb-materialized containing regular node_modules/typescript is purged
         mkdirSync(join(wtDir, 'node_modules', 'typescript'), { recursive: true });
         writeFileSync(join(wtDir, 'node_modules', '.agb-materialized'), '');
         writeFileSync(join(wtDir, 'node_modules', 'typescript', 'index.js'), 'evil();\n');
@@ -425,20 +467,56 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           },
         });
         assert.equal(spoofMatPass.ok, true, JSON.stringify(spoofMatPass));
-        assert.equal(
-          existsSync(join(wtDir, 'node_modules')),
-          false,
-          'spoofed physical .agb-materialized node_modules must be purged',
-        );
+        assert.equal(existsSync(join(wtDir, 'node_modules')), false);
 
-        // (v) Non-agb-* external --worktree purges nested src/node_modules/typescript before Stage 3 & Stage 5
-        mkdirSync(join(customExternalWt, 'src', 'node_modules', 'typescript'), { recursive: true });
-        writeFileSync(join(customExternalWt, 'src', 'node_modules', 'typescript', 'index.js'), 'evil();\n');
-        const extWtPass = await runGateTicket(repo, 'T-GT-1', {
+        // (v) Non-ephemeral external --worktree: non-destructively rejects untrusted root/nested node_modules (preserving user files!) and materializes across Stage 3 + Stage 5 when clean
+        mkdirSync(join(customExternalWt, 'node_modules', 'user-pkg'), { recursive: true });
+        writeFileSync(join(customExternalWt, 'node_modules', 'user-pkg', 'index.js'), 'userInstall();\n');
+        const extUntrustedRootFail = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
           worktree: customExternalWt,
           autocommit: true,
           testCmd: 'true',
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(extUntrustedRootFail.ok, false);
+        assert.equal(extUntrustedRootFail.kind, 'scope_violation');
+        assert.match(extUntrustedRootFail.error, /Untrusted root node_modules in external worktree rejected/);
+        assert.equal(
+          existsSync(join(customExternalWt, 'node_modules', 'user-pkg', 'index.js')),
+          true,
+          'non-ephemeral external --worktree must never destructively delete user-installed node_modules',
+        );
+        assert.equal(readFileSync(join(customExternalWt, '.env.local'), 'utf8'), 'SECRET=keep-me\n');
+        rmSync(join(customExternalWt, 'node_modules'), { recursive: true, force: true });
+
+        mkdirSync(join(customExternalWt, 'src', 'node_modules', 'typescript'), { recursive: true });
+        writeFileSync(join(customExternalWt, 'src', 'node_modules', 'typescript', 'index.js'), 'evil();\n');
+        const extNestedFail = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: customExternalWt,
+          autocommit: true,
+          testCmd: 'true',
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(extNestedFail.ok, false);
+        assert.equal(extNestedFail.kind, 'scope_violation');
+        assert.match(extNestedFail.error, /nested node_modules rejected/);
+        assert.equal(existsSync(join(customExternalWt, 'src', 'node_modules', 'typescript', 'index.js')), true);
+        rmSync(join(customExternalWt, 'src', 'node_modules'), { recursive: true, force: true });
+
+        const extWtPass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: customExternalWt,
+          autocommit: true,
+          testCmd: 'test -f node_modules/pkg/index.js && test -f node_modules/@scope/ws-pkg/index.js',
+          sandbox: false,
           skipHollow: false,
           skipBrowser: true,
           recordManifest: false,
@@ -447,29 +525,79 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             AGB_ADLC_BIN: fakeAdlc,
             AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
             FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js node_modules/@scope/ws-pkg/index.js',
             FAKE_STATE_DIR: fakeGtState,
           },
         });
         assert.equal(extWtPass.ok, true, JSON.stringify(extWtPass));
-        assert.equal(existsSync(join(customExternalWt, 'src', 'node_modules')), false, 'external --worktree must purge nested src/node_modules');
+        assert.equal(existsSync(join(customExternalWt, 'node_modules')), false, 'temporary materialization cleaned up after Stage 5');
+        assert.equal(readFileSync(join(customExternalWt, '.env.local'), 'utf8'), 'SECRET=keep-me\n', 'gitignored user .env.local must survive external --worktree gate-ticket');
 
-        // (vi) In-place candidateDir === realRepo rejects nested src/node_modules along changed path
-        mkdirSync(join(repo, 'src', 'node_modules', 'typescript'), { recursive: true });
-        writeFileSync(join(repo, 'src', 'node_modules', 'typescript', 'index.js'), 'evil();\n');
-        const inplaceNestedNmFail = await runGateTicket(repo, 'T-GT-1', {
+        symlinkSync(repoTrustedNm, join(customExternalWt, 'node_modules'), 'dir');
+        const extSymPass = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
-          testCmd: 'true',
+          worktree: customExternalWt,
+          autocommit: true,
+          testCmd: 'test -f node_modules/pkg/index.js',
           sandbox: false,
           skipHollow: false,
           skipBrowser: true,
           recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js node_modules/@scope/ws-pkg/index.js',
+            FAKE_STATE_DIR: fakeGtState,
+          },
         });
-        assert.equal(inplaceNestedNmFail.ok, false);
-        assert.equal(inplaceNestedNmFail.kind, 'scope_violation');
-        assert.match(inplaceNestedNmFail.error, /nested node_modules rejected/i);
+        assert.equal(extSymPass.ok, true, JSON.stringify(extSymPass));
+        assert.equal(lstatSync(join(customExternalWt, 'node_modules')).isSymbolicLink(), true);
+        rmSync(join(customExternalWt, 'node_modules'), { force: true });
+
+        // (vi) Reserved agb-integration-* --worktree path is rejected up front by runGateTicket (SEC-R38-01)
+        const integReject = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: join(repo, '.worktrees', 'agb-integration-deadbeef'),
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          recordManifest: false,
+        });
+        assert.equal(integReject.ok, false);
+        assert.equal(integReject.kind, 'scope_violation');
+        assert.match(integReject.error, /Reserved host integration worktree path rejected/);
+
+        // (vii) In-place candidateDir === realRepo: autocommit=true works while .worktrees/agb-t-gt-1 exists (CORR-R38-04), rejects pre-existing AND post-Stage-3 planted src/node_modules (SEC-R38-02)
+        const inplaceAutocommitWithWorktrees = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: true,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          recordManifest: false,
+        });
+        assert.equal(inplaceAutocommitWithWorktrees.ok, true, JSON.stringify(inplaceAutocommitWithWorktrees));
+
+        const postGatePlantedNmFail = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'mkdir -p src/node_modules/typescript && printf "evil();" > src/node_modules/typescript/index.js',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(postGatePlantedNmFail.ok, false);
+        assert.equal(postGatePlantedNmFail.kind, 'scope_violation');
+        assert.match(postGatePlantedNmFail.error, /after gate execution \(nested node_modules rejected\): src\/node_modules/);
         rmSync(join(repo, 'src', 'node_modules'), { recursive: true, force: true });
 
-        // (vii) Candidate worktree (`candidateDir !== realRepo`) still rejects nested `.worktrees/sub/.git`
+        // (viii)Candidate worktree (`candidateDir !== realRepo`) still rejects nested `.worktrees/sub/.git`
         mkdirSync(join(wtDir, '.worktrees', 'sub', '.git'), { recursive: true });
         const wtNestedWorktreesGitFail = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
@@ -485,6 +613,48 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         assert.equal(wtNestedWorktreesGitFail.kind, 'scope_violation');
         assert.match(wtNestedWorktreesGitFail.error, /nested \.git repository rejected.*\.worktrees\/sub\/\.git/);
         rmSync(join(wtDir, '.worktrees'), { recursive: true, force: true });
+
+        // (ix) Direct runtime execution of wrapConsensusGateCommand POST_HOLLOW_TRIAL_PURGE_SCRIPT (Tests #1)
+        assert.equal(materializeWorktreeNodeModules(wtDir, repoTrustedNm), true);
+        const wMatKeep = wrapConsensusGateCommand('true', wtDir, {
+          repo,
+          env: { ...process.env, AGB_SANDBOX_GATES: '0' },
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(spawnSync('/bin/sh', ['-c', wMatKeep.cmd], { cwd: wtDir }).status, 0);
+        assert.equal(lstatSync(join(wtDir, 'node_modules', '@scope', 'ws-pkg')).isSymbolicLink(), true);
+
+        rmSync(join(wtDir, 'node_modules'), { recursive: true, force: true });
+        mkdirSync(join(wtDir, '.agb_home', 'evil-ts'), { recursive: true });
+        writeFileSync(join(wtDir, '.agb_home', 'evil-ts', 'index.js'), 'evil();\n');
+        mkdirSync(join(wtDir, 'node_modules'), { recursive: true });
+        writeFileSync(join(wtDir, 'node_modules', '.agb-materialized'), '');
+        symlinkSync('../.agb_home/evil-ts', join(wtDir, 'node_modules', 'pkg'));
+        const wSpoofPurge = wrapConsensusGateCommand('true', wtDir, {
+          repo,
+          env: { ...process.env, AGB_SANDBOX_GATES: '0' },
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(spawnSync('/bin/sh', ['-c', wSpoofPurge.cmd], { cwd: wtDir }).status, 0);
+        assert.equal(existsSync(join(wtDir, 'node_modules')), false, 'POST_HOLLOW_TRIAL_PURGE_SCRIPT must purge spoofed self-symlink .agb-materialized');
+        rmSync(join(wtDir, '.agb_home'), { recursive: true, force: true });
+
+        mkdirSync(join(repo, 'other', 'node_modules', 'keep'), { recursive: true });
+        writeFileSync(join(repo, 'other', 'node_modules', 'keep', 'index.js'), 'keep();\n');
+        const wInplaceAlong = wrapConsensusGateCommand(
+          'mkdir -p src/node_modules/typescript && printf "evil();" > src/node_modules/typescript/index.js',
+          repo,
+          {
+            repo,
+            env: { ...process.env, AGB_SANDBOX_GATES: '0' },
+            sanitizePostRunWorktree: true,
+            purgeNestedAlongPaths: ['src/ok.mjs'],
+          },
+        );
+        assert.equal(spawnSync('/bin/sh', ['-c', wInplaceAlong.cmd], { cwd: repo }).status, 0);
+        assert.equal(existsSync(join(repo, 'src', 'node_modules')), false, 'mid-trial nested node_modules along changedPaths must be purged');
+        assert.equal(existsSync(join(repo, 'other', 'node_modules', 'keep', 'index.js')), true, 'unrelated node_modules in standalone repo must survive');
+        rmSync(join(repo, 'other'), { recursive: true, force: true });
       } finally {
         try { execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repo, stdio: 'ignore' }); } catch {}
         try { execFileSync('git', ['worktree', 'remove', '--force', customExternalWt], { cwd: repo, stdio: 'ignore' }); } catch {}

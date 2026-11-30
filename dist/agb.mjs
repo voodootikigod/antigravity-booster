@@ -5602,11 +5602,24 @@ function isEphemeralAgbWorktree(worktreePath) {
   const resolvedWt = resolve8(worktreePath);
   return basename6(dirname13(resolvedWt)) === ".worktrees" && /^agb-/i.test(basename6(resolvedWt));
 }
-function isVerifiedTrustedRootNodeModules(nmPath, trustedRepoRoot, resolvedWt) {
+function isVerifiedTrustedRootNodeModules(nmPath, trustedRepoRoot, resolvedWt = null, { explicitTrustedRepo = false } = {}) {
   const entrySt = lstatSync7(nmPath, { throwIfNoEntry: false });
   if (!entrySt) return false;
-  if (resolvedWt && basename6(dirname13(resolvedWt)) === ".worktrees" && /^agb-integration-[0-9a-f]{8}$/i.test(basename6(resolvedWt))) {
-    const dotGitSt = lstatSync7(join19(resolvedWt, ".git"), { throwIfNoEntry: false });
+  const resolvedTargetWt = resolvedWt ? resolve8(resolvedWt) : dirname13(resolve8(nmPath));
+  let realWtRoot = resolvedTargetWt;
+  try {
+    realWtRoot = realpathSync3(resolvedTargetWt);
+  } catch {
+  }
+  let realTrustedNm = null;
+  if (trustedRepoRoot) {
+    try {
+      realTrustedNm = realpathSync3(join19(resolve8(trustedRepoRoot), "node_modules"));
+    } catch {
+    }
+  }
+  if (!explicitTrustedRepo && !realTrustedNm && basename6(dirname13(resolvedTargetWt)) === ".worktrees" && /^agb-integration-[0-9a-f]{8}$/i.test(basename6(resolvedTargetWt))) {
+    const dotGitSt = lstatSync7(join19(resolvedTargetWt, ".git"), { throwIfNoEntry: false });
     if (dotGitSt && !dotGitSt.isSymbolicLink() && dotGitSt.isDirectory() && !entrySt.isSymbolicLink() && entrySt.isDirectory()) {
       const markerSt2 = lstatSync7(join19(nmPath, ".agb-materialized"), { throwIfNoEntry: false });
       if (markerSt2 && !markerSt2.isSymbolicLink() && markerSt2.isFile() && markerSt2.size === 0) {
@@ -5614,24 +5627,50 @@ function isVerifiedTrustedRootNodeModules(nmPath, trustedRepoRoot, resolvedWt) {
       }
     }
   }
-  if (!trustedRepoRoot) return false;
-  let realTrustedNm;
-  try {
-    realTrustedNm = realpathSync3(join19(resolve8(trustedRepoRoot), "node_modules"));
-  } catch {
-    return false;
-  }
+  if (!realTrustedNm) return false;
   const realTrustedRepo = dirname13(realTrustedNm);
-  const isSymlinkIntoTrusted = (p) => {
-    const st = lstatSync7(p, { throwIfNoEntry: false });
-    if (!st || !st.isSymbolicLink()) return false;
-    let rp;
+  const wtRootDir = join19(realTrustedRepo, ".worktrees");
+  const isValidMaterializedLink = (dstPath, relEntry) => {
+    const dstSt = lstatSync7(dstPath, { throwIfNoEntry: false });
+    if (!dstSt || !dstSt.isSymbolicLink()) return false;
+    const srcPath = join19(realTrustedNm, relEntry);
+    const srcSt = lstatSync7(srcPath, { throwIfNoEntry: false });
+    if (!srcSt) return false;
+    let dstRp;
+    let srcRp;
     try {
-      rp = realpathSync3(p);
+      dstRp = realpathSync3(dstPath);
+      srcRp = realpathSync3(srcPath);
     } catch {
       return false;
     }
-    return rp === realTrustedNm || rp.startsWith(realTrustedNm + sep4) || rp.startsWith(realTrustedRepo + sep4);
+    const inWorktrees = dstRp === wtRootDir || dstRp.startsWith(wtRootDir + sep4);
+    if (dstRp === srcRp && !inWorktrees && dstRp !== realWtRoot && !dstRp.startsWith(realWtRoot + sep4)) {
+      return true;
+    }
+    if (srcSt.isSymbolicLink() && srcRp.startsWith(realTrustedRepo + sep4)) {
+      let rawDst;
+      let rawSrc;
+      try {
+        rawDst = readlinkSync2(dstPath);
+        rawSrc = readlinkSync2(srcPath);
+      } catch {
+        return false;
+      }
+      if (rawDst !== rawSrc) return false;
+      const wsRel = relative5(realTrustedRepo, srcRp);
+      const seg0 = wsRel.split(sep4)[0];
+      if (!wsRel || wsRel === "." || wsRel.startsWith("..") || isAbsolute4(wsRel) || DISALLOWED_WORKSPACE_TOP_SEGMENTS.has(seg0)) {
+        return false;
+      }
+      try {
+        const expectedWtTarget = realpathSync3(join19(realWtRoot, wsRel));
+        return dstRp === expectedWtTarget && (dstRp === realWtRoot || dstRp.startsWith(realWtRoot + sep4));
+      } catch {
+        return false;
+      }
+    }
+    return false;
   };
   if (entrySt.isSymbolicLink()) {
     try {
@@ -5664,9 +5703,9 @@ function isVerifiedTrustedRootNodeModules(nmPath, trustedRepoRoot, resolvedWt) {
         return false;
       }
       for (const sub of subEntries) {
-        if (!isSymlinkIntoTrusted(join19(topPath, sub))) return false;
+        if (!isValidMaterializedLink(join19(topPath, sub), join19(top, sub))) return false;
       }
-    } else if (!isSymlinkIntoTrusted(topPath)) {
+    } else if (!isValidMaterializedLink(topPath, top)) {
       return false;
     }
   }
@@ -5676,7 +5715,6 @@ function purgeNestedGitAndRestoreWritePerms(worktreePath, {
   purgeRootNodeModules = false,
   unlinkEscapingSymlinks = false,
   purgeAtomicTemps = false,
-  allowExternalWorktree = false,
   trustedRepoRoot = null
 } = {}) {
   if (!worktreePath || typeof worktreePath !== "string") return;
@@ -5688,8 +5726,7 @@ function purgeNestedGitAndRestoreWritePerms(worktreePath, {
     realWtRoot = realpathSync3(resolvedWt);
   } catch {
   }
-  const isEphemeralWorktree = isEphemeralAgbWorktree(resolvedWt);
-  if (!isEphemeralWorktree && !allowExternalWorktree) return;
+  if (!isEphemeralAgbWorktree(resolvedWt)) return;
   const effectiveTrustedRepo = trustedRepoRoot ?? (basename6(dirname13(resolvedWt)) === ".worktrees" ? dirname13(dirname13(resolvedWt)) : null);
   try {
     chmodSync2(worktreePath, Number(rootSt.mode) & 511 | 448);
@@ -5726,7 +5763,9 @@ function purgeNestedGitAndRestoreWritePerms(worktreePath, {
         continue;
       }
       if (isNodeModulesEntryName(name)) {
-        const keepTrustedRootModules = !rel && !purgeRootNodeModules && name === "node_modules" && isVerifiedTrustedRootNodeModules(childPath, effectiveTrustedRepo, resolvedWt);
+        const keepTrustedRootModules = !rel && !purgeRootNodeModules && name === "node_modules" && isVerifiedTrustedRootNodeModules(childPath, effectiveTrustedRepo, resolvedWt, {
+          explicitTrustedRepo: Boolean(trustedRepoRoot)
+        });
         if (rel || !keepTrustedRootModules) {
           try {
             forceRemoveTree(childPath);
@@ -5774,15 +5813,13 @@ function purgeNestedGitAndRestoreWritePerms(worktreePath, {
 function cleanupAdlcInflightAndRestoreHead(worktreePath, {
   resetTrackedHead = false,
   purgeRootNodeModules = false,
-  allowExternalWorktree = false,
   trustedRepoRoot = null
 } = {}) {
-  if (!isEphemeralAgbWorktree(worktreePath) && !allowExternalWorktree) return;
+  if (!isEphemeralAgbWorktree(worktreePath)) return;
   purgeNestedGitAndRestoreWritePerms(worktreePath, {
     purgeRootNodeModules,
     unlinkEscapingSymlinks: true,
     purgeAtomicTemps: true,
-    allowExternalWorktree,
     trustedRepoRoot
   });
   const dotGit = join19(worktreePath, ".git");
@@ -6299,7 +6336,7 @@ function syncCodegraphIndex(rootRepo, { codegraphBin = "codegraph", timeoutMs = 
     };
   }
 }
-var NULL_HOOKS_PATH, SAFE_TICKET_ID_RE, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES, MAX_CONV_FILES, MAX_CONV_DIRS, HFS_IGNORABLE_GIT_RE, COMMIT_PATHS_EXCLUDED_ROOTS, JOURNAL_PHASES;
+var NULL_HOOKS_PATH, SAFE_TICKET_ID_RE, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES, MAX_CONV_FILES, MAX_CONV_DIRS, HFS_IGNORABLE_GIT_RE, DISALLOWED_WORKSPACE_TOP_SEGMENTS, COMMIT_PATHS_EXCLUDED_ROOTS, JOURNAL_PHASES;
 var init_worktrees = __esm({
   "lib/worktrees.mjs"() {
     init_run_integrity();
@@ -6310,6 +6347,14 @@ var init_worktrees = __esm({
     MAX_CONV_FILES = 256;
     MAX_CONV_DIRS = 64;
     HFS_IGNORABLE_GIT_RE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+    DISALLOWED_WORKSPACE_TOP_SEGMENTS = /* @__PURE__ */ new Set([
+      ".worktrees",
+      ".git",
+      ".adlc",
+      ".booster",
+      ".agb_home",
+      "node_modules"
+    ]);
     COMMIT_PATHS_EXCLUDED_ROOTS = /* @__PURE__ */ new Set(["AGENTS.md", ".git", ".adlc", ".booster", ".agb_home", "node_modules"]);
     JOURNAL_PHASES = {
       PREPARED: "PREPARED",
@@ -23368,7 +23413,15 @@ import crypto5 from "node:crypto";
 import { homedir as homedir12, platform as platform3, tmpdir as tmpdir10 } from "node:os";
 import path2, { basename as basename11, dirname as dirname21, isAbsolute as isAbsolute13, join as join38, resolve as resolve22, sep as sep10 } from "node:path";
 function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commitUnstaged = true } = {}) {
-  const nestedGit = findNestedWorktreeGitEntry(worktreePath);
+  let isRootRepo = false;
+  if (repo && worktreePath) {
+    try {
+      isRootRepo = realpathSync14(worktreePath) === realpathSync14(repo);
+    } catch {
+      isRootRepo = resolve22(worktreePath) === resolve22(repo);
+    }
+  }
+  const nestedGit = findNestedWorktreeGitEntry(worktreePath, { skipRootWorktreesDir: isRootRepo });
   if (nestedGit) {
     return { ok: false, kind: "scope_violation", error: `Physical containment escape (nested .git repository rejected): ${nestedGit}` };
   }
@@ -23377,7 +23430,14 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commit
   if (commitUnstaged) {
     const statusOut = execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "status", "--porcelain=v1", "--ignore-submodules=all", "-z"], { cwd: worktreePath, env: gitEnv });
     if (statusOut.length > 0) {
-      execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "add", "-A", "--", ":(exclude)AGENTS.md", ":(exclude).adlc/tickets", ":(exclude).agb_home", ":(exclude).agb_home/**"], { cwd: worktreePath, env: gitEnv });
+      const addExcludes = [
+        ":(exclude)AGENTS.md",
+        ":(exclude).adlc/tickets",
+        ":(exclude).agb_home",
+        ":(exclude).agb_home/**",
+        ...isRootRepo ? [":(exclude).worktrees", ":(exclude).worktrees/**", ":(exclude).booster", ":(exclude).booster/**"] : []
+      ];
+      execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "add", "-A", "--", ...addExcludes], { cwd: worktreePath, env: gitEnv });
       const stagedOut = g(worktreePath, "diff", "--cached", "--name-only");
       if (stagedOut) {
         try {
@@ -24086,6 +24146,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   plat = platform3(),
   sandboxTmpDir,
   sanitizePostRunWorktree = false,
+  purgeNestedAlongPaths = [],
   isolateWorktreeWrites = false,
   allowTrackedBuildOutputs = false,
   protectFiles = [],
@@ -24106,7 +24167,9 @@ function wrapConsensusGateCommand(cmd2, worktree, {
       return resolve22(repo);
     }
   })();
-  const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)}${realTrustedRepoArg ? ` ${shellQuote(realTrustedRepoArg)}` : ""} || exit 126; exit $__agb_rc` : sandboxCmd;
+  const purgePathsArg = Array.isArray(purgeNestedAlongPaths) && purgeNestedAlongPaths.length > 0 ? JSON.stringify(purgeNestedAlongPaths) : "";
+  const extraPurgeArgs = realTrustedRepoArg || purgePathsArg ? ` ${shellQuote(realTrustedRepoArg)}${purgePathsArg ? ` ${shellQuote(purgePathsArg)}` : ""}` : "";
+  const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)}${extraPurgeArgs} || exit 126; exit $__agb_rc` : sandboxCmd;
   if (env.AGB_SANDBOX_GATES === "0") {
     const unsandboxedCmd = plat !== "win32" && envScrubArgs.length > 0 ? [...envScrubArgs, "/bin/sh", "-c", cmd2].map(shellQuote).join(" ") : cmd2;
     return { ok: true, cmd: withPostSanitize(unsandboxedCmd) };
@@ -25089,19 +25152,10 @@ var init_scheduler_verify = __esm({
     shellQuote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
     POST_HOLLOW_TRIAL_PURGE_SCRIPT = [
       'const fs=require("node:fs"),path=require("node:path");',
-      'const root=process.argv[1],argRepo=process.argv[2]||"";if(!root)process.exit(0);',
+      'const root=process.argv[1],argRepo=process.argv[2]||"",argPathsRaw=process.argv[3]||"";if(!root)process.exit(0);',
       "const resRoot=path.resolve(root);let realRoot=resRoot;try{realRoot=fs.realpathSync(resRoot);}catch{}",
       'const isEph=path.basename(path.dirname(resRoot))===".worktrees"&&/^agb-/i.test(path.basename(resRoot));',
       'const resArgRepo=argRepo?path.resolve(argRepo):"";let realArgRepo=resArgRepo;if(resArgRepo){try{realArgRepo=fs.realpathSync(resArgRepo);}catch{}}',
-      "const isExtWt=Boolean(realArgRepo&&realArgRepo!==realRoot);",
-      "if(!isEph&&!isExtWt)process.exit(0);",
-      'const trustedRepo=realArgRepo||(isEph?path.dirname(path.dirname(resRoot)):"");',
-      'let realTrustedNm="";if(trustedRepo){try{realTrustedNm=fs.realpathSync(path.join(trustedRepo,"node_modules"));}catch{}}',
-      'const realTrustedParent=realTrustedNm?path.dirname(realTrustedNm):"";',
-      'const dotGitSt=fs.lstatSync(path.join(resRoot,".git"),{throwIfNoEntry:false});',
-      "const isHostInteg=isEph&&/^agb-integration-[0-9a-f]{8}$/i.test(path.basename(resRoot))&&Boolean(dotGitSt&&!dotGitSt.isSymbolicLink()&&dotGitSt.isDirectory());",
-      "const isValidNmLink=(lp)=>{if(!realTrustedNm)return false;const lst=fs.lstatSync(lp,{throwIfNoEntry:false});if(!lst||!lst.isSymbolicLink())return false;try{const rp=fs.realpathSync(lp);return rp===realTrustedNm||rp.startsWith(realTrustedNm+path.sep)||rp.startsWith(realTrustedParent+path.sep);}catch{return false;}};",
-      'const isVerifiedRootNm=(np)=>{const nst=fs.lstatSync(np,{throwIfNoEntry:false});if(!nst)return false;if(isHostInteg&&!nst.isSymbolicLink()&&nst.isDirectory()){const mst0=fs.lstatSync(path.join(np,".agb-materialized"),{throwIfNoEntry:false});if(mst0&&!mst0.isSymbolicLink()&&mst0.isFile()&&mst0.size===0)return true;}if(!realTrustedNm)return false;if(nst.isSymbolicLink()){try{return fs.realpathSync(np)===realTrustedNm;}catch{return false;}}if(!nst.isDirectory())return false;const mst=fs.lstatSync(path.join(np,".agb-materialized"),{throwIfNoEntry:false});if(!mst||mst.isSymbolicLink()||!mst.isFile()||mst.size!==0)return false;let te;try{te=fs.readdirSync(np);}catch{return false;}for(const t of te){if(t===".agb-materialized")continue;const tp=path.join(np,t);const tst=fs.lstatSync(tp,{throwIfNoEntry:false});if(!tst)return false;if((t===".bin"||t.startsWith("@"))&&!tst.isSymbolicLink()&&tst.isDirectory()){let se;try{se=fs.readdirSync(tp);}catch{return false;}for(const s of se){if(!isValidNmLink(path.join(tp,s)))return false;}}else if(!isValidNmLink(tp)){return false;}}return true;};',
       "const ign=/[\\u200c-\\u200f\\u202a-\\u202e\\u206a-\\u206f\\ufeff]/g;",
       'const norm=(n)=>n.replace(ign,"").replace(/[ .]+$/,"");',
       "const isGit=(n)=>/^(?:\\.git|git~\\d+)$/i.test(norm(n));",
@@ -25113,6 +25167,23 @@ var init_scheduler_verify = __esm({
       'for(const c of ch){if(!c||c==="."||c==="..")continue;const cp=path.join(d,c);',
       "const cs=fs.lstatSync(cp,{bigint:true,throwIfNoEntry:false});if(cs&&!cs.isSymbolicLink()&&cs.isDirectory())sq.push({d:cp,s:cs});}}}",
       "try{fs.rmSync(t,{recursive:true,force:true});}catch{}if(fs.lstatSync(t,{throwIfNoEntry:false}))process.exit(126);};",
+      "if(!isEph){",
+      'try{const rnm=path.join(realRoot,"node_modules");const nst=fs.lstatSync(rnm,{throwIfNoEntry:false});if(nst&&!nst.isSymbolicLink()&&nst.isDirectory()&&fs.readdirSync(rnm).length===0)fs.rmdirSync(rnm);}catch{}',
+      "let rels=[];if(argPathsRaw){try{const p=JSON.parse(argPathsRaw);if(Array.isArray(p))rels=p;}catch{}}",
+      "const seenDirs=new Set();",
+      'for(const rel of rels){if(typeof rel!=="string"||!rel)continue;let cur=path.dirname(path.join(realRoot,rel));',
+      "while(cur&&cur!==realRoot&&cur.startsWith(realRoot+path.sep)){if(seenDirs.has(cur))break;seenDirs.add(cur);",
+      "let ns=[];try{ns=fs.readdirSync(cur);}catch{}for(const n of ns){if(isGit(n)||isNm(n))rmTree(path.join(cur,n));}cur=path.dirname(cur);}}",
+      "process.exit(0);}",
+      "const trustedRepo=realArgRepo||path.dirname(path.dirname(resRoot));",
+      'let realTrustedNm="";if(trustedRepo){try{realTrustedNm=fs.realpathSync(path.join(trustedRepo,"node_modules"));}catch{}}',
+      'const realTrustedParent=realTrustedNm?path.dirname(realTrustedNm):"";',
+      'const wtRootDir=realTrustedParent?path.join(realTrustedParent,".worktrees"):"";',
+      'const badWsSegs=new Set([".worktrees",".git",".adlc",".booster",".agb_home","node_modules"]);',
+      'const dotGitSt=fs.lstatSync(path.join(resRoot,".git"),{throwIfNoEntry:false});',
+      "const isHostInteg=!realArgRepo&&!realTrustedNm&&/^agb-integration-[0-9a-f]{8}$/i.test(path.basename(resRoot))&&Boolean(dotGitSt&&!dotGitSt.isSymbolicLink()&&dotGitSt.isDirectory());",
+      'const isValidNmLink=(lp,rel)=>{if(!realTrustedNm)return false;const lst=fs.lstatSync(lp,{throwIfNoEntry:false});if(!lst||!lst.isSymbolicLink())return false;const src=path.join(realTrustedNm,rel);const sst=fs.lstatSync(src,{throwIfNoEntry:false});if(!sst)return false;let rp,srp;try{rp=fs.realpathSync(lp);srp=fs.realpathSync(src);}catch{return false;}const inWts=Boolean(wtRootDir&&(rp===wtRootDir||rp.startsWith(wtRootDir+path.sep)));if(rp===srp&&!inWts&&rp!==realRoot&&!rp.startsWith(realRoot+path.sep))return true;if(sst.isSymbolicLink()&&srp.startsWith(realTrustedParent+path.sep)){let rl,rs;try{rl=fs.readlinkSync(lp);rs=fs.readlinkSync(src);}catch{return false;}if(rl!==rs)return false;const wsRel=path.relative(realTrustedParent,srp);const seg0=wsRel.split(path.sep)[0];if(!wsRel||wsRel==="."||wsRel.startsWith("..")||path.isAbsolute(wsRel)||badWsSegs.has(seg0))return false;try{const exp=fs.realpathSync(path.join(realRoot,wsRel));return rp===exp&&(rp===realRoot||rp.startsWith(realRoot+path.sep));}catch{return false;}}return false;};',
+      'const isVerifiedRootNm=(np)=>{const nst=fs.lstatSync(np,{throwIfNoEntry:false});if(!nst)return false;if(isHostInteg&&!nst.isSymbolicLink()&&nst.isDirectory()){const mst0=fs.lstatSync(path.join(np,".agb-materialized"),{throwIfNoEntry:false});if(mst0&&!mst0.isSymbolicLink()&&mst0.isFile()&&mst0.size===0)return true;}if(!realTrustedNm)return false;if(nst.isSymbolicLink()){try{return fs.realpathSync(np)===realTrustedNm;}catch{return false;}}if(!nst.isDirectory())return false;const mst=fs.lstatSync(path.join(np,".agb-materialized"),{throwIfNoEntry:false});if(!mst||mst.isSymbolicLink()||!mst.isFile()||mst.size!==0)return false;let te;try{te=fs.readdirSync(np);}catch{return false;}for(const t of te){if(t===".agb-materialized")continue;const tp=path.join(np,t);const tst=fs.lstatSync(tp,{throwIfNoEntry:false});if(!tst)return false;if((t===".bin"||t.startsWith("@"))&&!tst.isSymbolicLink()&&tst.isDirectory()){let se;try{se=fs.readdirSync(tp);}catch{return false;}for(const s of se){if(!isValidNmLink(path.join(tp,s),path.join(t,s)))return false;}}else if(!isValidNmLink(tp,t)){return false;}}return true;};',
       "const st0=fs.lstatSync(resRoot,{bigint:true,throwIfNoEntry:false});if(!st0||st0.isSymbolicLink()||!st0.isDirectory())process.exit(0);",
       'const vis=new Set(),q=[{d:resRoot,r:"",st:st0}];',
       'while(q.length){const{d,r,st}=q.pop();if(st.ino>0n){const k=st.dev+":"+st.ino;if(vis.has(k))continue;vis.add(k);}',
@@ -25332,15 +25403,6 @@ async function runHollowTest({
   const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   const useSandbox = sandbox !== false && effectiveEnv.AGB_SANDBOX_GATES !== "0";
   const shouldPurgeRootNm = purgeRootNodeModules ?? (typeof worktree === "string" && Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
-  const isExternalCandidateWt = Boolean(
-    worktree && rootRepo && (() => {
-      try {
-        return realpathSync15(worktree) !== realpathSync15(rootRepo);
-      } catch {
-        return resolve23(worktree) !== resolve23(rootRepo);
-      }
-    })()
-  );
   let hollowSandboxDir;
   try {
     if (useSandbox) {
@@ -25352,7 +25414,6 @@ async function runHollowTest({
     cleanupAdlcInflightAndRestoreHead(worktree, {
       resetTrackedHead: true,
       purgeRootNodeModules: shouldPurgeRootNm,
-      allowExternalWorktree: isExternalCandidateWt,
       trustedRepoRoot: rootRepo
     });
     let hollowTestCmd = effectiveTestCmd;
@@ -25367,7 +25428,8 @@ async function runHollowTest({
         repo: rootRepo,
         env: scrubDeterministicAdlcEnv(effectiveEnv),
         sandboxTmpDir: hollowSandboxDir,
-        sanitizePostRunWorktree: true
+        sanitizePostRunWorktree: true,
+        purgeNestedAlongPaths: Array.isArray(changedFiles2) ? changedFiles2 : []
       });
       if (!wrapped.ok) {
         return {
@@ -25405,9 +25467,11 @@ async function runHollowTest({
       cleanupAdlcInflightAndRestoreHead(worktree, {
         resetTrackedHead: true,
         purgeRootNodeModules: shouldPurgeRootNm,
-        allowExternalWorktree: isExternalCandidateWt,
         trustedRepoRoot: rootRepo
       });
+      if (worktree && !isEphemeralAgbWorktree(worktree)) {
+        cleanEmptyNodeModules(worktree);
+      }
     } catch {
     }
     if (hollowSandboxDir) {
@@ -43434,7 +43498,24 @@ async function runGateTicket(repo, ticketId, opts = {}) {
     return { ok: false, kind: "ticket_not_found", error: found.error };
   }
   const ticket = found.ticket;
+  if (worktree && /^agb-integration(?:$|-)/i.test(path5.basename(resolve38(worktree)))) {
+    return {
+      ok: false,
+      ticketId,
+      kind: "scope_violation",
+      error: `Reserved host integration worktree path rejected for gate-ticket: ${worktree}`
+    };
+  }
   const candidateDir = worktree ? realpathSync21(resolve38(worktree)) : realRepo;
+  if (candidateDir !== realRepo && /^agb-integration(?:$|-)/i.test(path5.basename(candidateDir))) {
+    return {
+      ok: false,
+      ticketId,
+      kind: "scope_violation",
+      error: `Reserved host integration worktree path rejected for gate-ticket: ${candidateDir}`
+    };
+  }
+  const isEphemeralWt = isEphemeralAgbWorktree(candidateDir);
   let baseRefSha;
   try {
     baseRefSha = gitExec(candidateDir, ["rev-parse", "--verify", base]).trim();
@@ -43457,14 +43538,27 @@ async function runGateTicket(repo, ticketId, opts = {}) {
   if (!scopeRes.ok) {
     return { ok: false, ticketId, baseRefSha, kind: scopeRes.kind, error: scopeRes.error, stages };
   }
-  if (candidateDir !== realRepo) {
+  if (isEphemeralWt) {
     purgeNestedGitAndRestoreWritePerms(candidateDir, {
       purgeRootNodeModules: false,
       unlinkEscapingSymlinks: true,
       purgeAtomicTemps: true,
-      allowExternalWorktree: true,
       trustedRepoRoot: realRepo
     });
+  } else if (candidateDir !== realRepo) {
+    cleanEmptyNodeModules(candidateDir);
+    const extNmPath = join50(candidateDir, "node_modules");
+    if (lstatSync30(extNmPath, { throwIfNoEntry: false }) && !isVerifiedTrustedRootNodeModules(extNmPath, realRepo, candidateDir, { explicitTrustedRepo: true })) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: "Untrusted root node_modules in external worktree rejected (remove or symlink to trusted repository node_modules)",
+        stages
+      };
+    }
   }
   const nestedNm = findNestedNodeModulesAlongPaths(candidateDir, scopeRes.changedPaths);
   if (nestedNm) {
@@ -43495,74 +43589,122 @@ async function runGateTicket(repo, ticketId, opts = {}) {
   } else {
     stages.railsGuard = { violations: [], skipped: true };
   }
-  const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : true;
-  const gateSpec = {
-    ...buildCmd ? { build: buildCmd } : {},
-    ...testCmd ? { test: testCmd } : {}
-  };
-  const gateRes = await runMaskedWorktreeGates(gateSpec, candidateDir, {
-    sandbox: effectiveSandbox,
-    repo: realRepo,
-    env: effectiveEnv
-  });
-  stages.gates = gateRes;
-  if (!gateRes.ok) {
-    const failedGate = gateRes.results.find((r) => !r.ok);
-    return {
-      ok: false,
-      ticketId,
-      baseRefSha,
-      changedPaths: scopeRes.changedPaths,
-      kind: "gate_failed",
-      error: `Gate '${failedGate?.name ?? "test"}' failed: ${(failedGate?.output ?? "").trim().slice(-400)}`,
-      stages
+  const materializedNodeModules = candidateDir !== realRepo && !lstatSync30(join50(candidateDir, "node_modules"), { throwIfNoEntry: false }) ? materializeWorktreeNodeModules(candidateDir, join50(realRepo, "node_modules")) : false;
+  let headSha;
+  try {
+    const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : true;
+    const gateSpec = {
+      ...buildCmd ? { build: buildCmd } : {},
+      ...testCmd ? { test: testCmd } : {}
     };
-  }
-  const learnedRes = runLearnedChecks(candidateDir, { changedFiles: scopeRes.changedPaths });
-  stages.learnedChecks = learnedRes;
-  if (!learnedRes.ok) {
-    return {
-      ok: false,
-      ticketId,
-      baseRefSha,
-      changedPaths: scopeRes.changedPaths,
-      kind: "learned_check_failed",
-      error: learnedRes.error || `Learned checks failed (${learnedRes.violations?.length ?? 0} violation(s))`,
-      stages
-    };
-  }
-  if (!skipBrowser) {
-    const browserRes = await runBrowserGate(realRepo, ticket, {
-      worktree: candidateDir,
-      changedFiles: scopeRes.changedPaths,
-      browserUrl,
+    const gateRes = await runMaskedWorktreeGates(gateSpec, candidateDir, {
+      sandbox: effectiveSandbox,
+      repo: realRepo,
       env: effectiveEnv
     });
-    stages.browserGate = browserRes;
-    if (!browserRes.ok) {
+    stages.gates = gateRes;
+    if (!gateRes.ok) {
+      const failedGate = gateRes.results.find((r) => !r.ok);
       return {
         ok: false,
         ticketId,
         baseRefSha,
         changedPaths: scopeRes.changedPaths,
-        kind: browserRes.kind || "browser_gate_failed",
-        error: browserRes.error || "Browser prosecutor failed",
+        kind: "gate_failed",
+        error: `Gate '${failedGate?.name ?? "test"}' failed: ${(failedGate?.output ?? "").trim().slice(-400)}`,
         stages
       };
     }
-  } else {
-    stages.browserGate = { ok: true, skipped: true, reason: "skipBrowser" };
-  }
-  const headSha = gitExec(candidateDir, ["rev-parse", "HEAD"]).trim();
-  const statusClean = gitExec(candidateDir, ["status", "--porcelain=v1"]).trim().length === 0;
-  const hasMutableSourceChanges = scopeRes.changedPaths.some(
-    (p) => SOURCE_CODE_EXT_RE.test(p) && !TEST_OR_SPEC_PATH_RE.test(p) && !p.startsWith("dist/") && !p.startsWith("vendor/")
-  );
-  if (!skipHollow && hasMutableSourceChanges && headSha !== baseRefSha && statusClean) {
-    const materializedForHollow = candidateDir !== realRepo && !lstatSync30(join50(candidateDir, "node_modules"), { throwIfNoEntry: false }) ? materializeWorktreeNodeModules(candidateDir, join50(realRepo, "node_modules")) : false;
-    let htRes;
-    try {
-      htRes = await runHollowTest({
+    const learnedRes = runLearnedChecks(candidateDir, { changedFiles: scopeRes.changedPaths });
+    stages.learnedChecks = learnedRes;
+    if (!learnedRes.ok) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "learned_check_failed",
+        error: learnedRes.error || `Learned checks failed (${learnedRes.violations?.length ?? 0} violation(s))`,
+        stages
+      };
+    }
+    if (!skipBrowser) {
+      const browserRes = await runBrowserGate(realRepo, ticket, {
+        worktree: candidateDir,
+        changedFiles: scopeRes.changedPaths,
+        browserUrl,
+        env: effectiveEnv
+      });
+      stages.browserGate = browserRes;
+      if (!browserRes.ok) {
+        return {
+          ok: false,
+          ticketId,
+          baseRefSha,
+          changedPaths: scopeRes.changedPaths,
+          kind: browserRes.kind || "browser_gate_failed",
+          error: browserRes.error || "Browser prosecutor failed",
+          stages
+        };
+      }
+    } else {
+      stages.browserGate = { ok: true, skipped: true, reason: "skipBrowser" };
+    }
+    if (isEphemeralWt) {
+      purgeNestedGitAndRestoreWritePerms(candidateDir, {
+        purgeRootNodeModules: false,
+        unlinkEscapingSymlinks: true,
+        purgeAtomicTemps: true,
+        trustedRepoRoot: realRepo
+      });
+    } else if (candidateDir !== realRepo) {
+      cleanEmptyNodeModules(candidateDir);
+      const extNmAfter = join50(candidateDir, "node_modules");
+      if (lstatSync30(extNmAfter, { throwIfNoEntry: false }) && !isVerifiedTrustedRootNodeModules(extNmAfter, realRepo, candidateDir, { explicitTrustedRepo: true })) {
+        return {
+          ok: false,
+          ticketId,
+          baseRefSha,
+          changedPaths: scopeRes.changedPaths,
+          kind: "scope_violation",
+          error: "Untrusted root node_modules created during gate execution in external worktree rejected",
+          stages
+        };
+      }
+    }
+    const postGateNestedGit = findNestedWorktreeGitEntry(candidateDir, {
+      skipRootWorktreesDir: candidateDir === realRepo
+    });
+    if (postGateNestedGit) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: `Physical containment escape after gate execution (nested .git repository rejected): ${postGateNestedGit}`,
+        stages
+      };
+    }
+    const postGateNestedNm = findNestedNodeModulesAlongPaths(candidateDir, scopeRes.changedPaths);
+    if (postGateNestedNm) {
+      return {
+        ok: false,
+        ticketId,
+        baseRefSha,
+        changedPaths: scopeRes.changedPaths,
+        kind: "scope_violation",
+        error: `Physical containment escape after gate execution (nested node_modules rejected): ${postGateNestedNm}`,
+        stages
+      };
+    }
+    headSha = gitExec(candidateDir, ["rev-parse", "HEAD"]).trim();
+    const statusClean = gitExec(candidateDir, ["status", "--porcelain=v1"]).trim().length === 0;
+    const hasMutableSourceChanges = scopeRes.changedPaths.some(
+      (p) => SOURCE_CODE_EXT_RE.test(p) && !TEST_OR_SPEC_PATH_RE.test(p) && !p.startsWith("dist/") && !p.startsWith("vendor/")
+    );
+    if (!skipHollow && hasMutableSourceChanges && headSha !== baseRefSha && statusClean) {
+      const htRes = await runHollowTest({
         worktree: candidateDir,
         rootRepo: realRepo,
         testCmd: testCmd || "npm test",
@@ -43574,35 +43716,35 @@ async function runGateTicket(repo, ticketId, opts = {}) {
         sandbox: effectiveSandbox,
         env: effectiveEnv
       });
-    } finally {
-      if (materializedForHollow) {
-        removeMaterializedNodeModules(candidateDir);
-      }
-    }
-    const passedHollow = Boolean(htRes.ok && (htRes.survived ?? 0) === 0);
-    stages.hollowTest = {
-      ok: passedHollow,
-      exitCode: !htRes.ok ? 1 : htRes.survived > 0 ? 2 : 0,
-      total: htRes.total ?? 0,
-      killed: htRes.killed ?? 0,
-      survived: htRes.survived ?? 0,
-      mutants: htRes.mutants ?? [],
-      ...htRes.error ? { error: htRes.error } : {}
-    };
-    if (!passedHollow) {
-      return {
-        ok: false,
-        ticketId,
-        baseRefSha,
-        headSha,
-        changedPaths: scopeRes.changedPaths,
-        kind: "hollow_test_failed",
-        error: htRes.error || `adlc hollow-test failed: ${htRes.survived} mutant(s) survived`,
-        stages
+      const passedHollow = Boolean(htRes.ok && (htRes.survived ?? 0) === 0);
+      stages.hollowTest = {
+        ok: passedHollow,
+        exitCode: !htRes.ok ? 1 : htRes.survived > 0 ? 2 : 0,
+        total: htRes.total ?? 0,
+        killed: htRes.killed ?? 0,
+        survived: htRes.survived ?? 0,
+        mutants: htRes.mutants ?? [],
+        ...htRes.error ? { error: htRes.error } : {}
       };
+      if (!passedHollow) {
+        return {
+          ok: false,
+          ticketId,
+          baseRefSha,
+          headSha,
+          changedPaths: scopeRes.changedPaths,
+          kind: "hollow_test_failed",
+          error: htRes.error || `adlc hollow-test failed: ${htRes.survived} mutant(s) survived`,
+          stages
+        };
+      }
+    } else {
+      stages.hollowTest = { skipped: true, reason: skipHollow ? "skipHollow" : !statusClean ? "uncommitted_changes" : "no_committed_source_diff" };
     }
-  } else {
-    stages.hollowTest = { skipped: true, reason: skipHollow ? "skipHollow" : !statusClean ? "uncommitted_changes" : "no_committed_source_diff" };
+  } finally {
+    if (materializedNodeModules) {
+      removeMaterializedNodeModules(candidateDir);
+    }
   }
   if (recordManifest) {
     stages.manifest.push(await recordGate({ repo: realRepo, gateName: "rails-guard", ticketId, data: { ok: true, base: baseRefSha }, adlcBin, env: effectiveEnv }));

@@ -304,6 +304,14 @@ if [ "$1" = "hollow-test" ]; then
   if [ -n "$FAKE_STATE_DIR" ]; then
     printf 'test-cmd=%s base=%s\n' "$ht_testcmd" "$ht_base" >> "$FAKE_STATE_DIR/hollow-test-invocations"
   fi
+  if [ -n "${FAKE_HOLLOW_REQUIRE_FILES:-}" ]; then
+    for req_rel in $FAKE_HOLLOW_REQUIRE_FILES; do
+      if [ ! -f "$req_rel" ]; then
+        echo "fake-adlc hollow-test: missing required file '$req_rel' in $(pwd)" >&2
+        exit 1
+      fi
+    done
+  fi
   case "${FAKE_HOLLOW_TEST_MODE:-clean}" in
     survivors)
       echo '{"tool":"hollow-test","summary":{"total":2,"killed":1,"survived":1},"mutants":[{"file":"lib/x.mjs","line":1,"operator":"null-return","status":"survived","original":"return x;","mutated":"return null;"},{"file":"lib/x.mjs","line":2,"operator":"null-return","status":"killed","original":"return y;","mutated":"return null;"}]}'
