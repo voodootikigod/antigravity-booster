@@ -2117,6 +2117,8 @@ function validatePlan(plan, { strictGates = true } = {}) {
     if (ids.has(t.id)) errors.push(`duplicate ticket id: ${t.id}`);
     if (!TICKET_ID_RE.test(t.id)) {
       errors.push(`${t.id}: ticket id must match ${TICKET_ID_RE} \u2014 it is used as a worktree directory name and a git branch name`);
+    } else if (/^integration(?:$|-)/i.test(t.id)) {
+      errors.push(`${t.id}: ticket id prefix 'integration' is reserved for host integration worktrees`);
     }
     const key = t.id.toLowerCase();
     const clash = normalized.get(key);

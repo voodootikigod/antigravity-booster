@@ -160,6 +160,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "lib/gate-ticket.mjs",
         "lib/handoff.mjs",
         "lib/holdout.mjs",
+        "lib/plan-integrity.mjs",
         "lib/pools.mjs",
         "lib/prosecute.mjs",
         "lib/rescue.mjs",
