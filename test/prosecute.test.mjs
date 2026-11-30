@@ -122,7 +122,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
       customHtAdlc,
       [
         '#!/usr/bin/env node',
-        'import { existsSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
+        'import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
         'import { execFileSync, spawnSync } from "node:child_process";',
         `const gitDb = ${JSON.stringify(gitDb)};`,
         `const preMarker = ${JSON.stringify(preMarker)};`,
@@ -137,6 +137,8 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
         '    existsSync("pre-staged-rogue.js") ||',
         '    readFileSync("tracked.mjs", "utf8") !== "export const v = 1;\\n";',
         '  writeFileSync(preMarker, dirtyPre ? "pre-clean-failed\\n" : "pre-clean-ok\\n");',
+        '  mkdirSync("node_modules", { recursive: true });',
+        '  writeFileSync("node_modules/.agb-materialized", "mid-spoof");',
         '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json", "{\\"version\\":2}\\n");',
         '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json.tmp-555-fedcba9876543210", "tmp");',
         '  writeFileSync("tracked.mjs.tmp-555-fedcba9876543210", "mutant");',
@@ -159,6 +161,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     });
 
     assert.equal(readFileSync(preMarker, 'utf8'), 'pre-clean-ok\n', 'pre-run cleanup must purge spoofed node_modules, inflight, staged rogue, and escaping symlinks BEFORE spawning adlc');
+    assert.equal(existsSync(join(wt, 'node_modules')), false, 'mid-run spoofed .agb-materialized node_modules must be purged in finally');
     assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json')), false, 'mid-run inflight json must be cleared in finally');
     assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json.tmp-555-fedcba9876543210')), false, 'mid-run inflight tmp must be cleared in finally');
     assert.equal(existsSync(join(wt, 'tracked.mjs.tmp-555-fedcba9876543210')), false, 'mid-run atomic mutant tmp must be cleared in finally');
@@ -199,6 +202,15 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
       assert.equal(r3.ok, false);
     });
     assert.equal(existsSync(join(integWt, 'node_modules', '.agb-materialized')), true, 'integration worktree materialized node_modules must survive');
+
+    // Non-directory root node_modules file in integration worktree degrades cleanly (no ENOTDIR throw) and is purged
+    forceRemoveTree(join(integWt, 'node_modules'));
+    writeFileSync(join(integWt, 'node_modules'), 'regular-file-not-dir\n');
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r4 = await runHollowTest({ worktree: integWt, testCmd: 'npm test' });
+      assert.equal(r4.ok, false);
+    });
+    assert.equal(existsSync(join(integWt, 'node_modules')), false, 'regular-file node_modules purged without ENOTDIR throw');
   } finally {
     forceRemoveTree(parent);
     forceRemoveTree(adlcDir);

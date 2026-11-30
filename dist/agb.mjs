@@ -5642,10 +5642,20 @@ function purgeNestedGitAndRestoreWritePerms(worktreePath, { purgeRootNodeModules
         continue;
       }
       if (isNodeModulesEntryName(name)) {
-        const entrySt = lstatSync7(childPath, { throwIfNoEntry: false });
-        const keepTrustedRootModules = !rel && !purgeRootNodeModules && name === "node_modules" && Boolean(
-          entrySt?.isSymbolicLink() || lstatSync7(join19(childPath, ".agb-materialized"), { throwIfNoEntry: false })?.isFile()
-        );
+        let keepTrustedRootModules = false;
+        if (!rel && !purgeRootNodeModules && name === "node_modules") {
+          try {
+            const entrySt = lstatSync7(childPath, { throwIfNoEntry: false });
+            if (entrySt?.isSymbolicLink()) {
+              keepTrustedRootModules = true;
+            } else if (entrySt?.isDirectory()) {
+              keepTrustedRootModules = Boolean(
+                lstatSync7(join19(childPath, ".agb-materialized"), { throwIfNoEntry: false })?.isFile()
+              );
+            }
+          } catch {
+          }
+        }
         if (rel || !keepTrustedRootModules) {
           try {
             forceRemoveTree(childPath);
@@ -23210,16 +23220,20 @@ function isRegularNonSymlinkRelFile(realWorktree, rel) {
   if (parts.length === 0 || CONSENSUS_EXCLUDED_ROOTS.has(parts[0]) || parts.some((p) => !p || p === "." || p === ".." || p.trim() !== p || isNodeModulesEntryName(p))) {
     return false;
   }
-  let cur = realWorktree;
-  for (let i = 0; i < parts.length; i += 1) {
-    cur = join38(cur, parts[i]);
-    if (cur === realWorktree || !cur.startsWith(realWorktree + sep9)) return false;
-    const st = lstatSync20(cur, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink()) return false;
-    if (i < parts.length - 1 && !st.isDirectory()) return false;
-    if (i === parts.length - 1 && (!st.isFile() || (st.nlink ?? 1) > 1)) return false;
+  try {
+    let cur = realWorktree;
+    for (let i = 0; i < parts.length; i += 1) {
+      cur = join38(cur, parts[i]);
+      if (cur === realWorktree || !cur.startsWith(realWorktree + sep9)) return false;
+      const st = lstatSync20(cur, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) return false;
+      if (i < parts.length - 1 && !st.isDirectory()) return false;
+      if (i === parts.length - 1 && (!st.isFile() || (st.nlink ?? 1) > 1)) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 function readGitTrackedRelFiles(realWorktree) {
   if (!existsSync35(join38(realWorktree, ".git"))) return [];
@@ -23475,6 +23489,7 @@ function bwrapSupportsTmpOverlay(env, realWorktree) {
   }
 }
 function wrapConsensusGateCommand(cmd2, worktree, {
+  repo = null,
   env = process.env,
   plat = platform3(),
   sandboxTmpDir,
@@ -23499,14 +23514,36 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   } catch {
   }
   const protectHostWorktree = Boolean(sanitizePostRunWorktree || isolateWorktreeWrites);
-  const enclosingRepoRoot = protectHostWorktree ? resolveEnclosingWorktreeRepoRoot(realWorktree) : null;
+  const detectedEnclosingRepo = resolveEnclosingWorktreeRepoRoot(realWorktree);
+  const enclosingRepoRoot = protectHostWorktree ? detectedEnclosingRepo : null;
+  const maskRepoRoot = repo ?? detectedEnclosingRepo;
+  const maskDirSet = new Set(collectHoldoutMaskDirs({ cwd: worktree, repo: maskRepoRoot, env }));
+  const maskHomes = /* @__PURE__ */ new Set([homedir12()]);
+  if (!IS_BUNDLED2 && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim() && !/[\r\n\0]/.test(env.AGB_HOME_DIR)) {
+    maskHomes.add(resolve22(env.AGB_HOME_DIR.trim()));
+  }
+  if (typeof env?.HOME === "string" && env.HOME.trim() && !/[\r\n\0]/.test(env.HOME)) {
+    maskHomes.add(resolve22(env.HOME.trim()));
+  }
+  for (const mh of maskHomes) {
+    const ldp = join38(mh, ".adlc", "live-diff-tmp");
+    if (!/[\r\n\0]/.test(ldp)) {
+      maskDirSet.add(ldp);
+      try {
+        if (existsSync35(ldp)) maskDirSet.add(realpathSync14(ldp));
+      } catch {
+      }
+    }
+  }
+  const maskDirs = [...maskDirSet];
   const unsetKeys = Object.keys(env).filter((k) => k.length > 0 && !/[\0=]/.test(k) && isSensitiveGateEnvKey(k));
   const envScrubArgs = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => k.startsWith("-") ? [`-u${k}`] : ["-u", k])] : [];
   const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)} || exit 126; exit $__agb_rc` : sandboxCmd;
   if (plat === "darwin") {
     const defaultProfile = join38(realSandboxTmpDir, "gate.sb");
     const profileFile = existsSync35(defaultProfile) ? join38(realSandboxTmpDir, `gate-${crypto5.randomUUID()}.sb`) : defaultProfile;
-    const denyHoldouts = collectHoldoutMaskDirs({ cwd: worktree, env }).map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))`).join("\n");
+    const denyHoldouts = maskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
     const escapedWt = escapeSbplRegex(realWorktree);
     const nestedMetaPattern = `^${escapedWt}/([^/]+/)*(\\.[gG][iI][tT]|[gG][iI][tT]~[0-9]+|[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]|[nN][oO][dD][eE]_[mM]~[0-9]+)([ .]*)?(/|$)`;
     const extraDenies = [];
@@ -23569,8 +23606,8 @@ function wrapConsensusGateCommand(cmd2, worktree, {
       }
     }
     writeFileSync19(profileFile, `${sandboxProfile(worktree)}
-${denyHoldouts}
 ${extraDenies.join("\n")}
+${denyHoldouts}
 `);
     const sbCmd = ["sandbox-exec", "-f", profileFile, ...envScrubArgs, "/bin/sh", "-c", cmd2].map(shellQuote).join(" ");
     return { ok: true, cmd: withPostSanitize(sbCmd) };
@@ -23580,7 +23617,7 @@ ${extraDenies.join("\n")}
   const baseBwrap = linuxBwrapArgs(worktree, cmd2, emptyRoDir);
   const sepIdx = baseBwrap.lastIndexOf("--");
   const bwrapUnsetArgs = unsetKeys.flatMap((k) => ["--unsetenv", k]);
-  const tmpfsMasks = collectHoldoutMaskDirs({ cwd: worktree, env }).flatMap((d) => {
+  const tmpfsMasks = maskDirs.flatMap((d) => {
     try {
       const st = lstatSync20(d);
       return !st.isSymbolicLink() && st.isDirectory() ? ["--tmpfs", d] : [];
@@ -23667,53 +23704,16 @@ ${extraDenies.join("\n")}
   };
 }
 async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [], adlcBin }) {
-  if (!testCmd || !files.length) {
+  if (!testCmd || !Array.isArray(files) || !files.length) {
     return { ok: false, applied: false, error: "no gate test command or no changed files to fix" };
   }
-  let realWt = resolve22(worktree);
-  try {
-    realWt = realpathSync14(worktree);
-  } catch {
-  }
-  const regularFiles = files.filter((f) => isRegularNonSymlinkRelFile(realWt, f));
-  if (!regularFiles.length) {
-    return { ok: false, applied: false, error: "no regular non-symlink changed files to fix" };
-  }
-  const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
-  const gWt = (...a) => execFileSync15(
-    "git",
-    [
-      "--no-replace-objects",
-      "-c",
-      `core.hooksPath=${NULL_HOOKS_PATH3}`,
-      "-c",
-      "core.fsmonitor=",
-      "-c",
-      "diff.external=",
-      "-c",
-      "submodule.recurse=no",
-      ...a
-    ],
-    { cwd: worktree, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
-  );
-  const isEphemeralWt = isEphemeralAgbWorktree(worktree);
+  let realWt = "";
+  let gWt = null;
+  let isEphemeralWt = false;
   let hasCommittedHead = false;
-  if (isEphemeralWt) {
-    try {
-      hasCommittedHead = Boolean(gWt("rev-parse", "--verify", "HEAD^{commit}").trim());
-    } catch {
-    }
-  }
-  const snapshotRegularFiles = () => {
-    const map = /* @__PURE__ */ new Map();
-    for (const rel of regularFiles) {
-      if (!isRegularNonSymlinkRelFile(realWt, rel)) return null;
-      const abs = resolve22(realWt, rel);
-      const st = lstatSync20(abs);
-      map.set(rel, { buf: readFileSync29(abs), mode: st.mode & 511 });
-    }
-    return map;
-  };
+  let snapshotsToRestore = null;
+  let invokedAdlc = false;
+  let sandboxTmpDir = null;
   const restoreRegularSnapshots = (snapMap) => {
     for (const [rel, entry] of snapMap.entries()) {
       try {
@@ -23728,18 +23728,61 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
       }
     }
   };
-  const initialSnapshots = new Map(
-    regularFiles.map((rel) => {
-      const abs = resolve22(realWt, rel);
-      const st = lstatSync20(abs);
-      return [rel, { buf: readFileSync29(abs), mode: st.mode & 511 }];
-    })
-  );
-  let snapshotsToRestore = initialSnapshots;
-  let invokedAdlc = false;
-  const sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
-  const cfChildEnv = scrubLlmAdlcEnv(process.env);
   try {
+    realWt = resolve22(worktree);
+    try {
+      realWt = realpathSync14(worktree);
+    } catch {
+    }
+    const regularFiles = files.filter((f) => isRegularNonSymlinkRelFile(realWt, f));
+    if (!regularFiles.length) {
+      return { ok: false, applied: false, error: "no regular non-symlink changed files to fix" };
+    }
+    const gitEnv = { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" };
+    gWt = (...a) => execFileSync15(
+      "git",
+      [
+        "--no-replace-objects",
+        "-c",
+        `core.hooksPath=${NULL_HOOKS_PATH3}`,
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "diff.external=",
+        "-c",
+        "submodule.recurse=no",
+        ...a
+      ],
+      { cwd: worktree, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }
+    );
+    isEphemeralWt = isEphemeralAgbWorktree(worktree);
+    if (isEphemeralWt) {
+      try {
+        hasCommittedHead = Boolean(gWt("rev-parse", "--verify", "HEAD^{commit}").trim());
+      } catch {
+      }
+    }
+    const snapshotRegularFiles = () => {
+      try {
+        const map = /* @__PURE__ */ new Map();
+        for (const rel of regularFiles) {
+          if (!isRegularNonSymlinkRelFile(realWt, rel)) return null;
+          const abs = resolve22(realWt, rel);
+          const st = lstatSync20(abs);
+          map.set(rel, { buf: readFileSync29(abs), mode: st.mode & 511 });
+        }
+        return map;
+      } catch {
+        return null;
+      }
+    };
+    const initialSnapshots = snapshotRegularFiles();
+    if (!initialSnapshots) {
+      return { ok: false, applied: false, error: "failed to read changed target files for consensus-fix" };
+    }
+    snapshotsToRestore = initialSnapshots;
+    sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
+    const cfChildEnv = scrubLlmAdlcEnv(process.env);
     try {
       chmodSync9(sandboxTmpDir, 448);
     } catch {
@@ -23800,37 +23843,43 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
       survivors: applied ? parsed.survivors?.length ?? 0 : 0,
       allDivergent: !!parsed.allDivergent
     };
+  } catch (err) {
+    return { ok: false, applied: false, error: err?.message ?? String(err) };
   } finally {
-    try {
-      purgeNestedGitAndRestoreWritePerms(worktree, {
-        unlinkEscapingSymlinks: true,
-        purgeAtomicTemps: true
-      });
-    } catch {
-    }
-    if (invokedAdlc && isEphemeralWt && hasCommittedHead) {
-      try {
-        gWt("reset", "-q", "HEAD", "--", ".");
-      } catch {
-      }
-      try {
-        gWt("clean", "-ffdx", ...CONSENSUS_ROOT_CLEAN_EXCLUDES);
-      } catch {
-      }
-      try {
-        gWt("checkout", "-f", "HEAD", "--", ".");
-      } catch {
-      }
-    }
     if (invokedAdlc) {
       try {
-        restoreRegularSnapshots(snapshotsToRestore);
+        purgeNestedGitAndRestoreWritePerms(worktree, {
+          unlinkEscapingSymlinks: true,
+          purgeAtomicTemps: true
+        });
       } catch {
       }
+      if (isEphemeralWt && hasCommittedHead && gWt) {
+        try {
+          gWt("reset", "-q", "HEAD", "--", ".");
+        } catch {
+        }
+        try {
+          gWt("clean", "-ffdx", ...CONSENSUS_ROOT_CLEAN_EXCLUDES);
+        } catch {
+        }
+        try {
+          gWt("checkout", "-f", "HEAD", "--", ".");
+        } catch {
+        }
+      }
+      if (snapshotsToRestore) {
+        try {
+          restoreRegularSnapshots(snapshotsToRestore);
+        } catch {
+        }
+      }
     }
-    try {
-      forceRemoveTree(sandboxTmpDir);
-    } catch {
+    if (sandboxTmpDir) {
+      try {
+        forceRemoveTree(sandboxTmpDir);
+      } catch {
+      }
     }
   }
 }
@@ -24455,7 +24504,7 @@ var init_scheduler_verify = __esm({
       "let es;try{es=fs.readdirSync(d);}catch{continue;}",
       'for(const n of es){if(!n||n==="."||n===".."||(!r&&n===".git"))continue;const p=path.join(d,n);',
       "if(isGit(n)){rmTree(p);continue;}",
-      'if(isNm(n)){if(r||n!=="node_modules"||!(fs.lstatSync(p,{throwIfNoEntry:false})?.isSymbolicLink()||fs.lstatSync(path.join(p,".agb-materialized"),{throwIfNoEntry:false})?.isFile())){rmTree(p);}continue;}',
+      'if(isNm(n)){let keepNm=false;if(!r&&n==="node_modules"){try{const nst=fs.lstatSync(p,{throwIfNoEntry:false});keepNm=Boolean(nst?.isSymbolicLink()||(nst?.isDirectory()&&fs.lstatSync(path.join(p,".agb-materialized"),{throwIfNoEntry:false})?.isFile()));}catch{}}if(!keepNm){rmTree(p);}continue;}',
       "const s=fs.lstatSync(p,{bigint:true,throwIfNoEntry:false});if(!s)continue;",
       'if(s.isSymbolicLink()){let ok=false;try{const raw=fs.readlinkSync(p);if(raw&&!path.isAbsolute(raw)&&!raw.includes("\\\\")&&!/^[A-Za-z]:/.test(raw)){const rp=fs.realpathSync(p);ok=rp===realRoot||rp.startsWith(realRoot+path.sep);}}catch{}',
       "if(!ok){try{fs.unlinkSync(p);}catch{}if(fs.lstatSync(p,{throwIfNoEntry:false}))process.exit(126);}continue;}",
@@ -24647,22 +24696,26 @@ async function runHollowTest({
   purgeRootNodeModules
 } = {}) {
   if (!testCmd) return { ok: false, error: "no gate test command configured \u2014 hollow-test skipped" };
-  let effectiveTestCmd = testCmd;
-  if (fastHollowTest !== false && worktree && Array.isArray(changedFiles2) && changedFiles2.length > 0 && isCompatibleNodeTestCmd(testCmd)) {
-    const impact = deriveImpactedTests(changedFiles2, {
-      repo: worktree,
-      rootRepo: rootRepo ?? worktree,
-      fallbackTestCmd: testCmd,
-      enabled: codegraph
-    });
-    if (impact.fast && Array.isArray(impact.testFiles) && impact.testFiles.length > 0 && impact.testCmd) {
-      effectiveTestCmd = impact.testCmd;
-    }
-  }
   const useSandbox = process.env.AGB_SANDBOX_GATES !== "0";
-  const hollowSandboxDir = useSandbox ? mkdtempSync9(join39(tmpdir11(), "agb-prosecute-ht-sbx-")) : null;
+  let hollowSandboxDir = null;
+  let shouldPurgeRootNm = false;
   try {
-    const shouldPurgeRootNm = purgeRootNodeModules ?? (Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
+    shouldPurgeRootNm = purgeRootNodeModules ?? (Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
+    let effectiveTestCmd = testCmd;
+    if (fastHollowTest !== false && worktree && Array.isArray(changedFiles2) && changedFiles2.length > 0 && isCompatibleNodeTestCmd(testCmd)) {
+      const impact = deriveImpactedTests(changedFiles2, {
+        repo: worktree,
+        rootRepo: rootRepo ?? worktree,
+        fallbackTestCmd: testCmd,
+        enabled: codegraph
+      });
+      if (impact.fast && Array.isArray(impact.testFiles) && impact.testFiles.length > 0 && impact.testCmd) {
+        effectiveTestCmd = impact.testCmd;
+      }
+    }
+    if (useSandbox) {
+      hollowSandboxDir = mkdtempSync9(join39(tmpdir11(), "agb-prosecute-ht-sbx-"));
+    }
     cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true, purgeRootNodeModules: shouldPurgeRootNm });
     let hollowTestCmd = effectiveTestCmd;
     if (useSandbox) {
@@ -24673,6 +24726,7 @@ async function runHollowTest({
         };
       }
       const wrapped = wrapConsensusGateCommand(effectiveTestCmd, worktree, {
+        repo: rootRepo,
         env: scrubDeterministicAdlcEnv(process.env),
         sandboxTmpDir: hollowSandboxDir,
         sanitizePostRunWorktree: true
@@ -24705,8 +24759,13 @@ async function runHollowTest({
       survived: survivors.length,
       mutants: survivors
     };
+  } catch (err) {
+    return { ok: false, error: err?.message ?? String(err) };
   } finally {
-    cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true });
+    try {
+      cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true, purgeRootNodeModules: shouldPurgeRootNm });
+    } catch {
+    }
     if (hollowSandboxDir) {
       try {
         forceRemoveTree(hollowSandboxDir);
@@ -36784,6 +36843,8 @@ Binary file ${rel} added
     } catch {
     }
     return truncateUtf8ToBytes(chunks.join(""), MAX_IPC_DIFF_BYTES);
+  } catch {
+    return "";
   } finally {
     liveTmp.cleanup();
   }
@@ -38321,6 +38382,7 @@ Operator rescue guidance: ${decision.guidance}` : "";
           knownAttemptNamespaces.add(attemptSlug);
           attemptRefsToClean.add(attemptRef);
           let strikeError = null;
+          let agbHomeStashedForStrike = false;
           let safeResetToBase = () => {
             try {
               resetToBase(worktree, base);
@@ -38375,11 +38437,12 @@ Operator rescue guidance: ${decision.guidance}` : "";
               if (!finalSnapshotCaptured && isTerminalReset) {
                 captureTicketRescueSnapshot();
               }
-              if (!shouldPurgeHome && lstatSync27(join47(worktree, ".agb_home"), { throwIfNoEntry: false })) {
+              if (!shouldPurgeHome && !agbHomeStashedForStrike && lstatSync27(join47(worktree, ".agb_home"), { throwIfNoEntry: false })) {
                 try {
                   stashWorktreeAgbHome(repo, worktree, t.id);
                 } catch {
                 }
+                agbHomeStashedForStrike = true;
               }
               try {
                 forceRemoveTree(join47(worktree, ".agb_home"));
@@ -38402,11 +38465,13 @@ Operator rescue guidance: ${decision.guidance}` : "";
                   purgeWorktreeAgbHomeStash(repo, t.id);
                 } catch {
                 }
+                agbHomeStashedForStrike = false;
               } else {
                 try {
                   restoreWorktreeAgbHome(repo, worktree, t.id);
                 } catch {
                 }
+                agbHomeStashedForStrike = false;
               }
               try {
                 safeWriteWorktreeFile(join47(worktree, "AGENTS.md"), charterMd);
@@ -38763,6 +38828,7 @@ Operator rescue guidance: ${decision.guidance}` : "";
                   stashWorktreeAgbHome(repo, worktree, t.id);
                 } catch {
                 }
+                agbHomeStashedForStrike = true;
                 discardProjection(worktree, "HEAD");
                 restoreWorktreeBaseRef();
                 const rails = [.../* @__PURE__ */ new Set([...t.rails ?? [], ...railGate.storeRails, ...activeRailsNow.rails ?? []])];
@@ -39400,6 +39466,7 @@ ${postDarkCheck.error}`);
               let hollowTestCmd = baseTestCmd;
               if (process.env.AGB_SANDBOX_GATES !== "0") {
                 const wrapped = wrapConsensusGateCommand(baseTestCmd, integrationPath, {
+                  repo,
                   env: scrubDeterministicAdlcEnv(process.env),
                   sandboxTmpDir: hollowSandboxDir,
                   sanitizePostRunWorktree: true

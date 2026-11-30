@@ -2550,7 +2550,7 @@ test('runPlan (agy 1.5.20): stashes .agb_home outside worktree during gates and 
     let realRepo;
     try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
     const expectedStashedConv = join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-warm', 'fake-conv-123.json');
-    const gateCmd = `[ ! -e .agb_home ] || exit 99; if [ ! -f "${gateFlagFile}" ]; then [ -f "${expectedStashedConv}" ] || exit 98; : > "${gateFlagFile}"; exit 1; fi`;
+    const gateCmd = `[ ! -e .agb_home ] || exit 99; if [ ! -f "${gateFlagFile}" ]; then [ -f "${expectedStashedConv}" ] || exit 98; mkdir -p .agb_home/.gemini/antigravity-cli/conversations; printf '{}' > .agb_home/.gemini/antigravity-cli/conversations/gate-poison.json; : > "${gateFlagFile}"; exit 1; fi`;
     const report = await withEnv(
       {
         AGB_AGY_BIN: FAKE_AGY,

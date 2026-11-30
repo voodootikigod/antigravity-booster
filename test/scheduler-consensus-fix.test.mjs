@@ -706,13 +706,42 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     );
     const darwinHyphenSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r19-dhyphen-'));
     try {
+      mkdirSync(join(repo, '.booster'), { recursive: true });
+      const isolatedHomeMask = join(root, 'mask-home');
+      mkdirSync(join(isolatedHomeMask, '.adlc', 'live-diff-tmp'), { recursive: true });
+      const envMask = { ...envWithCanarySecrets, HOME: isolatedHomeMask };
       const darwinHyphenWrap = wrapConsensusGateCommand('true', wt, {
-        env: envWithCanarySecrets,
+        env: envMask,
         plat: 'darwin',
         sandboxTmpDir: darwinHyphenSbx,
+        isolateWorktreeWrites: true,
       });
       assert.equal(darwinHyphenWrap.ok, true);
       assert.ok(darwinHyphenWrap.cmd.includes("'-u-X-API-KEY'"));
+      const darwinSbProfile = readFileSync(join(darwinHyphenSbx, 'gate.sb'), 'utf8');
+      const allowWtIdx = darwinSbProfile.indexOf(`(allow file-write* (subpath ${JSON.stringify(realpathSync(wt))}))`);
+      const denyRepoBoosterReadIdx = darwinSbProfile.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(realpathSync(repo), '.booster'))}))`);
+      const denyRepoBoosterWriteIdx = darwinSbProfile.indexOf(`(deny file-write* (subpath ${JSON.stringify(join(realpathSync(repo), '.booster'))}))`);
+      const denyLiveDiffReadIdx = darwinSbProfile.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(join(isolatedHomeMask, '.adlc', 'live-diff-tmp')))}))`);
+      assert.ok(denyRepoBoosterReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <repo>/.booster after worktree allow');
+      assert.ok(denyRepoBoosterWriteIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must write-deny <repo>/.booster after worktree allow');
+      assert.ok(denyLiveDiffReadIdx > allowWtIdx, 'Darwin consensus/hollow-test sandbox must read-deny <HOME>/.adlc/live-diff-tmp');
+
+      const linuxBoosterWrap = wrapConsensusGateCommand('true', wt, {
+        env: envMask,
+        plat: 'linux',
+        sandboxTmpDir: sbxDir,
+        isolateWorktreeWrites: true,
+      });
+      assert.equal(linuxBoosterWrap.ok, true);
+      assert.ok(
+        linuxBoosterWrap.cmd.includes(`'--tmpfs' '${join(realpathSync(repo), '.booster')}'`),
+        'Linux consensus/hollow-test bwrap must --tmpfs mask <repo>/.booster (protecting Control IPC token & socket)',
+      );
+      assert.ok(
+        linuxBoosterWrap.cmd.includes(`'--tmpfs' '${realpathSync(join(isolatedHomeMask, '.adlc', 'live-diff-tmp'))}'`),
+        'Linux consensus/hollow-test bwrap must --tmpfs mask <HOME>/.adlc/live-diff-tmp',
+      );
       assert.ok(darwinHyphenWrap.cmd.includes("'-u-S DUMMY_KEY /bin/echo ESCAPED_HOST_BWRAP'"));
     } finally {
       forceRemoveTree(darwinHyphenSbx);
@@ -1117,6 +1146,21 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
       assert.match(symSwapRes.error, /replaced target file with non-regular file/);
       assert.equal(lstatSync(join(repo, 'RO.txt')).isSymbolicLink(), false, 'symlink-swapped target restored to regular file');
       assert.equal(readFileSync(join(repo, 'RO.txt'), 'utf8'), 'FIXED-BY-CONSENSUS\n', 'initial snapshot bytes restored over symlink');
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        chmodSync(join(repo, 'RO.txt'), 0o000);
+        const unreadRes = await withEnv(
+          { AGB_ADLC_BIN: FAKE_ADLC, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+          () =>
+            runConsensusFix({
+              worktree: repo,
+              testCmd: 'true',
+              files: ['RO.txt'],
+              adlcBin: FAKE_ADLC,
+            }),
+        );
+        assert.equal(unreadRes.ok, false, '0o000 unreadable target file must degrade to { ok: false }, never throw');
+        assert.equal(unreadRes.applied, false);
+      }
       chmodSync(join(repo, 'RO.txt'), 0o644);
     }
   } finally {
