@@ -631,7 +631,7 @@ test('assertStillHeld: names the repo and the usurper so the abort is diagnosabl
   }
 });
 
-test('scripts/run-tests.mjs: preserves writable non-symlink HOME and allocates + cleans up .adlc/tmp-hermetic-home-* on missing or symlinked HOME', async () => {
+test('scripts/run-tests.mjs: preserves writable non-symlink HOME and allocates + cleans up .adlc/tmp-hermetic-home-* on missing or symlinked HOME', { skip: process.platform === 'win32' }, async () => {
   const { execFileSync } = await import('node:child_process');
   const { symlinkSync } = await import('node:fs');
   const runnerScript = fileURLToPath(new URL('../scripts/run-tests.mjs', import.meta.url));

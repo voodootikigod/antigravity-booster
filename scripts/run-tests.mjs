@@ -23,6 +23,7 @@ try {
   mkdirSync(adlcRoot, { recursive: true, mode: 0o700 });
   fallbackTestHome = mkdtempSync(join(adlcRoot, 'tmp-hermetic-home-'));
   process.env.HOME = fallbackTestHome;
+  if (process.platform === 'win32') process.env.USERPROFILE = fallbackTestHome;
 }
 const cleanupFallbackHome = () => {
   forceRemoveTree(fallbackTestHome);

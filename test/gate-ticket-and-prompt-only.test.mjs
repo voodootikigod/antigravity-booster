@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -115,27 +115,99 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
     assert.deepEqual(cleanPass.changedPaths, ['src/ok.mjs']);
     assert.equal(cleanPass.stages.gates.ok, true);
 
-    // 9. Partial opts.env merges with process.env across checkRailsGuard, runGates, hollow-test, and recordGate
+    // 8b. verifyWorkingTreeScope rejects nested .git directory inside candidate working tree
+    mkdirSync(join(repo, 'src', 'nested', '.git'), { recursive: true });
+    writeFileSync(join(repo, 'src', 'nested', 'hidden.mjs'), 'export const h = 1;\n');
+    const nestedGitFail = await runGateTicket(repo, 'T-GT-1', {
+      base: 'HEAD',
+      testCmd: 'true',
+      sandbox: false,
+      skipHollow: true,
+      recordManifest: false,
+    });
+    assert.equal(nestedGitFail.ok, false);
+    assert.equal(nestedGitFail.kind, 'scope_violation');
+    assert.match(nestedGitFail.error, /nested \.git/i);
+    rmSync(join(repo, 'src', 'nested'), { recursive: true, force: true });
+
+    // 8c. Omitted sandbox defaults to fail-closed when bwrap is unavailable on Linux and AGB_SANDBOX_GATES !== '0'
+    if (process.platform === 'linux') {
+      const emptyPathDir = mkdtempSync(join(tmpdir(), 'agb-gt-empty-path-'));
+      for (const binName of ['git', 'which']) {
+        const resolved = execFileSync('which', [binName], { encoding: 'utf8' }).trim();
+        symlinkSync(resolved, join(emptyPathDir, binName));
+      }
+      const savedSbxFailClosed = process.env.AGB_SANDBOX_GATES;
+      const savedPathFailClosed = process.env.PATH;
+      delete process.env.AGB_SANDBOX_GATES;
+      try {
+        const failClosedRes = await runGateTicket(repo, 'T-GT-1', {
+          base: 'HEAD',
+          testCmd: 'true',
+          skipHollow: true,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { PATH: emptyPathDir },
+        });
+        assert.equal(failClosedRes.ok, false);
+        assert.equal(failClosedRes.kind, 'gate_failed');
+        assert.match(failClosedRes.error, /sandboxing requested but unavailable/i);
+      } finally {
+        if (savedSbxFailClosed === undefined) delete process.env.AGB_SANDBOX_GATES;
+        else process.env.AGB_SANDBOX_GATES = savedSbxFailClosed;
+        process.env.PATH = savedPathFailClosed;
+        rmSync(emptyPathDir, { recursive: true, force: true });
+      }
+    }
+
+    // 9. Partial opts.env merges with process.env across checkRailsGuard, runMaskedWorktreeGates (scrubbing secrets), sandboxed hollow-test, and recordGate
     const fakeAdlc = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
     const fakeGtState = mkdtempSync(join(tmpdir(), 'agb-gt-state-'));
+    const gtHome = mkdtempSync(join(tmpdir(), 'agb-gt-home-'));
+    const fakeGtBin = mkdtempSync(join(tmpdir(), 'agb-gt-bin-'));
+    if (process.platform === 'linux') {
+      writeFileSync(
+        join(fakeGtBin, 'bwrap'),
+        [
+          '#!/bin/sh',
+          'while [ $# -gt 0 ]; do',
+          '  if [ "$1" = "--" ]; then shift; break; fi',
+          '  shift',
+          'done',
+          'exec "$@"',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    }
     const baseBeforeCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
     execFileSync('git', ['add', 'src/ok.mjs'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'commit in-scope change'], { cwd: repo });
     const savedSbx = process.env.AGB_SANDBOX_GATES;
     const savedAdlcBin = process.env.AGB_ADLC_BIN;
-    process.env.AGB_SANDBOX_GATES = '0';
+    const savedAdminKey = process.env.ADLC_ADMIN_KEY;
+    const savedPath = process.env.PATH;
+    delete process.env.AGB_SANDBOX_GATES;
     delete process.env.AGB_ADLC_BIN;
+    process.env.ADLC_ADMIN_KEY = 'gt-host-admin-secret';
+    if (process.platform === 'linux') {
+      process.env.PATH = `${fakeGtBin}:${savedPath}`;
+    } else if (process.platform === 'win32') {
+      process.env.AGB_SANDBOX_GATES = '0';
+    }
     try {
       const partialGatePass = await runGateTicket(repo, 'T-GT-1', {
         base: baseBeforeCommit,
         worktree: repo,
         autocommit: true,
-        testCmd: 'node -e "process.exit(process.env.CUSTOM_GT_PARTIAL_TOKEN === \'gt-ok\' ? 0 : 1)"',
+        testCmd:
+          `${JSON.stringify(process.execPath)} -e "process.exit(process.env.CUSTOM_GT_PARTIAL_FLAG === 'gt-ok' && !process.env.ADLC_ADMIN_KEY && !process.env.OPENAI_API_KEY && !process.env.AGB_HOLDOUT_DIR ? 0 : 1)"`,
         skipHollow: false,
         skipBrowser: true,
         recordManifest: true,
         env: {
-          CUSTOM_GT_PARTIAL_TOKEN: 'gt-ok',
+          CUSTOM_GT_PARTIAL_FLAG: 'gt-ok',
+          OPENAI_API_KEY: 'sk-gt-secret',
+          AGB_HOME_DIR: gtHome,
           AGB_ADLC_BIN: fakeAdlc,
           AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
           FAKE_HOLLOW_TEST_MODE: 'clean',
@@ -143,13 +215,37 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         },
       });
       assert.equal(partialGatePass.ok, true, JSON.stringify(partialGatePass));
+      assert.deepEqual(partialGatePass.changedPaths, ['src/ok.mjs']);
       assert.equal(partialGatePass.stages.hollowTest?.ok, true);
       assert.ok(partialGatePass.stages.manifest.every((m) => m.ok === true));
+
+      const rgInv = readFileSync(join(fakeGtState, 'rails-guard-invocations'), 'utf8');
+      assert.match(rgInv, /rails=.*src\/rail\.mjs/);
+      const htInv = readFileSync(join(fakeGtState, 'hollow-test-invocations'), 'utf8');
+      if (process.platform === 'linux') {
+        const expectedGtRo = join(realpathSync(gtHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+        assert.match(htInv, /^test-cmd='?bwrap'? .*--unshare-net/);
+        assert.ok(htInv.includes(expectedGtRo), `Stage 5 hollow-test must sandbox --test-cmd under ${expectedGtRo}`);
+      } else if (process.platform === 'darwin') {
+        const expectedGtRo = join(realpathSync(gtHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+        assert.match(htInv, /^test-cmd='?sandbox-exec'? /);
+        assert.ok(htInv.includes(expectedGtRo));
+      }
+      const gmInv = readFileSync(join(fakeGtState, 'gate-manifest-invocations'), 'utf8');
+      assert.match(gmInv, /gate=rails-guard ticket=T-GT-1/);
+      assert.match(gmInv, /gate=tests ticket=T-GT-1/);
+      assert.match(gmInv, /gate=hollow-test ticket=T-GT-1/);
+      assert.equal(existsSync(join(repo, 'node_modules')), false);
     } finally {
       if (savedSbx === undefined) delete process.env.AGB_SANDBOX_GATES;
       else process.env.AGB_SANDBOX_GATES = savedSbx;
       if (savedAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedAdlcBin;
+      if (savedAdminKey === undefined) delete process.env.ADLC_ADMIN_KEY;
+      else process.env.ADLC_ADMIN_KEY = savedAdminKey;
+      process.env.PATH = savedPath;
       rmSync(fakeGtState, { recursive: true, force: true });
+      rmSync(gtHome, { recursive: true, force: true });
+      rmSync(fakeGtBin, { recursive: true, force: true });
     }
   } finally {
     rmSync(repo, { recursive: true, force: true });

@@ -19003,16 +19003,6 @@ ${err.stderr ?? ""}`.slice(-2e3);
     if (emptyRoDir) rmSync10(emptyRoDir, { recursive: true, force: true });
   }
 }
-async function runGates(gates, cwd, { sandbox = false, env = process.env } = {}) {
-  const results = [];
-  for (const [name, cmd2] of Object.entries(gates ?? {})) {
-    if (!cmd2) continue;
-    const r = await runGate(name, cmd2, cwd, { sandbox, env });
-    results.push(r);
-    if (!r.ok) return { ok: false, results };
-  }
-  return { ok: true, results };
-}
 var execFileP2;
 var init_gates = __esm({
   "lib/gates.mjs"() {
@@ -21902,13 +21892,14 @@ function resolveHoldoutBaseRoot({
   bundled = IS_BUNDLED4,
   holdoutRoot = null
 } = {}) {
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   if (!bundled && holdoutRoot) {
     const abs = resolve21(holdoutRoot);
     if (lstatOrNull4(abs)?.isSymbolicLink()) throw symlinkError2(abs);
     return abs;
   }
-  if (!bundled && typeof env?.AGB_HOLDOUT_DIR === "string" && env.AGB_HOLDOUT_DIR.trim()) {
-    const trimmed2 = env.AGB_HOLDOUT_DIR.trim();
+  if (!bundled && typeof effectiveEnv?.AGB_HOLDOUT_DIR === "string" && effectiveEnv.AGB_HOLDOUT_DIR.trim()) {
+    const trimmed2 = effectiveEnv.AGB_HOLDOUT_DIR.trim();
     if (!isAbsolute12(trimmed2)) {
       throw new Error(`AGB_HOLDOUT_DIR must be an absolute path: ${trimmed2}`);
     }
@@ -21916,7 +21907,7 @@ function resolveHoldoutBaseRoot({
     if (lstatOrNull4(abs)?.isSymbolicLink()) throw symlinkError2(abs);
     return abs;
   }
-  const userHome = !bundled && env?.AGB_HOME_DIR ? resolve21(env.AGB_HOME_DIR) : homedir11();
+  const userHome = !bundled && effectiveEnv?.AGB_HOME_DIR ? resolve21(effectiveEnv.AGB_HOME_DIR) : homedir11();
   const pluginData = join37(userHome, ".gemini", "antigravity-cli", "plugin_data", "antigravity-booster");
   if (lstatOrNull4(pluginData)?.isSymbolicLink()) throw symlinkError2(pluginData);
   const root = join37(pluginData, "holdouts");
@@ -22024,10 +22015,14 @@ async function invokeHoldoutAuthor({
   project: project2,
   repo,
   seed,
-  onSpawn
+  onSpawn,
+  bin,
+  env
 } = {}) {
   const prompt = buildHoldoutAuthorPrompt(ticket, { seed });
   return runAgy({
+    bin,
+    env,
     model,
     prompt,
     cwd,
@@ -24487,6 +24482,7 @@ async function executePostGateDarkFactoryChecks({
   sandbox = true,
   env = process.env
 } = {}) {
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   const hostChecksPath = join38(repo, ".adlc", "learned-checks.json");
   const lcRes = runLearnedChecks(worktree, {
     changedFiles: changedFiles2,
@@ -24502,7 +24498,8 @@ async function executePostGateDarkFactoryChecks({
         violations: lcRes.violations?.length ?? 0,
         error: lcRes.error ?? null
       },
-      adlcBin: runAdlcBin
+      adlcBin: runAdlcBin,
+      env: effectiveEnv
     });
     const detail = lcRes.error ? lcRes.error : (lcRes.violations ?? []).slice(0, 10).map((v) => `  - [${v.checkId}] ${v.file}:${v.line}: ${v.description}`).join("\n");
     return {
@@ -24518,7 +24515,8 @@ ${detail}`
       gateName: "learned-checks",
       ticketId: ticket.id,
       data: { ok: true, checkedFiles: lcRes.checkedFiles },
-      adlcBin: runAdlcBin
+      adlcBin: runAdlcBin,
+      env: effectiveEnv
     });
   }
   if (!shouldRunHoldoutScenarios(ticket, plan)) {
@@ -24532,7 +24530,7 @@ ${detail}`
         runId,
         ticketId: ticket.id,
         scenarios: ticket.holdout_scenarios,
-        env
+        env: effectiveEnv
       });
       if (!st.ok) {
         return {
@@ -24552,14 +24550,14 @@ ${detail}`
             repo,
             runId: candidateRunId,
             ticketId: ticket.id,
-            env
+            env: effectiveEnv
           });
           if (listed.ok && listed.suites.length > 0) {
             const suiteDir = resolveHoldoutDir({
               repo,
               runId: candidateRunId,
               ticketId: ticket.id,
-              env
+              env: effectiveEnv
             });
             existingFiles = listed.suites[0].files.map((f) => join38(suiteDir, f.filename));
             break;
@@ -24588,7 +24586,8 @@ ${detail}`
             gateName: "holdout-author",
             ticketId: ticket.id,
             data: { skipped: true, reason: authRes?.reason || "unavailable" },
-            adlcBin: runAdlcBin
+            adlcBin: runAdlcBin,
+            env: effectiveEnv
           });
           cached = { mode: "degraded", files: [] };
         }
@@ -24606,13 +24605,13 @@ ${detail}`
   let ownedTwinHandle = null;
   let holdoutRes;
   try {
-    const activeTwinHandle = twinHandle ?? (Array.isArray(plan?.gate?.twins) && plan.gate.twins.length > 0 ? ownedTwinHandle = await startDigitalTwins(plan.gate.twins) : null);
+    const activeTwinHandle = twinHandle ?? (Array.isArray(plan?.gate?.twins) && plan.gate.twins.length > 0 ? ownedTwinHandle = await startDigitalTwins(plan.gate.twins, { env: effectiveEnv }) : null);
     holdoutRes = await runHoldoutScenarios(cached.files, {
       candidateWorktree: worktree,
       sandbox,
       cleanScratch: worktree !== repo,
       twinHandle: activeTwinHandle,
-      env
+      env: effectiveEnv
     });
   } finally {
     if (ownedTwinHandle) {
@@ -24633,7 +24632,8 @@ ${detail}`
       failedCount: holdoutRes.failedCount,
       tampered: Boolean(holdoutRes.tampered)
     },
-    adlcBin: runAdlcBin
+    adlcBin: runAdlcBin,
+    env: effectiveEnv
   });
   if (!holdoutRes.ok) {
     return {
@@ -25195,6 +25195,7 @@ async function runHollowTest({
   fastHollowTest = true,
   codegraph = true,
   purgeRootNodeModules,
+  sandbox = true,
   env
 } = {}) {
   if (!testCmd) return { ok: false, error: "no gate test command configured \u2014 hollow-test skipped" };
@@ -25215,7 +25216,7 @@ async function runHollowTest({
   }
   const isBundled = Boolean(true);
   const effectiveEnv = env ? { ...process.env, ...env } : process.env;
-  const useSandbox = effectiveEnv.AGB_SANDBOX_GATES !== "0";
+  const useSandbox = sandbox !== false && effectiveEnv.AGB_SANDBOX_GATES !== "0";
   const shouldPurgeRootNm = purgeRootNodeModules ?? (typeof worktree === "string" && Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
   let hollowSandboxDir;
   try {
@@ -25254,7 +25255,7 @@ async function runHollowTest({
       cwd: worktree,
       timeoutMs: HOLLOW_TEST_TIMEOUT_MS,
       adlcBin,
-      repo: worktree,
+      repo: rootRepo ?? worktree,
       env: effectiveEnv
     });
     if (!res.ok || res.exitCode !== 0 && res.exitCode !== 2) {
@@ -42798,7 +42799,6 @@ init_brain();
 init_tickets2();
 init_active_rails();
 init_adlc_bridge();
-init_adlc_tool();
 import { execFileSync as execFileSync24 } from "node:child_process";
 import { existsSync as existsSync47, lstatSync as lstatSync30, readlinkSync as readlinkSync4, realpathSync as realpathSync20 } from "node:fs";
 import path5, { join as join50, resolve as resolve38 } from "node:path";
@@ -43136,13 +43136,14 @@ async function runBrowserGate(repo, ticket = {}, opts = {}) {
 
 // lib/gate-ticket.mjs
 init_distill();
-init_gates();
+init_holdout();
 init_plan_integrity();
+init_prosecute();
 init_scheduler_verify();
+init_worktrees();
 function resolveNullHooksPath(plat = process.platform) {
   return plat === "win32" ? "NUL" : "/dev/null";
 }
-var HOLLOW_TEST_TIMEOUT_MS2 = 3e5;
 var SOURCE_CODE_EXT_RE = /\.(?:m|c)?[jt]sx?$/;
 var TEST_OR_SPEC_PATH_RE = /(?:^|\/)(?:tests?|specs?|__tests__)\/|\.(?:test|spec)\.(?:m|c)?[jt]sx?$/i;
 var IGNORED_META_PREFIXES = [".adlc/tickets/", ".booster/", ".agb_home/"];
@@ -43158,6 +43159,14 @@ function isIgnoredMetaPath(relPath) {
   return IGNORED_META_PREFIXES.some((prefix) => relPath.startsWith(prefix));
 }
 function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, activeRails = []) {
+  const nestedGit = findNestedWorktreeGitEntry(candidateDir);
+  if (nestedGit) {
+    return {
+      ok: false,
+      kind: "scope_violation",
+      error: `Physical containment escape (nested .git repository rejected): ${nestedGit}`
+    };
+  }
   const diffOut = gitExec(candidateDir, ["diff", "--name-status", "-M", "-C", "-z", baseRefSha]);
   const untrackedOut = gitExec(candidateDir, ["ls-files", "--others", "--exclude-standard", "-z"]);
   const entries = [];
@@ -43302,12 +43311,16 @@ async function runGateTicket(repo, ticketId, opts = {}) {
   } else {
     stages.railsGuard = { violations: [], skipped: true };
   }
-  const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : gateSandboxAvailable(effectiveEnv);
+  const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : true;
   const gateSpec = {
     ...buildCmd ? { build: buildCmd } : {},
     ...testCmd ? { test: testCmd } : {}
   };
-  const gateRes = await runGates(gateSpec, candidateDir, { sandbox: effectiveSandbox, env: effectiveEnv });
+  const gateRes = await runMaskedWorktreeGates(gateSpec, candidateDir, {
+    sandbox: effectiveSandbox,
+    repo: realRepo,
+    env: effectiveEnv
+  });
   stages.gates = gateRes;
   if (!gateRes.ok) {
     const failedGate = gateRes.results.find((r) => !r.ok);
@@ -43362,17 +43375,29 @@ async function runGateTicket(repo, ticketId, opts = {}) {
     (p) => SOURCE_CODE_EXT_RE.test(p) && !TEST_OR_SPEC_PATH_RE.test(p) && !p.startsWith("dist/") && !p.startsWith("vendor/")
   );
   if (!skipHollow && hasMutableSourceChanges && headSha !== baseRefSha && statusClean) {
-    const hollowRes = await runAdlcTool({
-      tool: "hollow-test",
-      args: ["--base", baseRefSha, "--test-cmd", testCmd || "npm test", "--json"],
-      cwd: candidateDir,
-      timeoutMs: HOLLOW_TEST_TIMEOUT_MS2,
+    const htRes = await runHollowTest({
+      worktree: candidateDir,
+      rootRepo: realRepo,
+      testCmd: testCmd || "npm test",
+      base: baseRefSha,
       adlcBin,
-      repo: realRepo,
+      changedFiles: scopeRes.changedPaths,
+      fastHollowTest: false,
+      purgeRootNodeModules: Boolean(worktree) && candidateDir !== realRepo,
+      sandbox: effectiveSandbox,
       env: effectiveEnv
     });
-    stages.hollowTest = { ok: hollowRes.ok && hollowRes.exitCode === 0, exitCode: hollowRes.exitCode, parsed: hollowRes.parsed ?? null };
-    if (!hollowRes.ok || hollowRes.exitCode !== 0) {
+    const passedHollow = Boolean(htRes.ok && (htRes.survived ?? 0) === 0);
+    stages.hollowTest = {
+      ok: passedHollow,
+      exitCode: !htRes.ok ? 1 : htRes.survived > 0 ? 2 : 0,
+      total: htRes.total ?? 0,
+      killed: htRes.killed ?? 0,
+      survived: htRes.survived ?? 0,
+      mutants: htRes.mutants ?? [],
+      ...htRes.error ? { error: htRes.error } : {}
+    };
+    if (!passedHollow) {
       return {
         ok: false,
         ticketId,
@@ -43380,7 +43405,7 @@ async function runGateTicket(repo, ticketId, opts = {}) {
         headSha,
         changedPaths: scopeRes.changedPaths,
         kind: "hollow_test_failed",
-        error: hollowRes.error || `adlc hollow-test failed with exit code ${hollowRes.exitCode}`,
+        error: htRes.error || `adlc hollow-test failed: ${htRes.survived} mutant(s) survived`,
         stages
       };
     }
@@ -44388,7 +44413,8 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             gateName: "prosecute",
             ticketId,
             data: { verdict: "ship", model: prosecution.model, mode: prosecution.mode },
-            adlcBin
+            adlcBin,
+            env: effectiveEnv
           });
         }
         if (!passedPros) {

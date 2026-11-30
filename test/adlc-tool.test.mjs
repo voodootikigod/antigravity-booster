@@ -394,6 +394,7 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
       console.log(JSON.stringify({
         hasOpenAi: Boolean(process.env.OPENAI_API_KEY),
         hasAdminKey: Boolean(process.env.ADLC_ADMIN_KEY),
+        customSafe: process.env.CUSTOM_SAFE_FLAG ?? null,
         noReplace: process.env.GIT_NO_REPLACE_OBJECTS,
       }));
       process.exit(0);
@@ -409,6 +410,42 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
       assert.equal(cf.parsed.hasOpenAi, true, 'consensus-fix preserves LLM API keys');
       assert.equal(cf.parsed.hasAdminKey, false, 'consensus-fix scrubs ADLC_ADMIN_KEY');
       assert.equal(cf.parsed.noReplace, 'yes');
+
+      // Verify opts.env (partial override + env: null) across both deterministic and LLM branches
+      delete process.env.OPENAI_API_KEY;
+      const cfOptsEnv = await runAdlcTool({
+        tool: 'consensus-fix',
+        adlcBin,
+        cwd: REPO_ROOT,
+        env: {
+          OPENAI_API_KEY: 'sk-from-opts-env',
+          ADLC_ADMIN_KEY: 'admin-from-opts-env',
+          CUSTOM_SAFE_FLAG: 'llm-opts-ok',
+        },
+      });
+      assert.equal(cfOptsEnv.ok, true);
+      assert.equal(cfOptsEnv.parsed.hasOpenAi, true, 'consensus-fix must read OPENAI_API_KEY from opts.env');
+      assert.equal(cfOptsEnv.parsed.hasAdminKey, false, 'consensus-fix must scrub ADLC_ADMIN_KEY from opts.env');
+      assert.equal(cfOptsEnv.parsed.customSafe, 'llm-opts-ok');
+
+      const htOptsEnv = await runAdlcTool({
+        tool: 'hollow-test',
+        adlcBin,
+        cwd: REPO_ROOT,
+        env: {
+          OPENAI_API_KEY: 'sk-from-opts-env',
+          ADLC_ADMIN_KEY: 'admin-from-opts-env',
+          CUSTOM_SAFE_FLAG: 'det-opts-ok',
+        },
+      });
+      assert.equal(htOptsEnv.ok, true);
+      assert.equal(htOptsEnv.parsed.hasOpenAi, false, 'deterministic branch must scrub OPENAI_API_KEY from opts.env');
+      assert.equal(htOptsEnv.parsed.hasAdminKey, false);
+      assert.equal(htOptsEnv.parsed.customSafe, 'det-opts-ok');
+
+      const nullEnvRes = await runAdlcTool({ tool: 'hollow-test', adlcBin, cwd: REPO_ROOT, env: null });
+      assert.equal(nullEnvRes.ok, true);
+      assert.equal(nullEnvRes.parsed.noReplace, 'yes');
     });
   } finally {
     if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;

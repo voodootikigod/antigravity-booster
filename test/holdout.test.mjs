@@ -8,10 +8,12 @@ import { scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs
 import {
   shouldRunHoldoutScenarios,
   selectOppositeHoldoutPool,
+  resolveHoldoutBaseRoot,
   resolveHoldoutDir,
   buildHoldoutAuthorPrompt,
   extractHoldoutCodeBlock,
   extractStaticScenarioTitles,
+  invokeHoldoutAuthor,
   stageHoldoutScenarios,
   listHoldoutScenarios,
   cleanHoldoutScenarios,
@@ -22,6 +24,7 @@ import {
   runMaskedWorktreeGate,
   runMaskedWorktreeGates,
 } from '../lib/holdout.mjs';
+import { executePostGateDarkFactoryChecks } from '../lib/scheduler-verify.mjs';
 
 test('shouldRunHoldoutScenarios defaults to true on frontier tickets and respects opt-in / opt-out flags', () => {
   assert.equal(shouldRunHoldoutScenarios({ id: 'T1', tier: 'frontier' }, {}), true);
@@ -39,7 +42,7 @@ test('shouldRunHoldoutScenarios defaults to true on frontier tickets and respect
   assert.equal(selectOppositeHoldoutPool('auto', 'gemini-4-argon-high'), 'claude-gpt');
 });
 
-test('stageHoldoutScenarios, listHoldoutScenarios, and cleanHoldoutScenarios validate syntax, reject symlinks, and ignore overrides when bundled', () => {
+test('stageHoldoutScenarios, listHoldoutScenarios, and cleanHoldoutScenarios validate syntax, reject symlinks, and ignore overrides when bundled', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agb-holdout-store-'));
   const repo = mkdtempSync(join(tmpdir(), 'agb-holdout-repo-'));
   try {
@@ -109,6 +112,88 @@ test('stageHoldoutScenarios, listHoldoutScenarios, and cleanHoldoutScenarios val
     assert.equal(cleaned.ok, true);
     assert.equal(cleaned.removed, true);
     assert.equal(listHoldoutScenarios({ repo, holdoutRoot: root }).totalFiles, 0);
+
+    // Partial opts.env merges with process.env in resolveHoldoutBaseRoot, invokeHoldoutAuthor, and executePostGateDarkFactoryChecks
+    const { fileURLToPath } = await import('node:url');
+    const fakeAdlc = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
+    const partialHoldoutRoot = mkdtempSync(join(tmpdir(), 'agb-ho-partial-root-'));
+    const partialHomeRoot = mkdtempSync(join(tmpdir(), 'agb-ho-partial-home-'));
+    const dfState = mkdtempSync(join(tmpdir(), 'agb-ho-df-state-'));
+    const savedHoDir = process.env.AGB_HOLDOUT_DIR;
+    const savedHoHome = process.env.AGB_HOME_DIR;
+    const savedHoAdlc = process.env.AGB_ADLC_BIN;
+    try {
+      process.env.AGB_HOLDOUT_DIR = partialHoldoutRoot;
+      process.env.AGB_HOME_DIR = partialHomeRoot;
+      delete process.env.AGB_ADLC_BIN;
+      assert.equal(resolveHoldoutBaseRoot({ env: { CUSTOM_HO_ENV: '1' } }), partialHoldoutRoot);
+      delete process.env.AGB_HOLDOUT_DIR;
+      assert.ok(resolveHoldoutBaseRoot({ env: { CUSTOM_HO_ENV: '1' } }).startsWith(partialHomeRoot));
+      process.env.AGB_HOLDOUT_DIR = partialHoldoutRoot;
+
+      // invokeHoldoutAuthor forwards bin + env to runAgy
+      const authorBin = join(partialHomeRoot, 'author-agy.mjs');
+      const authorOut = join(partialHomeRoot, 'author-seen.json');
+      writeFileSync(
+        authorBin,
+        [
+          `#!${process.execPath}`,
+          'import { writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(authorOut)}, JSON.stringify({ userHome: process.env.AGB_USER_HOME, custom: process.env.CUSTOM_AUTHOR_FLAG }));`,
+          'console.log(JSON.stringify({ type: "result", status: "SUCCESS", exit_code: 0, result: "ok" }));',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const authCall = await invokeHoldoutAuthor({
+        ticket: { id: 'T-AUTH-1', title: 'Auth', body: 'Body', scope: ['a.js'] },
+        model: 'gemini-4-neon-medium',
+        cwd: repo,
+        repo,
+        bin: authorBin,
+        env: { AGB_HOME_DIR: partialHomeRoot, CUSTOM_AUTHOR_FLAG: 'yes' },
+      });
+      assert.equal(authCall.ok, true, authCall.error);
+      const parsedAuthorSeen = JSON.parse(readFileSync(authorOut, 'utf8'));
+      assert.equal(parsedAuthorSeen.userHome, partialHomeRoot);
+      assert.equal(parsedAuthorSeen.custom, 'yes');
+
+      // executePostGateDarkFactoryChecks discovers pre-staged holdouts from process.env.AGB_HOLDOUT_DIR under partial opts.env and forwards env to recordGate
+      mkdirSync(join(repo, '.adlc'), { recursive: true });
+      writeFileSync(join(repo, '.adlc', 'learned-checks.json'), JSON.stringify({ version: 1, checks: [] }));
+      stageHoldoutScenarios({
+        repo,
+        runId: 'run-df',
+        ticketId: 'T-DF-1',
+        scenarios: [{ name: 'pass', code: validCode }],
+      });
+      const dfRes = await executePostGateDarkFactoryChecks({
+        repo,
+        worktree: repo,
+        ticket: { id: 'T-DF-1', tier: 'frontier', scope: ['a.js'] },
+        plan: {},
+        runId: 'run-df',
+        changedFiles: ['a.js'],
+        sandbox: false,
+        env: {
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_STATE_DIR: dfState,
+        },
+      });
+      assert.equal(dfRes.ok, true, dfRes.error);
+      const dfManifest = readFileSync(join(dfState, 'gate-manifest-invocations'), 'utf8');
+      assert.match(dfManifest, /gate=learned-checks ticket=T-DF-1/);
+      assert.match(dfManifest, /gate=holdout ticket=T-DF-1/);
+    } finally {
+      if (savedHoDir === undefined) delete process.env.AGB_HOLDOUT_DIR;
+      else process.env.AGB_HOLDOUT_DIR = savedHoDir;
+      if (savedHoHome === undefined) delete process.env.AGB_HOME_DIR;
+      else process.env.AGB_HOME_DIR = savedHoHome;
+      if (savedHoAdlc !== undefined) process.env.AGB_ADLC_BIN = savedHoAdlc;
+      rmSync(partialHoldoutRoot, { recursive: true, force: true });
+      rmSync(partialHomeRoot, { recursive: true, force: true });
+      rmSync(dfState, { recursive: true, force: true });
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

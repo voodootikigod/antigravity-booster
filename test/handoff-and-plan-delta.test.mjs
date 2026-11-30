@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -201,25 +201,41 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     assert.equal(symHandoffRes.stage, 'prosecute');
     assert.equal(symHandoffRes.prosecution.verdict, 'error');
 
-    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH + AGB_SANDBOX_GATES=0 and resolves <userHome>/.local/bin/agy
+    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH + AGB_SANDBOX_GATES=0, resolves <userHome>/.local/bin/agy, and records manifest via opts.env
+    const fakeAdlc = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
+    const hoManifestState = join(htmlDir, 'ho-manifest-state');
+    mkdirSync(hoManifestState, { recursive: true });
     const partialHome = join(htmlDir, 'partial-env-home');
     mkdirSync(join(partialHome, '.local', 'bin'), { recursive: true });
     symlinkSync(FAKE_AGY, join(partialHome, '.local', 'bin', 'agy'));
     const savedProcAgyBin = process.env.AGB_AGY_BIN;
+    const savedProcAdlcBin = process.env.AGB_ADLC_BIN;
     delete process.env.AGB_AGY_BIN;
+    delete process.env.AGB_ADLC_BIN;
     process.env.AGB_SANDBOX_GATES = '0';
     try {
       const partialEnvRes = await runTicketHandoff(repo, 'T-HO-1', {
         base: 'HEAD',
-        testCmd: 'node -e "process.exit(process.env.CUSTOM_HO_PARTIAL_TOKEN === \'ho-ok\' ? 0 : 1)"',
+        testCmd: 'node -e "process.exit(process.env.CUSTOM_HO_PARTIAL_FLAG === \'ho-ok\' ? 0 : 1)"',
         skipHollow: true,
-        recordManifest: false,
-        env: { AGB_HOME_DIR: partialHome, CUSTOM_HO_PARTIAL_TOKEN: 'ho-ok' },
+        recordManifest: true,
+        env: {
+          AGB_HOME_DIR: partialHome,
+          CUSTOM_HO_PARTIAL_FLAG: 'ho-ok',
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_STATE_DIR: hoManifestState,
+        },
       });
       assert.equal(partialEnvRes.ok, true, `partial opts.env handoff failed: ${JSON.stringify(partialEnvRes)}`);
       assert.equal(partialEnvRes.prosecution.verdict, 'ship');
+      const hoManifestLog = readFileSync(join(hoManifestState, 'gate-manifest-invocations'), 'utf8');
+      assert.match(hoManifestLog, /gate=rails-guard ticket=T-HO-1/);
+      assert.match(hoManifestLog, /gate=tests ticket=T-HO-1/);
+      assert.match(hoManifestLog, /gate=prosecute ticket=T-HO-1/);
     } finally {
       if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
+      if (savedProcAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedProcAdlcBin;
     }
   } finally {
     for (const [k, v] of Object.entries(savedEnv)) {
