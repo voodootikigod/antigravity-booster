@@ -118,9 +118,10 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     assert.equal(lstatSync(join(wt, 'escape-link'), { throwIfNoEntry: false }), undefined, 'escaping symlink must be unlinked');
     assert.equal(readFileSync(join(wt, 'tracked.mjs'), 'utf8'), 'export const v = 1;\n', 'mutated tracked file must be restored to HEAD');
 
-    // Non-ephemeral standalone checkouts must preserve uncommitted edits, conflict inflight records, and subproject node_modules
+    // Non-ephemeral standalone checkouts must preserve uncommitted edits, conflict inflight records, submodules, and subproject node_modules
     const standalone = join(parent, 'standalone-checkout');
     mkdirSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(join(standalone, 'vendor', 'sub', '.git'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main', standalone], { stdio: 'ignore' });
     writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = 1;\n');
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: standalone, stdio: 'ignore' });
@@ -128,6 +129,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = "uncommitted-user-edit";\n');
     writeFileSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json'), '{"version":2,"conflict":true}\n');
     writeFileSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+    writeFileSync(join(standalone, 'vendor', 'sub', '.git', 'HEAD'), 'ref: refs/heads/main\n');
 
     await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
       const r2 = await runHollowTest({ worktree: standalone, testCmd: 'npm test' });
@@ -136,6 +138,19 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     assert.equal(readFileSync(join(standalone, 'tracked.mjs'), 'utf8'), 'export const v = "uncommitted-user-edit";\n');
     assert.equal(existsSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json')), true);
     assert.equal(existsSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js')), true);
+    assert.equal(existsSync(join(standalone, 'vendor', 'sub', '.git', 'HEAD')), true, 'standalone git submodule must survive');
+
+    // Host-created agb-integration-* worktrees (e.g. agb rescue) must preserve host-materialized node_modules
+    const integWt = join(parent, '.worktrees', 'agb-integration-12345678');
+    mkdirSync(join(integWt, 'node_modules', 'typescript'), { recursive: true });
+    execFileSync('git', ['init', '-b', 'main', integWt], { stdio: 'ignore' });
+    writeFileSync(join(integWt, 'node_modules', '.agb-materialized'), '');
+    writeFileSync(join(integWt, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r3 = await runHollowTest({ worktree: integWt, testCmd: 'npm test' });
+      assert.equal(r3.ok, false);
+    });
+    assert.equal(existsSync(join(integWt, 'node_modules', '.agb-materialized')), true, 'integration worktree materialized node_modules must survive');
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

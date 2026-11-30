@@ -3457,7 +3457,7 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
           ADLC_ADMIN_KEY: 'admin-secret',
         };
         const postSanitizeLinux = wrapConsensusGateCommand(
-          'mkdir -p .adlc/tmp-ok src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && ln -s /etc/passwd evil-link && exit 17',
+          'mkdir -p src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && ln -s /etc/passwd evil-link && exit 17',
           wtNm,
           {
             env: envWithSecrets,
@@ -3471,13 +3471,14 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
         assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'ADLC_ADMIN_KEY'/);
         const fakeRun = spawnSync('/bin/sh', ['-c', postSanitizeLinux.cmd], { cwd: wtNm, env: envWithSecrets });
         assert.equal(fakeRun.status, 17, 'post-trial sanitizer must preserve non-zero trial exit status');
-        assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), true, 'worktree stays writable for .adlc/tmp-* test scratch dirs');
         assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges chmod 0o500 src/Node_Modules');
         assert.equal(lstatSync(join(wtNm, 'evil-link'), { throwIfNoEntry: false }), undefined, 'post-trial sanitizer unlinks escaping symlinks');
 
-        // Non-ephemeral checkout running POST_HOLLOW_TRIAL_PURGE_SCRIPT preserves workspace website/node_modules
+        // Non-ephemeral checkout running POST_HOLLOW_TRIAL_PURGE_SCRIPT preserves workspace website/node_modules and git submodules
         mkdirSync(join(repo1, 'website', 'node_modules', 'pkg'), { recursive: true });
+        mkdirSync(join(repo1, 'vendor', 'sub', '.git'), { recursive: true });
         writeFileSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+        writeFileSync(join(repo1, 'vendor', 'sub', '.git', 'HEAD'), 'ref: refs/heads/main\n');
         const nonEphWrap = wrapConsensusGateCommand('true', repo1, {
           env: envWithSecrets,
           plat: 'linux',
@@ -3486,6 +3487,47 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
         });
         assert.equal(spawnSync('/bin/sh', ['-c', nonEphWrap.cmd], { cwd: repo1, env: envWithSecrets }).status, 0);
         assert.equal(existsSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js')), true, 'non-ephemeral subproject node_modules must survive');
+        assert.equal(existsSync(join(repo1, 'vendor', 'sub', '.git', 'HEAD')), true, 'non-ephemeral git submodule must survive');
+
+        // Real non-overlay Linux bwrap: with wtNm/.adlc and wtNm/node_modules absent, mkdir -p .adlc/tmp-ok succeeds inside detached scratch while host stays clean
+        if (process.platform === 'linux') {
+          const whichRealBwrap = spawnSync('which', ['bwrap'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+          const realBwrapBin = whichRealBwrap.status === 0 ? whichRealBwrap.stdout.trim() : null;
+          if (
+            realBwrapBin &&
+            spawnSync(realBwrapBin, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/sh', '-c', ':']).status === 0
+          ) {
+            const noOvlBin = mkdtempSync(join(tmpdir(), 'agb-r15-noovl-bin-'));
+            const noOvlSbx = mkdtempSync(join(tmpdir(), 'agb-r15-noovl-sbx-'));
+            try {
+              writeFileSync(
+                join(noOvlBin, 'bwrap'),
+                `#!/bin/sh\nif [ "$1" = "--help" ]; then "${realBwrapBin}" --help | grep -v -- "--tmp-overlay"; exit 0; fi\nexec "${realBwrapBin}" "$@"\n`,
+                { mode: 0o755 },
+              );
+              rmSync(join(wtNm, '.adlc'), { recursive: true, force: true });
+              rmSync(join(wtNm, 'node_modules'), { recursive: true, force: true });
+              const noOvlEnv = { PATH: `${noOvlBin}:${process.env.PATH}` };
+              const noOvlWrapped = wrapConsensusGateCommand(
+                'mkdir -p .adlc/tmp-ok && test -d .adlc/tmp-ok && (mkdir src/node_modules 2>/dev/null && exit 91 || exit 0)',
+                wtNm,
+                {
+                  env: noOvlEnv,
+                  plat: 'linux',
+                  sandboxTmpDir: noOvlSbx,
+                  sanitizePostRunWorktree: true,
+                },
+              );
+              assert.equal(noOvlWrapped.ok, true);
+              const noOvlRun = spawnSync('/bin/sh', ['-c', noOvlWrapped.cmd], { cwd: wtNm, env: noOvlEnv });
+              assert.equal(noOvlRun.status, 0, `real non-overlay bwrap must exit 0: ${noOvlRun.stderr?.toString() ?? ''}`);
+              assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), false, 'detached .adlc scratch writes never persist on host wtNm');
+            } finally {
+              forceRemoveTree(noOvlBin);
+              forceRemoveTree(noOvlSbx);
+            }
+          }
+        }
 
         // Real Linux bwrap (--tmp-overlay) kernel isolation under SIGKILL (kill -9 $$) with sanitizePostRunWorktree: false
         if (process.platform === 'linux' && bwrapSupportsTmpOverlay(process.env, realpathSync(wtNm))) {

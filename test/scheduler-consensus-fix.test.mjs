@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -500,8 +500,25 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
   const sbxDir = mkdtempSync(join(tmpdir(), 'agb-cf-r14-sbx-'));
   const state = mkdtempSync(join(tmpdir(), 'agb-cf-r14-state-'));
   try {
-    // Fake bwrap without --tmp-overlay support (exercises non-overlay fallback)
-    writeFileSync(join(fakeBin, 'bwrap'), '#!/bin/sh\nif [ "$1" = "--help" ]; then echo "--args FD"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+    let canExecRealNoOverlayBwrap = false;
+    if (process.platform === 'linux') {
+      const wb = spawnSync('which', ['bwrap'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+      const realBwrap = wb.status === 0 ? wb.stdout.trim() : null;
+      if (
+        realBwrap &&
+        spawnSync(realBwrap, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/sh', '-c', ':']).status === 0
+      ) {
+        canExecRealNoOverlayBwrap = true;
+        writeFileSync(
+          join(fakeBin, 'bwrap'),
+          `#!/bin/sh\nif [ "$1" = "--help" ]; then "${realBwrap}" --help | grep -v -- "--tmp-overlay"; exit 0; fi\nexec "${realBwrap}" "$@"\n`,
+          { mode: 0o755 },
+        );
+      }
+    }
+    if (!canExecRealNoOverlayBwrap) {
+      writeFileSync(join(fakeBin, 'bwrap'), '#!/bin/sh\nif [ "$1" = "--help" ]; then echo "--args FD"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+    }
     const envNoOverlay = { PATH: `${fakeBin}:${process.env.PATH}` };
 
     const repo = join(root, 'repo');
@@ -527,6 +544,9 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     writeFileSync(join(wt, 'dist', 'bundle.js'), 'built\n');
     for (let i = 0; i < 120; i += 1) {
       writeFileSync(join(wt, 'sub', `f-${i}.mjs`), `export const v = ${i};\n`);
+    }
+    if (process.platform !== 'win32') {
+      symlinkSync('f-0.mjs', join(wt, 'sub', 'link.mjs'));
     }
     execFileSync('git', ['add', '-A'], { cwd: wt });
     execFileSync('git', ['commit', '-qm', 'many files'], { cwd: wt });
@@ -565,8 +585,13 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.ok(extDirs.includes(realpathSync(join(repo, '.git'))), 'resolves commondir / alternates parent gitdir');
     assert.ok(extDirs.includes(realExtNm), 'resolves external node_modules across @scope/* past workspace symlinks');
 
-    // 1. Non-overlay Linux testCmd: O(1) argv length (< 4 KiB despite 120+ tracked files), ro-binds repo + worktree, writable .adlc scratch
-    const linuxTestWrap = wrapConsensusGateCommand('npm test', wt, {
+    // Remove wt/node_modules to mirror post-purge runHollowTest / runConsensusFix worktree state
+    rmSync(join(wt, 'node_modules'), { recursive: true, force: true });
+
+    // 1. Non-overlay Linux testCmd (with wt/node_modules absent!): O(1) argv length (< 4 KiB despite 120+ tracked files), ro-binds repo + worktree, writable .adlc scratch
+    const linuxTestCmdBody =
+      'cat .adlc/config.json >/dev/null && mkdir -p .adlc/tmp-ok && (echo x > RAIL.txt 2>/dev/null && exit 92 || true) && (mkdir sub/node_modules 2>/dev/null && exit 93 || exit 0)';
+    const linuxTestWrap = wrapConsensusGateCommand(linuxTestCmdBody, wt, {
       env: envNoOverlay,
       plat: 'linux',
       sandboxTmpDir: sbxDir,
@@ -577,12 +602,20 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.ok(Buffer.byteLength(linuxTestWrap.cmd) < 4096, `expected O(1) command size < 4096, got ${Buffer.byteLength(linuxTestWrap.cmd)}`);
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realRepo}' '${realRepo}'`));
     assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realWt}' '${realWt}'`));
-    assert.ok(linuxTestWrap.cmd.includes(`'--ro-bind' '${realExtNm}' '${realExtNm}'`));
     assert.match(linuxTestWrap.cmd, new RegExp(`'--bind' '[^']+/adlc-rw-[^']+' '${realWt.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}/\\.adlc'`));
+    if (canExecRealNoOverlayBwrap) {
+      const testExec = spawnSync('/bin/sh', ['-c', linuxTestWrap.cmd], { cwd: wt, env: envNoOverlay });
+      assert.equal(testExec.status, 0, `real non-overlay bwrap testCmd failed: ${testExec.stderr?.toString() ?? ''}`);
+      assert.equal(existsSync(join(wt, '.adlc', 'tmp-ok')), false, 'detached .adlc scratch never leaks to host');
+      assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
+    }
 
-    // 2. Non-overlay Linux railsCmd (allowTrackedBuildOutputs: true) with >40 protectFiles spills to --args 9 (< 4 KiB)
+    // 2. Non-overlay Linux railsCmd (allowTrackedBuildOutputs: true) spills >120 pinArgs to --args 9 (< 4 KiB)
+    //    and allows in-place writes to dist/bundle.js while blocking unlink/rename/source/rail writes
     const manyProtect = Array.from({ length: 65 }, (_, i) => `sub/f-${i}.mjs`);
-    const linuxRailsWrap = wrapConsensusGateCommand('npm run build', wt, {
+    const linuxRailsCmdBody =
+      'printf "rebuilt\\n" > dist/bundle.js && (rm dist/bundle.js 2>/dev/null && exit 94 || true) && (mv dist dist2 2>/dev/null && exit 95 || true) && (echo x > sub/f-0.mjs 2>/dev/null && exit 96 || true) && (echo x > RAIL.txt 2>/dev/null && exit 97 || exit 0)';
+    const linuxRailsWrap = wrapConsensusGateCommand(linuxRailsCmdBody, wt, {
       env: envNoOverlay,
       plat: 'linux',
       sandboxTmpDir: sbxDir,
@@ -593,50 +626,77 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     });
     assert.equal(linuxRailsWrap.ok, true);
     assert.ok(Buffer.byteLength(linuxRailsWrap.cmd) < 4096, `expected --args 9 spill < 4096 bytes, got ${Buffer.byteLength(linuxRailsWrap.cmd)}`);
-    assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c' 'npm run build'$/);
+    assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c'/);
+    if (canExecRealNoOverlayBwrap) {
+      const railsExec = spawnSync('/bin/sh', ['-c', linuxRailsWrap.cmd], { cwd: wt, env: envNoOverlay });
+      assert.equal(railsExec.status, 0, `real non-overlay bwrap railsCmd failed: ${railsExec.stderr?.toString() ?? ''}`);
+      assert.equal(readFileSync(join(wt, 'dist', 'bundle.js'), 'utf8'), 'rebuilt\n');
+      assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
+    }
 
-    // 3. Darwin testCmd vs railsCmd (allowTrackedBuildOutputs): parent repo deny before wt allow, ancestor unlink-deny, build outputs writable
-    const darwinTestSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r14-dtest-'));
-    const darwinRailsSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r14-drails-'));
+    // 3. Darwin testCmd + railsCmd sharing the SAME sandboxTmpDir do NOT overwrite gate.sb,
+    //    and committed in-worktree symlinks + sibling tracked files stay write-denied
+    const sharedDarwinSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r15-dshared-'));
     try {
       const dTest = wrapConsensusGateCommand('npm test', wt, {
         env: { PATH: '/nonexistent' },
         plat: 'darwin',
-        sandboxTmpDir: darwinTestSbx,
+        sandboxTmpDir: sharedDarwinSbx,
         isolateWorktreeWrites: true,
         protectFiles: ['sub/deep/untracked.mjs'],
       });
       assert.equal(dTest.ok, true);
-      const testSb = readFileSync(join(darwinTestSbx, 'gate.sb'), 'utf8');
-      const denyRepoIdx = testSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realRepo)}))`);
-      const allowWtIdx = testSb.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realWt)}))`);
-      assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo deny must precede worktree re-allow');
-      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub'))}))`));
-      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub', 'deep'))}))`));
-      assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'deep', 'untracked.mjs'))}))`));
-
       const dRails = wrapConsensusGateCommand('npm run build', wt, {
         env: { PATH: '/nonexistent' },
         plat: 'darwin',
-        sandboxTmpDir: darwinRailsSbx,
+        sandboxTmpDir: sharedDarwinSbx,
         isolateWorktreeWrites: true,
         allowTrackedBuildOutputs: true,
         protectFiles: ['dist/bundle.js'],
         railGlobs: ['RAIL.txt'],
       });
       assert.equal(dRails.ok, true);
-      const railsSb = readFileSync(join(darwinRailsSbx, 'gate.sb'), 'utf8');
+      const sbFiles = readdirSync(sharedDarwinSbx).filter((n) => n.endsWith('.sb'));
+      assert.equal(sbFiles.length, 2, `expected 2 distinct .sb profiles in shared sandboxTmpDir, got ${JSON.stringify(sbFiles)}`);
+
+      const testSb = readFileSync(join(sharedDarwinSbx, 'gate.sb'), 'utf8');
+      const denyRepoIdx = testSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realRepo)}))`);
+      const allowWtIdx = testSb.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realWt)}))`);
+      assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo deny must precede worktree re-allow');
+      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub'))}))`));
+      assert.ok(testSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'sub', 'deep'))}))`));
+      assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'deep', 'untracked.mjs'))}))`));
+      assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), 'gate.sb for testCmd must NOT be overwritten by railsCmd');
+      if (process.platform !== 'win32') {
+        assert.ok(testSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'link.mjs'))}))`), 'committed in-worktree symlink must be write-denied on darwin');
+      }
+
+      const secondSbName = sbFiles.find((n) => n !== 'gate.sb');
+      const railsSb = readFileSync(join(sharedDarwinSbx, secondSbName), 'utf8');
       assert.equal(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), false, 'rails build must allow writing dist/bundle.js');
       assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist', 'bundle.js'))}))`), 'rails build blocks unlinking dist/bundle.js');
       assert.ok(railsSb.includes(`(deny file-write-unlink (literal ${JSON.stringify(join(realWt, 'dist'))}))`), 'rails build blocks renaming dist/');
+      assert.ok(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'sub', 'f-0.mjs'))}))`), 'rails build still write-locks non-build tracked files');
       assert.ok(railsSb.includes(`(deny file-write* (literal ${JSON.stringify(join(realWt, 'RAIL.txt'))}))`), 'rails build blocks writing RAIL.txt');
     } finally {
-      forceRemoveTree(darwinTestSbx);
-      forceRemoveTree(darwinRailsSbx);
+      forceRemoveTree(sharedDarwinSbx);
     }
 
-    // 4. runConsensusFix finally purges 0o500 nested node_modules and unlinks escaping symlinks in agb-* worktree
+    // 4. runConsensusFix filters symlink paths out of --files, rejects symlink-only files, and purges 0o500 nested node_modules + escaping symlinks in finally
     if (process.platform !== 'win32') {
+      const symOnlyRes = await withEnv(
+        { AGB_ADLC_BIN: FAKE_ADLC, PATH: envNoOverlay.PATH, FAKE_STATE_DIR: state },
+        () =>
+          runConsensusFix({
+            worktree: wt,
+            testCmd: 'pytest',
+            files: ['sub/link.mjs'],
+            adlcBin: FAKE_ADLC,
+          }),
+      );
+      assert.equal(symOnlyRes.ok, false, 'symlink-only files must be rejected before spawning consensus-fix');
+      assert.equal(existsSync(join(state, 'consensus-fix-invocations')), false);
+
       mkdirSync(join(wt, 'sub', 'node_modules', 'typescript'), { recursive: true });
       writeFileSync(join(wt, 'sub', 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
       chmodSync(join(wt, 'sub', 'node_modules', 'typescript'), 0o500);
@@ -650,11 +710,13 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
             worktree: wt,
             testCmd: 'pytest',
             railsCmd: 'npm run build',
-            files: ['dist/bundle.js'],
+            files: ['sub/link.mjs', 'dist/bundle.js'],
             rails: ['RAIL.txt'],
             adlcBin: FAKE_ADLC,
           }),
       );
+      const cfInv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
+      assert.match(cfInv, /files=dist\/bundle\.js /, 'symlink paths must be filtered out of --files');
       assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
       assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
     }
