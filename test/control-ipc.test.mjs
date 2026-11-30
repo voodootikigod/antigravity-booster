@@ -888,17 +888,23 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
       JSON.stringify({ runId: 'r-snap', merged: [], failed: { 'T-BASE-SNAP': 'failed' } })
     );
 
+    let seenRescueProsBin = null;
     const rebasedRescue = await runInteractiveRescue(repo, 'T-BASE-SNAP', {
       ticket: baseTicket,
       gate: { test: 'npm test' },
+      agyBin: '/custom/rescue-agy',
       spawnInteractive: async () => 0,
       railsGuardFn: async () => ({ violations: [] }),
       runGatesFn: async () => ({ ok: true, results: [] }),
       runHollowTestFn: async () => ({ ok: true, total: 1, killed: 1, survived: 0, mutants: [] }),
-      prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+      prosecuteFn: async (pOpts) => {
+        seenRescueProsBin = pOpts.bin;
+        return { verdict: 'ship', findings: [] };
+      },
       recordGateFn: async () => ({ ok: true }),
     });
     assert.equal(rebasedRescue.ok, true, rebasedRescue.error);
+    assert.equal(seenRescueProsBin, '/custom/rescue-agy', 'runInteractiveRescue must forward options.agyBin to prosecuteFn');
     assert.equal(
       readFileSync(join(repo, 'lib', 'shared.mjs'), 'utf8'),
       'export const top = 111;\nexport const mid = 2;\nexport const bot = 999;\n',

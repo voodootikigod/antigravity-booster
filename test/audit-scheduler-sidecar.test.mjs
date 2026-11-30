@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { request, createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync,
+  mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, realpathSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,6 +251,7 @@ test('scheduler: Pass 2 hollow-test runs sandboxed when AGB_SANDBOX_GATES !== "0
   const state = mkdtempSync(join(tmpdir(), 'agb-audit-ht-state-'));
   const binDir = mkdtempSync(join(tmpdir(), 'agb-audit-ht-bin-'));
   const isolatedTmp = mkdtempSync(join(tmpdir(), 'agb-audit-ht-tmp-'));
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'agb-audit-ht-home-'));
   const bwrapLog = join(state, 'bwrap-invocations.log');
   try {
     if (process.platform === 'linux') {
@@ -262,6 +263,7 @@ test('scheduler: Pass 2 hollow-test runs sandboxed when AGB_SANDBOX_GATES !== "0
         AGB_AGY_BIN: FAKE_AGY,
         AGB_ADLC_BIN: FAKE_ADLC,
         AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+        AGB_HOME_DIR: isolatedHome,
         FAKE_BUILDER_MODE: 'mod-test',
         FAKE_STATE_DIR: state,
         AGB_SANDBOX_GATES: undefined,
@@ -279,26 +281,31 @@ test('scheduler: Pass 2 hollow-test runs sandboxed when AGB_SANDBOX_GATES !== "0
 
     assert.deepEqual(report.merged, ['T1']);
 
-    // Verify hollow-test received a sandbox-wrapped --test-cmd (adlc itself runs outside so gitDir inflight record stays writable)
+    // Verify hollow-test received a sandbox-wrapped --test-cmd with control dir inside isolated .adlc/readonly-runtime
     const htLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+    const expectedRoPrefix = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime', 'agb-ht-sbx-');
     if (process.platform === 'linux') {
       assert.match(htLog, /test-cmd='?bwrap'? .*--unshare-net.*agb-ht-sbx-.*node test\/sample\.test\.js/);
-      assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
+      assert.ok(htLog.includes(expectedRoPrefix), 'sandbox control dir must be created inside isolated .adlc/readonly-runtime');
+      assert.equal(htLog.includes(join(isolatedTmp, 'agb-ht-sbx-')), false, 'sandbox control dir must never live inside TMPDIR');
     } else if (process.platform === 'darwin') {
       assert.match(htLog, /test-cmd='?sandbox-exec'? .*agb-ht-sbx-.*node test\/sample\.test\.js/);
-      assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
+      assert.ok(htLog.includes(expectedRoPrefix), 'sandbox control dir must be created inside isolated .adlc/readonly-runtime');
+      assert.equal(htLog.includes(join(isolatedTmp, 'agb-ht-sbx-')), false, 'sandbox control dir must never live inside TMPDIR');
     } else {
       assert.match(htLog, /node test\/sample\.test\.js/);
     }
 
-    // Verify no agb-ht-sbx-* temp directories were leaked inside the isolated temp root
-    const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-ht-sbx-'));
-    assert.deepEqual(leakedSbxDirs, [], 'hollow-test sandbox temp dir must be cleaned up');
+    // Verify no agb-ht-sbx-* scratch directories were leaked inside .adlc/readonly-runtime
+    const roRtDir = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime');
+    const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-ht-sbx-')) : [];
+    assert.deepEqual(leakedSbxDirs, [], 'hollow-test sandbox scratch dir must be cleaned up');
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedHome, { recursive: true, force: true });
   }
 });
 
@@ -313,6 +320,7 @@ test('scheduler: Pass 2 hollow-test fails closed when OS sandbox is unavailable 
   const binDir = mkdtempSync(join(tmpdir(), 'agb-audit-ht-fc-bin-'));
   const shimDir = mkdtempSync(join(tmpdir(), 'agb-audit-ht-shim-'));
   const isolatedTmp = mkdtempSync(join(tmpdir(), 'agb-audit-ht-fc-tmp-'));
+  const isolatedFcHome = mkdtempSync(join(tmpdir(), 'agb-audit-ht-fc-home-'));
   try {
     const countFile = join(state, 'bwrap-count');
     // Builder gating (1) + merge Pass 1 (2) + merge Pass 2 (3) invoke bwrap with /bin/sh;
@@ -339,6 +347,7 @@ test('scheduler: Pass 2 hollow-test fails closed when OS sandbox is unavailable 
         AGB_AGY_BIN: FAKE_AGY,
         AGB_ADLC_BIN: FAKE_ADLC,
         AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+        AGB_HOME_DIR: isolatedFcHome,
         FAKE_BUILDER_MODE: 'mod-test',
         FAKE_STATE_DIR: state,
         AGB_SANDBOX_GATES: undefined,
@@ -359,14 +368,16 @@ test('scheduler: Pass 2 hollow-test fails closed when OS sandbox is unavailable 
     const headAfter = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
     assert.equal(headAfter, headBefore, 'HEAD must remain unchanged on fail-closed rollback');
 
-    // Verify sandbox temp dir is cleaned up inside isolated TMPDIR even on fail-closed error
-    const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-ht-sbx-'));
-    assert.deepEqual(leakedSbxDirs, [], 'hollow-test sandbox temp dir must be cleaned up on failure');
+    // Verify sandbox scratch dir is cleaned up inside isolated .adlc/readonly-runtime even on fail-closed error
+    const fcRoRtDir = join(realpathSync(isolatedFcHome), '.adlc', 'readonly-runtime');
+    const leakedSbxDirs = existsSync(fcRoRtDir) ? readdirSync(fcRoRtDir).filter((n) => n.startsWith('agb-ht-sbx-')) : [];
+    assert.deepEqual(leakedSbxDirs, [], 'hollow-test sandbox scratch dir must be cleaned up on failure');
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(shimDir, { recursive: true, force: true });
     rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedFcHome, { recursive: true, force: true });
   }
 });

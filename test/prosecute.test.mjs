@@ -598,6 +598,24 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
     const roRtDir = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime');
     const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-prosecute-ht-sbx-')) : [];
     assert.deepEqual(leakedSbxDirs, [], 'sandbox temp dirs must be cleaned up');
+
+    // Partial opts.env passed to prepareProsecutionPrecheck forwards to runHollowTest without mutating process.env
+    const precheckEnvHome = join(isolatedTmp, 'precheck-env-home');
+    mkdirSync(precheckEnvHome, { recursive: true });
+    await withFakes(
+      { AGB_SANDBOX_GATES: undefined, PATH: emptyBinDir, FAKE_HOLLOW_TEST_MODE: 'clean' },
+      async () => {
+        const pre = await prepareProsecutionPrecheck({
+          ticket: { id: 'T-PRE-ENV', title: 'env fwd', scope: ['a.js'] },
+          diff: 'diff --git a/a.js b/a.js\n+1\n',
+          worktree,
+          testCmd: 'npm test',
+          adlcBin: FAKE_ADLC,
+          env: { AGB_HOME_DIR: precheckEnvHome, AGB_SANDBOX_GATES: '0', PATH: process.env.PATH },
+        });
+        assert.equal(pre.hollowTest?.ok, true, pre.hollowTest?.error);
+      },
+    );
   } finally {
     rmSync(worktree, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });

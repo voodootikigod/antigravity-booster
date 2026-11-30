@@ -832,3 +832,125 @@ test('prepareBuilderContainment darwin Seatbelt write-protects enclosing tmpdir 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('prepareBuilderContainment masks uncreated AGB_HOLDOUT_DIR under symlinked parent across Linux/Darwin (honoring env.PATH + process.env fallback) and buildSpawnEnv honors env.AGB_HOME_DIR', { skip: process.platform === 'win32' }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-containment-hd-')));
+  const realHoldoutBase = join(root, 'real-hd-base');
+  const symHoldoutParent = join(root, 'sym-hd-parent');
+  const uncreatedHoldout = join(symHoldoutParent, 'nested-holdouts');
+  const userHome = join(root, 'home');
+  const envHome = join(root, 'env-home');
+  const procHome = join(root, 'proc-home');
+  const wt = join(root, 'wt');
+  const insideWtHoldout = join(wt, 'inside-wt-holdout');
+  const customToolsDir = join(root, 'custom-tools');
+  const cleanups = [];
+  const savedHoldoutEnv = process.env.AGB_HOLDOUT_DIR;
+  try {
+    mkdirSync(realHoldoutBase, { recursive: true });
+    symlinkSync(realHoldoutBase, symHoldoutParent, 'dir');
+    mkdirSync(join(userHome, '.gemini'), { recursive: true });
+    mkdirSync(join(envHome, '.gemini'), { recursive: true });
+    mkdirSync(join(procHome, '.gemini'), { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(customToolsDir, { recursive: true });
+    writeFileSync(join(customToolsDir, 'agy'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(
+      join(customToolsDir, 'bwrap'),
+      '#!/bin/sh\nexit 0\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(customToolsDir, 'sandbox-exec'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    // (1) buildSpawnEnv with omitted userHome resolves AGB_HOME_DIR from effectiveEnv over processEnv
+    const spawnedEnv = buildSpawnEnv({
+      agbHome: join(root, 'worker-agb-home'),
+      env: { AGB_HOME_DIR: envHome },
+      processEnv: { AGB_HOME_DIR: procHome, PATH: '/usr/bin:/bin' },
+      mode: 'builder',
+      ticketId: 'T-ENV-HOME',
+    });
+    assert.equal(spawnedEnv.AGB_USER_HOME, envHome);
+
+    // (2) Linux bwrap_pid: pre-creates uncreated AGB_HOLDOUT_DIR outside wt, resolves symlinked parent, and binds bare 'agy' from env.PATH
+    assert.equal(existsSync(uncreatedHoldout), false);
+    const linuxPrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: {
+        PATH: `${customToolsDir}:/usr/bin:/bin`,
+        AGB_HOLDOUT_DIR: uncreatedHoldout,
+      },
+      userHome,
+      platform: 'linux',
+      verifiedBypass: { pid: true, net: true },
+    });
+    cleanups.push(linuxPrep.cleanup);
+    assert.equal(linuxPrep.ok, true, linuxPrep.error);
+    assert.equal(existsSync(join(realHoldoutBase, 'nested-holdouts')), true, 'Linux builder containment must pre-create uncreated external AGB_HOLDOUT_DIR');
+    const canonicalHoldout = join(realHoldoutBase, 'nested-holdouts');
+    const findTmpfs = (p) =>
+      linuxPrep.launchArgs.findIndex((tok, i) => tok === '--tmpfs' && linuxPrep.launchArgs[i + 1] === p);
+    assert.notEqual(findTmpfs(canonicalHoldout), -1, 'bwrap must --tmpfs canonical holdout path');
+    const expectedCustomAgy = join(customToolsDir, 'agy');
+    assert.ok(
+      linuxPrep.launchArgs.some((tok, i) => tok === '--ro-bind' && linuxPrep.launchArgs[i + 1] === expectedCustomAgy),
+      'prepareBuilderContainment must resolve bare agyBin via env.PATH',
+    );
+
+    // Refuses to materialize AGB_HOLDOUT_DIR when nested inside builder worktree
+    const insidePrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: {
+        PATH: `${customToolsDir}:/usr/bin:/bin`,
+        AGB_HOLDOUT_DIR: insideWtHoldout,
+      },
+      userHome,
+      platform: 'linux',
+      verifiedBypass: { pid: true, net: true },
+    });
+    cleanups.push(insidePrep.cleanup);
+    assert.equal(insidePrep.ok, true, insidePrep.error);
+    assert.equal(existsSync(insideWtHoldout), false, 'must never mkdir AGB_HOLDOUT_DIR inside candidate worktree');
+
+    // (3) Darwin seatbelt: honors process.env.AGB_HOLDOUT_DIR even when scrubbed from opts.env, emitting lexical + canonical denies + ancestor unlink denies + custom PATH agy read-allow
+    const uncreatedDarwinHoldout = join(symHoldoutParent, 'darwin-uncreated-hd');
+    process.env.AGB_HOLDOUT_DIR = uncreatedDarwinHoldout;
+    const darwinPrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: { PATH: `${customToolsDir}:/usr/bin:/bin` },
+      userHome,
+      platform: 'darwin',
+    });
+    cleanups.push(darwinPrep.cleanup);
+    assert.equal(darwinPrep.ok, true, darwinPrep.error);
+    const sbpl = darwinPrep.launchArgs[1];
+    const canonicalDarwinHoldout = join(realHoldoutBase, 'darwin-uncreated-hd');
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${uncreatedDarwinHoldout}"))`), 'Seatbelt must deny lexical symlinked holdout path');
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${canonicalDarwinHoldout}"))`), 'Seatbelt must deny canonical ancestor-resolved holdout path');
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${canonicalDarwinHoldout}"))`), 'Seatbelt must write-deny canonical holdout path');
+    assert.ok(sbpl.includes(`(deny file-write-unlink (literal "${realHoldoutBase}"))`), 'Seatbelt must deny file-write-unlink on canonical holdout parent');
+    assert.ok(sbpl.includes(`(allow file-read* (subpath "${customToolsDir}"))`), 'Seatbelt must resolve bare agyBin via env.PATH');
+  } finally {
+    if (savedHoldoutEnv === undefined) delete process.env.AGB_HOLDOUT_DIR;
+    else process.env.AGB_HOLDOUT_DIR = savedHoldoutEnv;
+    for (const fn of cleanups) {
+      try { fn?.(); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

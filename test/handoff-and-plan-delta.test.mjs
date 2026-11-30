@@ -187,6 +187,26 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     assert.equal(symHandoffRes.ok, false);
     assert.equal(symHandoffRes.stage, 'prosecute');
     assert.equal(symHandoffRes.prosecution.verdict, 'error');
+
+    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH and resolves <userHome>/.local/bin/agy
+    const partialHome = join(htmlDir, 'partial-env-home');
+    mkdirSync(join(partialHome, '.local', 'bin'), { recursive: true });
+    symlinkSync(FAKE_AGY, join(partialHome, '.local', 'bin', 'agy'));
+    const savedProcAgyBin = process.env.AGB_AGY_BIN;
+    delete process.env.AGB_AGY_BIN;
+    try {
+      const partialEnvRes = await runTicketHandoff(repo, 'T-HO-1', {
+        base: 'HEAD',
+        testCmd: 'node -e "process.exit(0)"',
+        skipHollow: true,
+        recordManifest: false,
+        env: { AGB_HOME_DIR: partialHome },
+      });
+      assert.equal(partialEnvRes.ok, true, `partial opts.env handoff failed: ${JSON.stringify(partialEnvRes)}`);
+      assert.equal(partialEnvRes.prosecution.verdict, 'ship');
+    } finally {
+      if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
+    }
   } finally {
     rmSync(htmlDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

@@ -12461,12 +12461,24 @@ function defaultAgyBin() {
     return process.env.AGB_AGY_BIN || "agy";
   }
 }
+function resolveEffectiveAgyBin(explicitBin, effectiveEnv, userHome, isBundled) {
+  if (explicitBin) return explicitBin;
+  const envBin = isBundled ? process.env.AGB_AGY_BIN : effectiveEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN;
+  if (envBin) return envBin;
+  try {
+    return resolveAgyBinary(userHome) || "agy";
+  } catch {
+    return "agy";
+  }
+}
 async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TIMEOUT_MS, env = process.env } = {}) {
+  const explicitBin = arguments.length > 0 && arguments[0] !== void 0 ? agyBin : null;
   let cleanup = null;
   try {
     const isBundled = Boolean(true);
     const effectiveEnv = env ? { ...process.env, ...env } : process.env;
     const userHome = resolveUserHome({ env: effectiveEnv, bundled: isBundled });
+    const resolvedAgyBin = resolveEffectiveAgyBin(explicitBin, effectiveEnv, userHome, isBundled);
     const staged = stageReadonlyGeminiHome(userHome, { allowCodegraph: false });
     cleanup = staged.cleanup;
     const probeEnv = { ...effectiveEnv };
@@ -12482,7 +12494,7 @@ async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TI
     if (process.platform === "win32") {
       probeEnv.USERPROFILE = staged.agbHome;
     }
-    const { stdout: stdout2 } = await execFileP(agyBin, ["-p", "/quota", "--output-format", "json"], {
+    const { stdout: stdout2 } = await execFileP(resolvedAgyBin, ["-p", "/quota", "--output-format", "json"], {
       encoding: "utf8",
       timeout: timeoutMs,
       env: probeEnv,
@@ -12768,7 +12780,12 @@ var init_pools = __esm({
         }
       }
       async refreshQuota(agyBin = defaultAgyBin(), { allowStatusCache = false, env = process.env } = {}) {
-        if (allowStatusCache === true && process.env.AGB_IGNORE_STATUS_QUOTA_CACHE !== "1") {
+        const explicitBin = arguments.length > 0 && arguments[0] !== void 0 ? agyBin : null;
+        const isBundled = Boolean(true);
+        const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+        const ignoreStatusCache = (isBundled ? process.env.AGB_IGNORE_STATUS_QUOTA_CACHE : effectiveEnv.AGB_IGNORE_STATUS_QUOTA_CACHE) === "1";
+        const hasCallerEnvBin = !explicitBin && !isBundled && Boolean(env && env !== process.env && env.AGB_AGY_BIN);
+        if (allowStatusCache === true && !ignoreStatusCache && !hasCallerEnvBin) {
           let bypassCache = this.circuitBreakerTripped || this.quotaRefreshFailures > 0;
           if (!bypassCache) {
             try {
@@ -12789,7 +12806,7 @@ var init_pools = __esm({
           }
         }
         try {
-          const data = await probeQuota(agyBin, { env });
+          const data = explicitBin ? await probeQuota(explicitBin, { env: effectiveEnv }) : await probeQuota(void 0, { env: effectiveEnv });
           this.updateFromQuota(data);
           return { ok: true, quota: this.quota };
         } catch (err) {
@@ -15175,7 +15192,7 @@ async function prepareBuilderContainment({
             resolvedAgy = entrypointAgy;
           }
         } else {
-          const pathEnv = process.env.PATH || "";
+          const pathEnv = effectiveEnv.PATH || process.env.PATH || "";
           for (const entry of pathEnv.split(":")) {
             if (!entry) continue;
             const candidate = join25(entry, agyBin);
@@ -15334,7 +15351,7 @@ async function prepareBuilderContainment({
         const escapedHome = homeDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
         let resolvedAgyCandidate = agyBin;
         if (!resolvedAgyCandidate.includes("/") && !resolvedAgyCandidate.includes("\\")) {
-          const pathEnv = process.env.PATH || "";
+          const pathEnv = effectiveEnv.PATH || process.env.PATH || "";
           for (const entry of pathEnv.split(":")) {
             if (!entry) continue;
             const candidate = join25(entry, resolvedAgyCandidate);
@@ -22479,8 +22496,10 @@ async function runHoldoutScenarios(holdoutFiles = [], {
       tampered: err.code === "ESYMLINK"
     };
   }
-  const explicitlyDisabled = env?.AGB_SANDBOX_GATES === "0";
-  const sandboxAvail = isHoldoutSandboxAvailableForPlatform(env, plat);
+  const isBundled = Boolean(true);
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  const explicitlyDisabled = effectiveEnv?.AGB_SANDBOX_GATES === "0";
+  const sandboxAvail = isHoldoutSandboxAvailableForPlatform(effectiveEnv, plat);
   if (sandbox && !sandboxAvail && !explicitlyDisabled) {
     return {
       ok: false,
@@ -22541,14 +22560,17 @@ async function runHoldoutScenarios(holdoutFiles = [], {
         }
       });
       const enclosingRepo = resolveEnclosingRepoForGate(realCandidate, null);
-      const allMaskDirs = collectHoldoutMaskDirs({ cwd: realCandidate, repo: enclosingRepo, env });
+      const allMaskDirs = collectHoldoutMaskDirs({ cwd: realCandidate, repo: enclosingRepo, env: effectiveEnv });
       const roProtectedDirs = [.../* @__PURE__ */ new Set([
         realCandidate,
         ...twinDirs,
         ...realResolvedFiles.map((f) => dirname20(f))
       ])];
       if (plat === "darwin") {
-        holdoutProfileDir = createReadonlyRuntimeScratch("agb-holdout-prof-", resolveUserHome({ env }));
+        holdoutProfileDir = createReadonlyRuntimeScratch(
+          "agb-holdout-prof-",
+          resolveUserHome({ env: effectiveEnv, bundled: isBundled })
+        );
         const realHoldoutProfileDir = (() => {
           try {
             return realpathSync13(holdoutProfileDir);
@@ -23034,12 +23056,14 @@ function collectHoldoutMaskDirs({
   return [...dirs];
 }
 async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox = false, repo = null, env = process.env, trustedEnvKeys = null, plat = platform2() } = {}) {
-  const explicitlyDisabled = env?.AGB_SANDBOX_GATES === "0";
+  const isBundled = Boolean(true);
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  const explicitlyDisabled = effectiveEnv?.AGB_SANDBOX_GATES === "0";
   if (!sandbox || explicitlyDisabled) {
     const runGateEnv = stripHoldoutEnvVars(env, { trustedEnvKeys, tombstoneProcessEnv: true });
     return runGate(name, cmd2, cwd, { timeoutMs, sandbox: false, env: runGateEnv });
   }
-  if (!isHoldoutSandboxAvailableForPlatform(env, plat)) {
+  if (!isHoldoutSandboxAvailableForPlatform(effectiveEnv, plat)) {
     return {
       name,
       cmd: cmd2,
@@ -23056,14 +23080,17 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
   }
   const enclosingRepoRoot = resolveEnclosingRepoForGate(realCwd, repo);
   const extRoDirs = resolveExternalGitDirsForGate(realCwd);
-  const maskDirs = collectHoldoutMaskDirs({ cwd, repo: repo ?? enclosingRepoRoot, env });
+  const maskDirs = collectHoldoutMaskDirs({ cwd, repo: repo ?? enclosingRepoRoot, env: effectiveEnv });
   let profileDir = null;
   let emptyRoDir = null;
   let bin = "/bin/sh";
   let args = ["-c", cmd2];
   try {
     if (plat === "darwin") {
-      profileDir = createReadonlyRuntimeScratch("agb-masked-sbpl-", resolveUserHome({ env }));
+      profileDir = createReadonlyRuntimeScratch(
+        "agb-masked-sbpl-",
+        resolveUserHome({ env: effectiveEnv, bundled: isBundled })
+      );
       const realProfileDir = (() => {
         try {
           return realpathSync13(profileDir);
@@ -23113,7 +23140,10 @@ ${denyLines}
       bin = "sandbox-exec";
       args = ["-f", profileFile, "/bin/sh", "-c", cmd2];
     } else {
-      emptyRoDir = createReadonlyRuntimeScratch("agb-masked-ro-", resolveUserHome({ env }));
+      emptyRoDir = createReadonlyRuntimeScratch(
+        "agb-masked-ro-",
+        resolveUserHome({ env: effectiveEnv, bundled: isBundled })
+      );
       const realEmptyRoDir = (() => {
         try {
           return realpathSync13(emptyRoDir);
@@ -25153,7 +25183,8 @@ async function runHollowTest({
   changedFiles: changedFiles2 = null,
   fastHollowTest = true,
   codegraph = true,
-  purgeRootNodeModules
+  purgeRootNodeModules,
+  env
 } = {}) {
   if (!testCmd) return { ok: false, error: "no gate test command configured \u2014 hollow-test skipped" };
   let effectiveTestCmd = testCmd;
@@ -25171,12 +25202,17 @@ async function runHollowTest({
     }
   } catch {
   }
-  const useSandbox = process.env.AGB_SANDBOX_GATES !== "0";
+  const isBundled = Boolean(true);
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  const useSandbox = effectiveEnv.AGB_SANDBOX_GATES !== "0";
   const shouldPurgeRootNm = purgeRootNodeModules ?? (typeof worktree === "string" && Boolean(worktree) && !/^agb-integration-/i.test(basename12(resolve23(worktree))));
   let hollowSandboxDir;
   try {
     if (useSandbox) {
-      hollowSandboxDir = createReadonlyRuntimeScratch("agb-prosecute-ht-sbx-");
+      hollowSandboxDir = createReadonlyRuntimeScratch(
+        "agb-prosecute-ht-sbx-",
+        resolveUserHome({ env: effectiveEnv, bundled: isBundled })
+      );
     }
     cleanupAdlcInflightAndRestoreHead(worktree, { resetTrackedHead: true, purgeRootNodeModules: shouldPurgeRootNm });
     let hollowTestCmd = effectiveTestCmd;
@@ -25189,7 +25225,7 @@ async function runHollowTest({
       }
       const wrapped = wrapConsensusGateCommand(effectiveTestCmd, worktree, {
         repo: rootRepo,
-        env: scrubDeterministicAdlcEnv(process.env),
+        env: scrubDeterministicAdlcEnv(effectiveEnv),
         sandboxTmpDir: hollowSandboxDir,
         sanitizePostRunWorktree: true
       });
@@ -25260,13 +25296,17 @@ async function prepareProsecutionPrecheck({
   env
 } = {}) {
   const diffText = typeof diff === "string" ? diff : String(diff ?? "");
-  const hollowTest = hollowTestOpt !== void 0 ? hollowTestOpt : worktree ? await runHollowTest({ worktree, rootRepo, testCmd, base, adlcBin, changedFiles: changedFiles2, codegraph }) : null;
+  const hollowTest = hollowTestOpt !== void 0 ? hollowTestOpt : worktree ? await runHollowTest({ worktree, rootRepo, testCmd, base, adlcBin, changedFiles: changedFiles2, codegraph, env }) : null;
   const hasTargetRepo = Boolean(worktree || rootRepo);
   let emptyFallbackDir = null;
   let blastRadius = null;
   let contextPack = null;
   try {
-    const precheckHome = resolveUserHome({ env: env ? { ...process.env, ...env } : process.env });
+    const isBundled = Boolean(true);
+    const precheckHome = resolveUserHome({
+      env: env ? { ...process.env, ...env } : process.env,
+      bundled: isBundled
+    });
     const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = createReadonlyRuntimeScratch("agb-prosecute-norepo-", precheckHome);
     const effectiveRootRepo = hasTargetRepo ? rootRepo ?? worktree : effectiveWorktree;
     const scope = Array.isArray(ticket?.scope) ? ticket.scope : [];
@@ -31312,6 +31352,7 @@ ${failedGate.output ?? ""}` : gateRes?.error || "gates failed"
         model: prosecutorModel,
         builderModel: referenceBuilder,
         cwd: prosecuteScratch,
+        ...options.agyBin ? { bin: effectiveAgyBin } : {},
         worktree: options.prosecuteFn ? integWorktree : hollowRes ? null : integWorktree,
         testCmd: effectiveHollowTestCmd,
         base: baseHeadSha,
@@ -43189,6 +43230,7 @@ async function runGateTicket(repo, ticketId, opts = {}) {
     recordManifest = true,
     env = process.env
   } = opts;
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   if (!ticketId || !TICKET_ID_RE.test(String(ticketId))) {
     return { ok: false, kind: "invalid_ticket_id", error: `Invalid ticket ID: ${String(ticketId)}` };
   }
@@ -43246,12 +43288,12 @@ async function runGateTicket(repo, ticketId, opts = {}) {
   } else {
     stages.railsGuard = { violations: [], skipped: true };
   }
-  const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : gateSandboxAvailable();
+  const effectiveSandbox = sandbox !== void 0 ? Boolean(sandbox) : gateSandboxAvailable(effectiveEnv);
   const gateSpec = {
     ...buildCmd ? { build: buildCmd } : {},
     ...testCmd ? { test: testCmd } : {}
   };
-  const gateRes = await runGates(gateSpec, candidateDir, { sandbox: effectiveSandbox, env });
+  const gateRes = await runGates(gateSpec, candidateDir, { sandbox: effectiveSandbox, env: effectiveEnv });
   stages.gates = gateRes;
   if (!gateRes.ok) {
     const failedGate = gateRes.results.find((r) => !r.ok);
@@ -43283,7 +43325,7 @@ async function runGateTicket(repo, ticketId, opts = {}) {
       worktree: candidateDir,
       changedFiles: scopeRes.changedPaths,
       browserUrl,
-      env
+      env: effectiveEnv
     });
     stages.browserGate = browserRes;
     if (!browserRes.ok) {
@@ -44196,6 +44238,9 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
     agyBin,
     env = process.env
   } = opts;
+  const isBundled = Boolean(true);
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  const userHome = resolveUserHome({ env: effectiveEnv, bundled: isBundled });
   const gateResult = await runGateTicket(repo, ticketId, {
     base,
     worktree,
@@ -44208,7 +44253,7 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
     sandbox,
     adlcBin,
     recordManifest,
-    env
+    env: effectiveEnv
   });
   if (!gateResult.ok) {
     return {
@@ -44243,11 +44288,14 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         prompt: promptText
       };
     } else {
-      const effectiveAgyBin = agyBin || env?.AGB_AGY_BIN || resolveAgyBinary() || "agy";
+      const effectiveAgyBin = agyBin ?? (isBundled ? null : effectiveEnv.AGB_AGY_BIN) ?? process.env.AGB_AGY_BIN ?? (resolveAgyBinary(userHome) || "agy");
+      const hasCustomBin = Boolean(
+        agyBin || !isBundled && effectiveEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN
+      );
       const pools = new PoolSet(void 0, { repo: realRepo });
       const quotaRes = await pools.refreshQuota(effectiveAgyBin, {
-        allowStatusCache: !agyBin && !env?.AGB_AGY_BIN,
-        env
+        allowStatusCache: !hasCustomBin,
+        env: effectiveEnv
       });
       if (!quotaRes.ok) {
         if (requireProsecutor) {
@@ -44278,10 +44326,7 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         let prosecuteScratch = null;
         let prosRes;
         try {
-          prosecuteScratch = createReadonlyRuntimeScratch(
-            "agb-handoff-prosecute-",
-            resolveUserHome({ env })
-          );
+          prosecuteScratch = createReadonlyRuntimeScratch("agb-handoff-prosecute-", userHome);
           prosRes = await prosecute({
             ticket,
             diff: diffText,
@@ -44289,7 +44334,7 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             builderModel,
             cwd: prosecuteScratch,
             bin: effectiveAgyBin,
-            env,
+            env: effectiveEnv,
             worktree: null,
             rootRepo: realRepo,
             testCmd,

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
 import {
@@ -637,37 +637,70 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           AGB_SANDBOX_GATES: '1',
           AGB_HOLDOUT_DIR: holdoutRoot,
         };
-        const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
-          sandbox: true,
-          repo: encRepo,
-          plat: 'darwin',
-          env: darwinEnv,
-        });
-        assert.equal(darwinGate.ok, true, darwinGate.output);
-        const gateSbText = readFileSync(capturedGateSb, 'utf8');
-        const denyRepoIdx = gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`);
-        const allowWtIdx = gateSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`);
-        const denyBoosterReadIdx = gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`);
-        assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo write-deny must exist and precede worktree write-allow');
-        assert.ok(denyBoosterReadIdx > allowWtIdx, '.booster read-deny must follow worktree write-allow');
-        assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
-        assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
-        assert.match(gateSbText, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/);
-        assert.match(gateSbText, /\(deny file-write\* \(subpath ".*agb-masked-sbpl-/);
-        assert.match(gateSbText, /\(deny file-write-unlink \(literal /);
+        const savedEncHomeEnv = process.env.AGB_HOME_DIR;
+        const savedEncHoldoutEnv = process.env.AGB_HOLDOUT_DIR;
+        process.env.AGB_HOME_DIR = encHome;
+        process.env.AGB_HOLDOUT_DIR = holdoutRoot;
+        try {
+          // Pass partial env (omitting AGB_HOME_DIR and AGB_HOLDOUT_DIR) to verify effectiveEnv merge in both helpers
+          const partialDarwinEnv = {
+            PATH: `${fakeSbBin}:/bin:/usr/bin`,
+            HOME: encHome,
+            AGB_SANDBOX_GATES: '1',
+          };
+          const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+            sandbox: true,
+            repo: encRepo,
+            plat: 'darwin',
+            env: partialDarwinEnv,
+          });
+          assert.equal(darwinGate.ok, true, darwinGate.output);
+          const gateSbText = readFileSync(capturedGateSb, 'utf8');
+          const denyRepoIdx = gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`);
+          const allowWtIdx = gateSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`);
+          const denyBoosterReadIdx = gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`);
+          const denyRepoAncUnlinkIdx = gateSbText.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(encRepo))}))`);
+          const denyHoldoutAncUnlinkIdx = gateSbText.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(realpathSync(holdoutRoot)))}))`);
+          assert.ok(denyRepoIdx !== -1 && allowWtIdx > denyRepoIdx, 'enclosing repo write-deny must exist and precede worktree write-allow');
+          assert.ok(denyBoosterReadIdx > allowWtIdx, '.booster read-deny must follow worktree write-allow');
+          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
+          assert.match(gateSbText, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/);
+          assert.match(gateSbText, /\(deny file-write\* \(subpath ".*agb-masked-sbpl-/);
+          assert.ok(denyRepoAncUnlinkIdx > allowWtIdx, 'gate.sb must deny file-write-unlink on enclosing repo ancestor');
+          assert.ok(denyHoldoutAncUnlinkIdx > allowWtIdx, 'gate.sb must deny file-write-unlink on holdout mask ancestor');
 
-        const darwinHoldout = await runHoldoutScenarios(t2Holdout.files, {
-          candidateWorktree: encWt,
-          sandbox: true,
-          plat: 'darwin',
-          env: darwinEnv,
-        });
-        assert.equal(darwinHoldout.ok, true, darwinHoldout.summary);
-        const holdoutSbText = readFileSync(capturedHoldoutSb, 'utf8');
-        const denyHoldoutRootIdx = holdoutSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`);
-        const allowT2LiteralIdx = holdoutSbText.indexOf(`(allow file-read* (literal ${JSON.stringify(realpathSync(t2Holdout.files[0]))}))`);
-        assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
-        assert.ok(denyHoldoutRootIdx !== -1 && allowT2LiteralIdx > denyHoldoutRootIdx);
+          const darwinHoldout = await runHoldoutScenarios(t2Holdout.files, {
+            candidateWorktree: encWt,
+            sandbox: true,
+            plat: 'darwin',
+            env: partialDarwinEnv,
+          });
+          assert.equal(darwinHoldout.ok, true, darwinHoldout.summary);
+          const holdoutSbText = readFileSync(capturedHoldoutSb, 'utf8');
+          const denyHoldoutRootIdx = holdoutSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`);
+          const allowT2LiteralIdx = holdoutSbText.indexOf(`(allow file-read* (literal ${JSON.stringify(realpathSync(t2Holdout.files[0]))}))`);
+          const allowScratchWriteIdx = holdoutSbText.lastIndexOf('(allow file-write*');
+          const profDenyMatch = holdoutSbText.match(/\(deny file-write\* \(subpath "([^"]*\/\.adlc\/readonly-runtime\/agb-holdout-prof-[^"]+)"\)\)/);
+          assert.ok(profDenyMatch, 'holdout.sb must place agb-holdout-prof-* inside .adlc/readonly-runtime and write-deny it');
+          const denyProfIdx = holdoutSbText.indexOf(profDenyMatch[0]);
+          const denyHoldoutEncAncIdx = holdoutSbText.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(encRepo))}))`);
+          assert.ok(denyProfIdx > allowScratchWriteIdx, 'holdout.sb profile write-deny must follow scratch write-allow');
+          assert.ok(denyHoldoutEncAncIdx > allowScratchWriteIdx, 'holdout.sb ancestor file-write-unlink deny must follow scratch write-allow');
+          assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+          assert.ok(denyHoldoutRootIdx !== -1 && allowT2LiteralIdx > denyHoldoutRootIdx);
+
+          const encRoRt = join(realpathSync(encHome), '.adlc', 'readonly-runtime');
+          const leakedDarwinProf = existsSync(encRoRt)
+            ? readdirSync(encRoRt).filter((n) => n.startsWith('agb-holdout-prof-') || n.startsWith('agb-masked-'))
+            : [];
+          assert.deepEqual(leakedDarwinProf, [], 'all agb-holdout-prof-* and agb-masked-* dirs must be cleaned up');
+        } finally {
+          if (savedEncHomeEnv === undefined) delete process.env.AGB_HOME_DIR;
+          else process.env.AGB_HOME_DIR = savedEncHomeEnv;
+          if (savedEncHoldoutEnv === undefined) delete process.env.AGB_HOLDOUT_DIR;
+          else process.env.AGB_HOLDOUT_DIR = savedEncHoldoutEnv;
+        }
 
         // Hermetic Linux bwrap mount-order verification (runs even in containers without unprivileged userns)
         const fakeBwrapBin = join(encRepo, 'fake-bwrap-bin');

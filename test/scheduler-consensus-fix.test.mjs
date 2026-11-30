@@ -291,8 +291,10 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
     const unitAllowIdx = unitDarwinSb.indexOf('(allow file-write*');
     const unitDenySbxIdx = unitDarwinSb.indexOf(`(deny file-write* (subpath ${JSON.stringify(realUnitSbxDir)}))`);
     const unitDenySbxAncIdx = unitDarwinSb.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(realUnitSbxDir))}))`);
+    const unitDenyRepoAncIdx = unitDarwinSb.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(realpathSync(repo)))}))`);
     assert.ok(unitAllowIdx !== -1 && unitDenySbxIdx > unitAllowIdx, 'darwin gate.sb must deny writes to sandboxTmpDir after tmpdir allow');
     assert.ok(unitDenySbxAncIdx > unitAllowIdx, 'darwin gate.sb must deny file-write-unlink on sandboxTmpDir parent ($TMPDIR) to defeat rename/symlink swap');
+    assert.ok(unitDenyRepoAncIdx > unitAllowIdx, 'darwin gate.sb must deny file-write-unlink on worktree/repo ancestors');
 
     // 4. Linux wraps with bwrap + empty-ro dir + sandboxTmpDir ro-bind and POSIX single-quote escaping
     const linux = wrapConsensusGateCommand("echo 'hi'", repo, {
@@ -856,44 +858,63 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       chmodSync(join(wt, 'sub', 'node_modules'), 0o500);
       symlinkSync('/etc/passwd', join(wt, 'bad-cf-link'));
 
-      await withEnv(
-        {
-          AGB_ADLC_BIN: FAKE_ADLC,
-          PATH: envNoOverlay.PATH,
-          FAKE_STATE_DIR: state,
-          OPENAI_API_KEY: 'sk-cf-live',
-          PUSHOVER_TOKEN: 'host-secret-var',
-        },
-        () =>
-          runConsensusFix({
-            worktree: wt,
-            testCmd: 'pytest',
-            railsCmd: 'npm run build',
-            files: ['sub/link.mjs', 'dist/bundle.js'],
-            rails: ['RAIL.txt'],
-            adlcBin: FAKE_ADLC,
-          }),
-      );
-      const cfInv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
-      assert.match(cfInv, /files=dist\/bundle\.js /, 'symlink paths must be filtered out of --files');
-      const cfMatch = cfInv.match(/^test-cmd=(.*) files=dist\/bundle\.js rails=(.*) require-rails=true$/m);
-      assert.ok(cfMatch, `unexpected consensus-fix invocation format: ${cfInv}`);
-      const [, testCmdPart, railsCmdPart] = cfMatch;
-      assert.equal(cfInv.includes('PUSHOVER_TOKEN'), false, 'non-LLM host secret var names must not leak into wrapped gate command');
-      assert.ok(testCmdPart.includes("'-u' 'OPENAI_API_KEY'") && railsCmdPart.includes("'-u' 'OPENAI_API_KEY'"), 'LLM provider keys must be scrubbed via /usr/bin/env -u');
-      if (process.platform === 'linux') {
-        const testRo = testCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
-        const railsRo = railsCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
-        assert.ok(testRo && railsRo, 'both test-cmd and rails must explicitly --ro-bind sandboxTmpDir on Linux');
-        assert.equal(testRo[1], railsRo[1], 'test-cmd and rails must --ro-bind the exact same shared sandboxTmpDir');
-      } else if (process.platform === 'darwin') {
-        const testSbDir = testCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate\.sb'/);
-        const railsSbDir = railsCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate-[0-9a-f-]+\.sb'/);
-        assert.ok(testSbDir && railsSbDir, 'test-cmd and rails must use distinct .sb files inside shared sandboxTmpDir');
-        assert.equal(testSbDir[1], railsSbDir[1], 'test-cmd and rails must share the exact same sandboxTmpDir');
+      const cfHome = mkdtempSync(join(tmpdir(), 'agb-cf-home-'));
+      const cfIsolatedTmp = mkdtempSync(join(tmpdir(), 'agb-cf-tmp-'));
+      try {
+        await withEnv(
+          {
+            AGB_ADLC_BIN: FAKE_ADLC,
+            AGB_HOME_DIR: cfHome,
+            TMPDIR: cfIsolatedTmp,
+            TMP: cfIsolatedTmp,
+            TEMP: cfIsolatedTmp,
+            PATH: envNoOverlay.PATH,
+            FAKE_STATE_DIR: state,
+            OPENAI_API_KEY: 'sk-cf-live',
+            PUSHOVER_TOKEN: 'host-secret-var',
+          },
+          () =>
+            runConsensusFix({
+              worktree: wt,
+              testCmd: 'pytest',
+              railsCmd: 'npm run build',
+              files: ['sub/link.mjs', 'dist/bundle.js'],
+              rails: ['RAIL.txt'],
+              adlcBin: FAKE_ADLC,
+            }),
+        );
+        const cfInv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
+        assert.match(cfInv, /files=dist\/bundle\.js /, 'symlink paths must be filtered out of --files');
+        const cfMatch = cfInv.match(/^test-cmd=(.*) files=dist\/bundle\.js rails=(.*) require-rails=true$/m);
+        assert.ok(cfMatch, `unexpected consensus-fix invocation format: ${cfInv}`);
+        const [, testCmdPart, railsCmdPart] = cfMatch;
+        assert.equal(cfInv.includes('PUSHOVER_TOKEN'), false, 'non-LLM host secret var names must not leak into wrapped gate command');
+        assert.ok(testCmdPart.includes("'-u' 'OPENAI_API_KEY'") && railsCmdPart.includes("'-u' 'OPENAI_API_KEY'"), 'LLM provider keys must be scrubbed via /usr/bin/env -u');
+        const expectedCfRoPrefix = join(realpathSync(cfHome), '.adlc', 'readonly-runtime', 'agb-cf-sbx-');
+        if (process.platform === 'linux') {
+          const testRo = testCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
+          const railsRo = railsCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
+          assert.ok(testRo && railsRo, 'both test-cmd and rails must explicitly --ro-bind sandboxTmpDir on Linux');
+          assert.equal(testRo[1], railsRo[1], 'test-cmd and rails must --ro-bind the exact same shared sandboxTmpDir');
+          assert.ok(testRo[1].startsWith(expectedCfRoPrefix), `agb-cf-sbx-* (${testRo[1]}) must live inside .adlc/readonly-runtime`);
+          assert.equal(testRo[1].startsWith(cfIsolatedTmp), false, 'agb-cf-sbx-* must never live inside TMPDIR');
+        } else if (process.platform === 'darwin') {
+          const testSbDir = testCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate\.sb'/);
+          const railsSbDir = railsCmdPart.match(/'-f' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)\/gate-[0-9a-f-]+\.sb'/);
+          assert.ok(testSbDir && railsSbDir, 'test-cmd and rails must use distinct .sb files inside shared sandboxTmpDir');
+          assert.equal(testSbDir[1], railsSbDir[1], 'test-cmd and rails must share the exact same sandboxTmpDir');
+          assert.ok(testSbDir[1].startsWith(expectedCfRoPrefix), `agb-cf-sbx-* (${testSbDir[1]}) must live inside .adlc/readonly-runtime`);
+          assert.equal(testSbDir[1].startsWith(cfIsolatedTmp), false, 'agb-cf-sbx-* must never live inside TMPDIR');
+        }
+        const cfRoRt = join(realpathSync(cfHome), '.adlc', 'readonly-runtime');
+        const leakedCfDirs = existsSync(cfRoRt) ? readdirSync(cfRoRt).filter((n) => n.startsWith('agb-cf-sbx-')) : [];
+        assert.deepEqual(leakedCfDirs, [], 'runConsensusFix must remove agb-cf-sbx-* in finally');
+        assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
+        assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
+      } finally {
+        forceRemoveTree(cfHome);
+        forceRemoveTree(cfIsolatedTmp);
       }
-      assert.equal(existsSync(join(wt, 'sub', 'node_modules')), false, 'runConsensusFix finally purges 0o500 nested node_modules');
-      assert.equal(lstatSync(join(wt, 'bad-cf-link'), { throwIfNoEntry: false }), undefined, 'runConsensusFix finally unlinks escaping symlink');
     }
   } finally {
     forceRemoveTree(root);
