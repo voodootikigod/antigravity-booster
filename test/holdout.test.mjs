@@ -634,19 +634,23 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
         const darwinEnv = {
           PATH: `${fakeSbBin}:/bin:/usr/bin`,
           HOME: encHome,
+          AGB_HOME_DIR: encHome,
           AGB_SANDBOX_GATES: '1',
           AGB_HOLDOUT_DIR: holdoutRoot,
         };
         const savedEncHomeEnv = process.env.AGB_HOME_DIR;
         const savedEncHoldoutEnv = process.env.AGB_HOLDOUT_DIR;
+        const savedEncPathEnv = process.env.PATH;
+        const savedEncSbxEnv = process.env.AGB_SANDBOX_GATES;
+        const savedEncNodeOpts = process.env.NODE_OPTIONS;
         process.env.AGB_HOME_DIR = encHome;
         process.env.AGB_HOLDOUT_DIR = holdoutRoot;
+        process.env.PATH = `${fakeSbBin}:${savedEncPathEnv || '/bin:/usr/bin'}`;
+        process.env.AGB_SANDBOX_GATES = '1';
         try {
-          // Pass partial env (omitting AGB_HOME_DIR and AGB_HOLDOUT_DIR) to verify effectiveEnv merge in both helpers
+          // Pass partial env (omitting PATH, AGB_SANDBOX_GATES, AGB_HOME_DIR, and AGB_HOLDOUT_DIR) to verify effectiveEnv merge
           const partialDarwinEnv = {
-            PATH: `${fakeSbBin}:/bin:/usr/bin`,
             HOME: encHome,
-            AGB_SANDBOX_GATES: '1',
           };
           const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
             sandbox: true,
@@ -656,6 +660,7 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           });
           assert.equal(darwinGate.ok, true, darwinGate.output);
           const gateSbText = readFileSync(capturedGateSb, 'utf8');
+          const expectedEncRoPrefix = join(realpathSync(encHome), '.adlc', 'readonly-runtime');
           const denyRepoIdx = gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`);
           const allowWtIdx = gateSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`);
           const denyBoosterReadIdx = gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`);
@@ -666,7 +671,10 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
           assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
           assert.match(gateSbText, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/);
-          assert.match(gateSbText, /\(deny file-write\* \(subpath ".*agb-masked-sbpl-/);
+          assert.ok(
+            gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(expectedEncRoPrefix, 'agb-masked-sbpl-')).slice(0, -1)}`),
+            'gate.sb must place agb-masked-sbpl-* inside encHome/.adlc/readonly-runtime via effectiveEnv',
+          );
           assert.ok(denyRepoAncUnlinkIdx > allowWtIdx, 'gate.sb must deny file-write-unlink on enclosing repo ancestor');
           assert.ok(denyHoldoutAncUnlinkIdx > allowWtIdx, 'gate.sb must deny file-write-unlink on holdout mask ancestor');
 
@@ -683,12 +691,42 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           const allowScratchWriteIdx = holdoutSbText.lastIndexOf('(allow file-write*');
           const profDenyMatch = holdoutSbText.match(/\(deny file-write\* \(subpath "([^"]*\/\.adlc\/readonly-runtime\/agb-holdout-prof-[^"]+)"\)\)/);
           assert.ok(profDenyMatch, 'holdout.sb must place agb-holdout-prof-* inside .adlc/readonly-runtime and write-deny it');
+          assert.ok(
+            profDenyMatch[1].startsWith(join(expectedEncRoPrefix, 'agb-holdout-prof-')),
+            `holdout.sb profile (${profDenyMatch[1]}) must use encHome/.adlc/readonly-runtime`,
+          );
           const denyProfIdx = holdoutSbText.indexOf(profDenyMatch[0]);
           const denyHoldoutEncAncIdx = holdoutSbText.indexOf(`(deny file-write-unlink (literal ${JSON.stringify(dirname(encRepo))}))`);
           assert.ok(denyProfIdx > allowScratchWriteIdx, 'holdout.sb profile write-deny must follow scratch write-allow');
           assert.ok(denyHoldoutEncAncIdx > allowScratchWriteIdx, 'holdout.sb ancestor file-write-unlink deny must follow scratch write-allow');
           assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
           assert.ok(denyHoldoutRootIdx !== -1 && allowT2LiteralIdx > denyHoldoutRootIdx);
+
+          // Verify env: null on runHoldoutScenarios does not throw TypeError and AGB_SANDBOX_GATES=0 in process.env disables sandbox on partial env
+          process.env.PATH = savedEncPathEnv;
+          process.env.AGB_SANDBOX_GATES = '0';
+          const nullEnvHoldout = await runHoldoutScenarios(t2Holdout.files, {
+            candidateWorktree: encWt,
+            sandbox: true,
+            env: null,
+          });
+          assert.equal(nullEnvHoldout.ok, true, nullEnvHoldout.summary);
+          assert.equal(nullEnvHoldout.sandboxed, false);
+
+          // Verify stripHoldoutEnvVars never exempts raw host process.env.NODE_OPTIONS when trustedEnvKeys lists NODE_OPTIONS without caller env setting it
+          process.env.NODE_OPTIONS = '--require=/nonexistent-host-preload.js';
+          const hostNodeOptsStripped = await runMaskedWorktreeGate(
+            'test',
+            `${JSON.stringify(process.execPath)} -e "process.exit(process.env.NODE_OPTIONS ? 1 : 0)"`,
+            encWt,
+            {
+              sandbox: true,
+              repo: encRepo,
+              env: { STRIPE_API_URL: 'http://127.0.0.1:9' },
+              trustedEnvKeys: new Set(['STRIPE_API_URL', 'NODE_OPTIONS']),
+            },
+          );
+          assert.equal(hostNodeOptsStripped.ok, true, hostNodeOptsStripped.output);
 
           const encRoRt = join(realpathSync(encHome), '.adlc', 'readonly-runtime');
           const leakedDarwinProf = existsSync(encRoRt)
@@ -700,6 +738,12 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           else process.env.AGB_HOME_DIR = savedEncHomeEnv;
           if (savedEncHoldoutEnv === undefined) delete process.env.AGB_HOLDOUT_DIR;
           else process.env.AGB_HOLDOUT_DIR = savedEncHoldoutEnv;
+          if (savedEncPathEnv === undefined) delete process.env.PATH;
+          else process.env.PATH = savedEncPathEnv;
+          if (savedEncSbxEnv === undefined) delete process.env.AGB_SANDBOX_GATES;
+          else process.env.AGB_SANDBOX_GATES = savedEncSbxEnv;
+          if (savedEncNodeOpts === undefined) delete process.env.NODE_OPTIONS;
+          else process.env.NODE_OPTIONS = savedEncNodeOpts;
         }
 
         // Hermetic Linux bwrap mount-order verification (runs even in containers without unprivileged userns)
@@ -726,15 +770,28 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
         const linuxFakeEnv = {
           PATH: `${fakeBwrapBin}:${process.env.PATH}`,
           HOME: encHome,
+          AGB_HOME_DIR: encHome,
           AGB_SANDBOX_GATES: '1',
           AGB_HOLDOUT_DIR: holdoutRoot,
         };
-        const linuxFakeGate = await runMaskedWorktreeGate('test', 'true', encWt, {
-          sandbox: true,
-          repo: encRepo,
-          plat: 'linux',
-          env: linuxFakeEnv,
-        });
+        const savedLinuxPath = process.env.PATH;
+        const savedLinuxHome = process.env.AGB_HOME_DIR;
+        process.env.PATH = linuxFakeEnv.PATH;
+        process.env.AGB_HOME_DIR = encHome;
+        let linuxFakeGate;
+        try {
+          // Pass partial env omitting PATH and AGB_HOME_DIR so Linux bwrap discovery + readonly-runtime scratch require effectiveEnv
+          linuxFakeGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+            sandbox: true,
+            repo: encRepo,
+            plat: 'linux',
+            env: { HOME: encHome, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot },
+          });
+        } finally {
+          process.env.PATH = savedLinuxPath;
+          if (savedLinuxHome === undefined) delete process.env.AGB_HOME_DIR;
+          else process.env.AGB_HOME_DIR = savedLinuxHome;
+        }
         assert.equal(linuxFakeGate.ok, true, linuxFakeGate.output);
         const gateBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
         const findPairIdx = (arr, flag, target) =>
@@ -744,8 +801,13 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
         const roRepoIdx = findPairIdx(gateBwrapArgs, '--ro-bind', encRepo);
         const bindWtIdx = findPairIdx(gateBwrapArgs, '--bind', encWt);
         const roExtGitIdx = findPairIdx(gateBwrapArgs, '--ro-bind', encGitDb);
+        const expectedLinuxRoPrefix = join(realpathSync(encHome), '.adlc', 'readonly-runtime', 'agb-masked-ro-');
         const roMaskedEmptyIdx = gateBwrapArgs.findIndex(
-          (tok, i) => tok === '--ro-bind' && typeof gateBwrapArgs[i + 1] === 'string' && gateBwrapArgs[i + 1].includes('agb-masked-ro-') && gateBwrapArgs[i + 2] === gateBwrapArgs[i + 1]
+          (tok, i) =>
+            tok === '--ro-bind' &&
+            typeof gateBwrapArgs[i + 1] === 'string' &&
+            gateBwrapArgs[i + 1].startsWith(expectedLinuxRoPrefix) &&
+            gateBwrapArgs[i + 2] === gateBwrapArgs[i + 1]
         );
         const tmpfsBoosterIdx = findSingleIdx(gateBwrapArgs, '--tmpfs', join(encRepo, '.booster'));
         const tmpfsStashIdx = findSingleIdx(gateBwrapArgs, '--tmpfs', join(encRepo, '.worktrees', '.agb_home_stash'));

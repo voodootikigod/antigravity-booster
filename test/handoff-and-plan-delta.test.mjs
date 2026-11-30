@@ -47,6 +47,19 @@ function makeHandoffRepo() {
 test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, requireProsecutor fail-closed, live fake-agy ship/block, and HTML dossier output', async () => {
   const repo = makeHandoffRepo();
   const htmlDir = mkdtempSync(join(tmpdir(), 'agb-handoff-html-'));
+  const isolatedPoolsDir = join(htmlDir, 'isolated-pools');
+  const defaultHandoffHome = join(htmlDir, 'default-handoff-home');
+  mkdirSync(isolatedPoolsDir, { recursive: true });
+  mkdirSync(join(defaultHandoffHome, '.gemini'), { recursive: true });
+  const savedEnv = {
+    AGB_POOLS_DIR: process.env.AGB_POOLS_DIR,
+    AGB_QUOTA_STATE: process.env.AGB_QUOTA_STATE,
+    AGB_HOME_DIR: process.env.AGB_HOME_DIR,
+    AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
+  };
+  process.env.AGB_POOLS_DIR = isolatedPoolsDir;
+  process.env.AGB_QUOTA_STATE = join(isolatedPoolsDir, 'agb_pools_handoff.json');
+  process.env.AGB_HOME_DIR = defaultHandoffHome;
   try {
     // 1. Empty diff fails at gate-ticket stage
     const emptyRes = await runTicketHandoff(repo, 'T-HO-1', {
@@ -188,19 +201,20 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     assert.equal(symHandoffRes.stage, 'prosecute');
     assert.equal(symHandoffRes.prosecution.verdict, 'error');
 
-    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH and resolves <userHome>/.local/bin/agy
+    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH + AGB_SANDBOX_GATES=0 and resolves <userHome>/.local/bin/agy
     const partialHome = join(htmlDir, 'partial-env-home');
     mkdirSync(join(partialHome, '.local', 'bin'), { recursive: true });
     symlinkSync(FAKE_AGY, join(partialHome, '.local', 'bin', 'agy'));
     const savedProcAgyBin = process.env.AGB_AGY_BIN;
     delete process.env.AGB_AGY_BIN;
+    process.env.AGB_SANDBOX_GATES = '0';
     try {
       const partialEnvRes = await runTicketHandoff(repo, 'T-HO-1', {
         base: 'HEAD',
-        testCmd: 'node -e "process.exit(0)"',
+        testCmd: 'node -e "process.exit(process.env.CUSTOM_HO_PARTIAL_TOKEN === \'ho-ok\' ? 0 : 1)"',
         skipHollow: true,
         recordManifest: false,
-        env: { AGB_HOME_DIR: partialHome },
+        env: { AGB_HOME_DIR: partialHome, CUSTOM_HO_PARTIAL_TOKEN: 'ho-ok' },
       });
       assert.equal(partialEnvRes.ok, true, `partial opts.env handoff failed: ${JSON.stringify(partialEnvRes)}`);
       assert.equal(partialEnvRes.prosecution.verdict, 'ship');
@@ -208,6 +222,10 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
     }
   } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(htmlDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }

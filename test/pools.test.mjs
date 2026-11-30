@@ -2099,12 +2099,44 @@ test('probeQuota and refreshQuota default to defaultAgyBin() via resolveAgyBinar
     assert.equal(typeof probed.gemini.fiveHourRemainingPercent, 'number');
 
     const pools = new PoolSet(undefined, { repo: dir });
+    const seededQuota = {
+      gemini: {
+        fiveHourRemainingPercent: 88,
+        fiveHourResetTime: futureIso(3600),
+        weeklyRemainingPercent: 84,
+        weeklyResetTime: futureIso(86400),
+      },
+      claude_gpt: {
+        fiveHourRemainingPercent: 77,
+        fiveHourResetTime: futureIso(3600),
+        weeklyRemainingPercent: 75,
+        weeklyResetTime: futureIso(86400),
+      },
+    };
+    assert.equal(writeStatusLineQuotaCache(seededQuota, { minWriteIntervalMs: 0 }), true);
+
+    const cachedRefresh = await pools.refreshQuota(undefined, {
+      allowStatusCache: true,
+      env: { AGB_HOME_DIR: dir },
+    });
+    assert.equal(cachedRefresh.ok, true);
+    assert.equal(cachedRefresh.fromStatusCache, true, 'seeded statusline cache must be used when neither ignore flag nor custom bin is set');
+
     const refreshed = await pools.refreshQuota(undefined, {
       allowStatusCache: true,
       env: { AGB_HOME_DIR: dir, AGB_IGNORE_STATUS_QUOTA_CACHE: '1' },
     });
     assert.equal(refreshed.ok, true, refreshed.error);
-    assert.equal(refreshed.fromStatusCache, undefined);
+    assert.equal(refreshed.fromStatusCache, undefined, 'AGB_IGNORE_STATUS_QUOTA_CACHE=1 in opts.env must bypass populated statusline cache');
+
+    // Re-seed with fresh values after probeQuota updated statusline cache, then verify caller env.AGB_AGY_BIN bypasses statusline cache
+    assert.equal(writeStatusLineQuotaCache(seededQuota, { minWriteIntervalMs: 0 }), true);
+    const customBinRefresh = await pools.refreshQuota(undefined, {
+      allowStatusCache: true,
+      env: { AGB_HOME_DIR: dir, AGB_AGY_BIN: QUOTA_FAKE_AGY },
+    });
+    assert.equal(customBinRefresh.ok, true, customBinRefresh.error);
+    assert.equal(customBinRefresh.fromStatusCache, undefined, 'caller opts.env.AGB_AGY_BIN must bypass statusline cache');
   } finally {
     if (savedAgyBin === undefined) delete process.env.AGB_AGY_BIN;
     else process.env.AGB_AGY_BIN = savedAgyBin;

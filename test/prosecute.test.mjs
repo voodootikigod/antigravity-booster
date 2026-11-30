@@ -599,23 +599,44 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
     const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-prosecute-ht-sbx-')) : [];
     assert.deepEqual(leakedSbxDirs, [], 'sandbox temp dirs must be cleaned up');
 
-    // Partial opts.env passed to prepareProsecutionPrecheck forwards to runHollowTest without mutating process.env
+    // Partial opts.env passed to prepareProsecutionPrecheck forwards to runHollowTest AND runAdlcTool without mutating process.env
     const precheckEnvHome = join(isolatedTmp, 'precheck-env-home');
     mkdirSync(precheckEnvHome, { recursive: true });
-    await withFakes(
-      { AGB_SANDBOX_GATES: undefined, PATH: emptyBinDir, FAKE_HOLLOW_TEST_MODE: 'clean' },
-      async () => {
-        const pre = await prepareProsecutionPrecheck({
-          ticket: { id: 'T-PRE-ENV', title: 'env fwd', scope: ['a.js'] },
-          diff: 'diff --git a/a.js b/a.js\n+1\n',
-          worktree,
-          testCmd: 'npm test',
-          adlcBin: FAKE_ADLC,
-          env: { AGB_HOME_DIR: precheckEnvHome, AGB_SANDBOX_GATES: '0', PATH: process.env.PATH },
-        });
-        assert.equal(pre.hollowTest?.ok, true, pre.hollowTest?.error);
-      },
-    );
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      const outerPathForPrecheck =
+        process.platform === 'linux' ? `${binDir}:${process.env.PATH}` : process.env.PATH;
+      await withFakes(
+        {
+          ...tmpEnv,
+          AGB_SANDBOX_GATES: undefined,
+          AGB_ADLC_BIN: undefined,
+          PATH: outerPathForPrecheck,
+          FAKE_HOLLOW_TEST_MODE: 'clean',
+          FAKE_STATE_DIR: state,
+        },
+        async () => {
+          writeFileSync(join(state, 'hollow-test-invocations'), '');
+          const pre = await prepareProsecutionPrecheck({
+            ticket: { id: 'T-PRE-ENV', title: 'env fwd', scope: ['a.js'] },
+            diff: 'diff --git a/a.js b/a.js\n+1\n',
+            worktree,
+            testCmd: 'npm test',
+            env: {
+              AGB_HOME_DIR: precheckEnvHome,
+              AGB_ADLC_BIN: FAKE_ADLC,
+              AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            },
+          });
+          assert.equal(pre.hollowTest?.ok, true, pre.hollowTest?.error);
+        },
+      );
+      const preHtLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+      const expectedPreRo = join(realpathSync(precheckEnvHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+      assert.ok(
+        preHtLog.includes(expectedPreRo),
+        `prepareProsecutionPrecheck -> runHollowTest must honor partial opts.env.AGB_HOME_DIR (${expectedPreRo}), got: ${preHtLog}`,
+      );
+    }
   } finally {
     rmSync(worktree, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });

@@ -114,6 +114,43 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
     assert.equal(cleanPass.ok, true);
     assert.deepEqual(cleanPass.changedPaths, ['src/ok.mjs']);
     assert.equal(cleanPass.stages.gates.ok, true);
+
+    // 9. Partial opts.env merges with process.env across checkRailsGuard, runGates, hollow-test, and recordGate
+    const fakeAdlc = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
+    const fakeGtState = mkdtempSync(join(tmpdir(), 'agb-gt-state-'));
+    const baseBeforeCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+    execFileSync('git', ['add', 'src/ok.mjs'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'commit in-scope change'], { cwd: repo });
+    const savedSbx = process.env.AGB_SANDBOX_GATES;
+    const savedAdlcBin = process.env.AGB_ADLC_BIN;
+    process.env.AGB_SANDBOX_GATES = '0';
+    delete process.env.AGB_ADLC_BIN;
+    try {
+      const partialGatePass = await runGateTicket(repo, 'T-GT-1', {
+        base: baseBeforeCommit,
+        worktree: repo,
+        autocommit: true,
+        testCmd: 'node -e "process.exit(process.env.CUSTOM_GT_PARTIAL_TOKEN === \'gt-ok\' ? 0 : 1)"',
+        skipHollow: false,
+        skipBrowser: true,
+        recordManifest: true,
+        env: {
+          CUSTOM_GT_PARTIAL_TOKEN: 'gt-ok',
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_HOLLOW_TEST_MODE: 'clean',
+          FAKE_STATE_DIR: fakeGtState,
+        },
+      });
+      assert.equal(partialGatePass.ok, true, JSON.stringify(partialGatePass));
+      assert.equal(partialGatePass.stages.hollowTest?.ok, true);
+      assert.ok(partialGatePass.stages.manifest.every((m) => m.ok === true));
+    } finally {
+      if (savedSbx === undefined) delete process.env.AGB_SANDBOX_GATES;
+      else process.env.AGB_SANDBOX_GATES = savedSbx;
+      if (savedAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedAdlcBin;
+      rmSync(fakeGtState, { recursive: true, force: true });
+    }
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

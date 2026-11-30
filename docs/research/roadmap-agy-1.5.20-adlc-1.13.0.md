@@ -178,13 +178,15 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "test/builder-stream-json.test.mjs",
         "test/cache-stable-charters.test.mjs",
         "test/control-ipc.test.mjs",
+        "test/gate-ticket-and-prompt-only.test.mjs",
         "test/handoff-and-plan-delta.test.mjs",
         "test/holdout.test.mjs",
         "test/pools.test.mjs",
         "test/prosecute.test.mjs",
         "test/scheduler-consensus-fix.test.mjs",
         "test/scheduler-warm-resume.test.mjs",
-        "test/scheduler.test.mjs"
+        "test/scheduler.test.mjs",
+        "test/security.test.mjs"
       ],
       "rails": [
         "lib/lock.mjs",

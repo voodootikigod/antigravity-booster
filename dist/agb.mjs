@@ -19254,16 +19254,18 @@ async function runAdlcTool({
   maxBuffer = 10 * 1024 * 1024,
   adlcBin,
   repo,
-  wrapCommand = null
+  wrapCommand = null,
+  env = process.env
 } = {}) {
-  const childEnv2 = tool === "consensus-fix" || tool === "review-calibration" ? scrubLlmAdlcEnv(process.env) : scrubDeterministicAdlcEnv(process.env);
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  const childEnv2 = tool === "consensus-fix" || tool === "review-calibration" ? scrubLlmAdlcEnv(effectiveEnv) : scrubDeterministicAdlcEnv(effectiveEnv);
   let res;
   try {
     res = await execFileAuthenticatedAdlc(
       adlcBin,
       [tool, ...args],
       { cwd, timeout: timeoutMs, maxBuffer, env: childEnv2 },
-      { repo: repo ?? cwd, wrapCommand }
+      { repo: repo ?? cwd, env: effectiveEnv, wrapCommand }
     );
   } catch (err) {
     if (err?.stdout && !err.killed && !err.signal && Number.isInteger(err.code)) {
@@ -22445,11 +22447,12 @@ function isHoldoutSandboxAvailableForPlatform(env, plat) {
   return false;
 }
 function buildMinimalHoldoutEnv(candidateRoot, env = process.env) {
+  const src = env ?? process.env;
   const out = {
-    PATH: env.PATH || process.env.PATH || "/usr/bin:/bin",
-    HOME: env.HOME || process.env.HOME || homedir11(),
-    LANG: env.LANG || "C.UTF-8",
-    TMPDIR: env.TMPDIR || tmpdir9(),
+    PATH: src.PATH || process.env.PATH || "/usr/bin:/bin",
+    HOME: src.HOME || process.env.HOME || homedir11(),
+    LANG: src.LANG || process.env.LANG || "C.UTF-8",
+    TMPDIR: src.TMPDIR || process.env.TMPDIR || tmpdir9(),
     AGB_CANDIDATE_ROOT: candidateRoot
   };
   return out;
@@ -22672,7 +22675,7 @@ async function runHoldoutScenarios(holdoutFiles = [], {
         cmdArgs = [...bwrapArgs, "--", process.execPath, ...nodeArgs];
       }
     }
-    const baseChildEnv = buildMinimalHoldoutEnv(realCandidate, env);
+    const baseChildEnv = buildMinimalHoldoutEnv(realCandidate, effectiveEnv);
     if (isolatedTmpDir) {
       baseChildEnv.TMPDIR = isolatedTmpDir;
     }
@@ -22901,9 +22904,10 @@ function resolveExternalGitDirsForGate(realCwd) {
 }
 function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombstoneProcessEnv = false } = {}) {
   const isTrustedKey = (k) => k.toUpperCase() !== "AGB_HOLDOUT_DIR" && trustedEnvKeys instanceof Set && trustedEnvKeys.has(k);
+  const isLoaderKey = (k) => /^(?:NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z0-9_]*)$/i.test(k);
   const copy = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (isSensitiveGateEnvKey(k) && !isTrustedKey(k)) {
+    if (isSensitiveGateEnvKey(k) && (!isTrustedKey(k) || isLoaderKey(k))) {
       if (tombstoneProcessEnv) copy[k] = void 0;
       continue;
     }
@@ -24373,18 +24377,24 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
     }
   }
 }
-async function recordGate({ repo, gateName, ticketId, data, adlcBin }) {
+async function recordGate({ repo, gateName, ticketId, data, adlcBin, env = process.env }) {
   const args = ["gate-manifest", "record", gateName, "--ticket", ticketId];
   if (data !== void 0) args.push("--data", JSON.stringify(data));
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
   try {
-    await execFileAuthenticatedAdlc(adlcBin, args, { cwd: repo, timeout: GATE_MANIFEST_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024 }, { repo });
+    await execFileAuthenticatedAdlc(
+      adlcBin,
+      args,
+      { cwd: repo, timeout: GATE_MANIFEST_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024, env: effectiveEnv },
+      { repo, env: effectiveEnv }
+    );
     return { ok: true };
   } catch (err) {
     console.warn(`[agb] advisory audit gate ${gateName} degraded for ${ticketId}: ${err.message}`);
     return { ok: false, error: err.message };
   }
 }
-async function checkRailsGuard({ worktree, base, rails, adlcBin }) {
+async function checkRailsGuard({ worktree, base, rails, adlcBin, env = process.env }) {
   const args = ["--base", base, "--json"];
   for (const r of rails) args.push("--rails", r);
   const res = await runAdlcTool({
@@ -24393,7 +24403,8 @@ async function checkRailsGuard({ worktree, base, rails, adlcBin }) {
     cwd: worktree,
     timeoutMs: RAILS_GUARD_TIMEOUT_MS,
     adlcBin,
-    repo: worktree
+    repo: worktree,
+    env
   });
   if (!res.ok) {
     if (res.exitCode === 0 && res.unparseable) {
@@ -25243,7 +25254,8 @@ async function runHollowTest({
       cwd: worktree,
       timeoutMs: HOLLOW_TEST_TIMEOUT_MS,
       adlcBin,
-      repo: worktree
+      repo: worktree,
+      env: effectiveEnv
     });
     if (!res.ok || res.exitCode !== 0 && res.exitCode !== 2) {
       return { ok: false, error: res.error || `hollow-test exited with code ${res.exitCode}` };
@@ -31267,12 +31279,13 @@ async function runInteractiveRescue(repo, ticketId, options = {}) {
       if (Array.isArray(resolvedGate?.twins) && resolvedGate.twins.length > 0) {
         const useSbx = gateSandboxEnabled(process.env);
         rescueTwinHandle = await startDigitalTwins(resolvedGate.twins);
+        const twinGateEnv = buildTwinGateEnv(baseGateEnv, rescueTwinHandle, { sandboxed: useSbx });
         gateRunOpts = {
           sandbox: true,
-          env: buildTwinGateEnv(baseGateEnv, rescueTwinHandle, { sandboxed: useSbx }),
+          env: twinGateEnv,
           trustedEnvKeys: /* @__PURE__ */ new Set([
             ...Object.keys(rescueTwinHandle.env ?? {}),
-            ...useSbx ? ["NODE_OPTIONS"] : []
+            ...useSbx && twinGateEnv.NODE_OPTIONS ? ["NODE_OPTIONS"] : []
           ])
         };
         effectiveHollowTestCmd = wrapTestCmdWithTwinEnv(resolvedGate?.test, rescueTwinHandle, {
@@ -38192,7 +38205,7 @@ Fix: ${agyCheck.fix}`);
         const gateEnv = activeTwinHandle ? buildTwinGateEnv(baseGateEnv, activeTwinHandle, { sandboxed: isSandboxedGate }) : baseGateEnv;
         const trustedEnvKeys = activeTwinHandle ? /* @__PURE__ */ new Set([
           ...Object.keys(activeTwinHandle.env ?? {}),
-          ...isSandboxedGate ? ["NODE_OPTIONS"] : []
+          ...isSandboxedGate && gateEnv.NODE_OPTIONS ? ["NODE_OPTIONS"] : []
         ]) : null;
         const results = [];
         for (const [name, cmd2] of Object.entries(gatesObj ?? {})) {
@@ -43266,13 +43279,14 @@ async function runGateTicket(repo, ticketId, opts = {}) {
     manifest: []
   };
   const effectiveRails = [.../* @__PURE__ */ new Set([...ticket.rails ?? [], ...railUnion.rails ?? []])];
-  const scopeRes = autocommit ? verifyScopeAndAntiNoOp(realRepo, candidateDir, baseRefSha, { ...ticket, rails: effectiveRails }) : verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, effectiveRails);
+  const rawScopeRes = autocommit ? verifyScopeAndAntiNoOp(realRepo, candidateDir, baseRefSha, { ...ticket, rails: effectiveRails }) : verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, effectiveRails);
+  const scopeRes = rawScopeRes.ok ? { ...rawScopeRes, changedPaths: rawScopeRes.changedPaths ?? rawScopeRes.changedFiles ?? [] } : rawScopeRes;
   stages.scopeVerify = scopeRes;
   if (!scopeRes.ok) {
     return { ok: false, ticketId, baseRefSha, kind: scopeRes.kind, error: scopeRes.error, stages };
   }
   if (effectiveRails.length > 0) {
-    const rgRes = await checkRailsGuard({ worktree: candidateDir, base: baseRefSha, rails: effectiveRails, adlcBin });
+    const rgRes = await checkRailsGuard({ worktree: candidateDir, base: baseRefSha, rails: effectiveRails, adlcBin, env: effectiveEnv });
     stages.railsGuard = rgRes;
     if (rgRes.violations.length > 0) {
       return {
@@ -43354,7 +43368,8 @@ async function runGateTicket(repo, ticketId, opts = {}) {
       cwd: candidateDir,
       timeoutMs: HOLLOW_TEST_TIMEOUT_MS2,
       adlcBin,
-      repo: realRepo
+      repo: realRepo,
+      env: effectiveEnv
     });
     stages.hollowTest = { ok: hollowRes.ok && hollowRes.exitCode === 0, exitCode: hollowRes.exitCode, parsed: hollowRes.parsed ?? null };
     if (!hollowRes.ok || hollowRes.exitCode !== 0) {
@@ -43373,8 +43388,8 @@ async function runGateTicket(repo, ticketId, opts = {}) {
     stages.hollowTest = { skipped: true, reason: skipHollow ? "skipHollow" : !statusClean ? "uncommitted_changes" : "no_committed_source_diff" };
   }
   if (recordManifest) {
-    stages.manifest.push(await recordGate({ repo: realRepo, gateName: "rails-guard", ticketId, data: { ok: true, base: baseRefSha }, adlcBin }));
-    stages.manifest.push(await recordGate({ repo: realRepo, gateName: "tests", ticketId, data: { ok: true, changedFiles: scopeRes.changedPaths.length }, adlcBin }));
+    stages.manifest.push(await recordGate({ repo: realRepo, gateName: "rails-guard", ticketId, data: { ok: true, base: baseRefSha }, adlcBin, env: effectiveEnv }));
+    stages.manifest.push(await recordGate({ repo: realRepo, gateName: "tests", ticketId, data: { ok: true, changedFiles: scopeRes.changedPaths.length }, adlcBin, env: effectiveEnv }));
     if (stages.browserGate && !stages.browserGate.skipped) {
       stages.manifest.push(
         await recordGate({
@@ -43382,12 +43397,13 @@ async function runGateTicket(repo, ticketId, opts = {}) {
           gateName: "browser-gate",
           ticketId,
           data: { ok: true, enforced: Boolean(stages.browserGate.enforced), routes: (stages.browserGate.routes ?? []).length },
-          adlcBin
+          adlcBin,
+          env: effectiveEnv
         })
       );
     }
     if (stages.hollowTest && !stages.hollowTest.skipped) {
-      stages.manifest.push(await recordGate({ repo: realRepo, gateName: "hollow-test", ticketId, data: { ok: true }, adlcBin }));
+      stages.manifest.push(await recordGate({ repo: realRepo, gateName: "hollow-test", ticketId, data: { ok: true }, adlcBin, env: effectiveEnv }));
     }
   }
   return {
