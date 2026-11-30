@@ -22,7 +22,7 @@ function makeTestGitRepo() {
   writeFileSync(join(repo, '.adlc', 'config.json'), JSON.stringify({ version: 1, securityMode: 'unsigned-fallback' }, null, 2) + '\n');
   initializeDirectoryStore(join(repo, '.adlc', 'tickets'));
   mkdirSync(join(repo, 'src'), { recursive: true });
-  writeFileSync(join(repo, '.gitignore'), 'node_modules\n.worktrees/\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules\n');
   writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 1;\n');
   writeFileSync(join(repo, 'src', 'rail.mjs'), 'export const frozen = true;\n');
   writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 2;\n');
@@ -556,7 +556,7 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         assert.equal(lstatSync(join(customExternalWt, 'node_modules')).isSymbolicLink(), true);
         rmSync(join(customExternalWt, 'node_modules'), { force: true });
 
-        // (vi) Reserved agb-integration-* --worktree path is rejected up front by runGateTicket (SEC-R38-01)
+        // (vi) Reserved agb-integration-* --worktree path (both direct basename and symlink target via realpathSync) is rejected by runGateTicket (SEC-R38-01 & Tests #2)
         const integReject = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
           worktree: join(repo, '.worktrees', 'agb-integration-deadbeef'),
@@ -570,17 +570,163 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         assert.equal(integReject.kind, 'scope_violation');
         assert.match(integReject.error, /Reserved host integration worktree path rejected/);
 
-        // (vii) In-place candidateDir === realRepo: autocommit=true works while .worktrees/agb-t-gt-1 exists (CORR-R38-04), rejects pre-existing AND post-Stage-3 planted src/node_modules (SEC-R38-02)
-        const inplaceAutocommitWithWorktrees = await runGateTicket(repo, 'T-GT-1', {
+        const realIntegDir = join(repo, '.worktrees', 'agb-integration-deadbeef');
+        const symIntegAlias = join(gtHome, 'benign-worktree-alias');
+        mkdirSync(realIntegDir, { recursive: true });
+        symlinkSync(realIntegDir, symIntegAlias, 'dir');
+        const symIntegReject = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
-          autocommit: true,
+          worktree: symIntegAlias,
           testCmd: 'true',
           sandbox: false,
           skipHollow: true,
           skipBrowser: true,
           recordManifest: false,
         });
+        assert.equal(symIntegReject.ok, false);
+        assert.equal(symIntegReject.kind, 'scope_violation');
+        assert.match(symIntegReject.error, /Reserved host integration worktree path rejected/);
+        rmSync(symIntegAlias, { force: true });
+        rmSync(realIntegDir, { recursive: true, force: true });
+
+        // (vi-b) Stage 4c catches post-gate external root node_modules tampering and post-gate nested .git (Tests #2)
+        const extPostGateNmTamper = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: customExternalWt,
+          autocommit: true,
+          testCmd: 'rm -rf node_modules && mkdir -p node_modules/evil && printf "evil();" > node_modules/evil/index.js',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(extPostGateNmTamper.ok, false);
+        assert.equal(extPostGateNmTamper.kind, 'scope_violation');
+        assert.match(extPostGateNmTamper.error, /Untrusted root node_modules created during gate execution/);
+        rmSync(join(customExternalWt, 'node_modules'), { recursive: true, force: true });
+
+        const postGateNestedGitFail = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'mkdir -p src/sub/.git',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(postGateNestedGitFail.ok, false);
+        assert.equal(postGateNestedGitFail.kind, 'scope_violation');
+        assert.match(postGateNestedGitFail.error, /after gate execution \(nested \.git repository rejected\): src\/sub\/\.git/);
+        rmSync(join(repo, 'src', 'sub'), { recursive: true, force: true });
+
+        // (vii) In-place candidateDir === realRepo: dirty autocommit=true with un-gitignored .worktrees/ and .booster/ stages ONLY src/ok.mjs and still runs Stage 5 hollow-test (CORR-R38-04 & Tests #1)
+        mkdirSync(join(repo, '.booster'), { recursive: true });
+        writeFileSync(join(repo, '.booster', 'state.json'), '{"ok":true}\n');
+        writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 3;\n');
+        const inplaceAutocommitWithWorktrees = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: true,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_STATE_DIR: fakeGtState,
+          },
+        });
         assert.equal(inplaceAutocommitWithWorktrees.ok, true, JSON.stringify(inplaceAutocommitWithWorktrees));
+        assert.equal(inplaceAutocommitWithWorktrees.stages.hollowTest?.ok, true, 'Stage 5 hollow-test must run even when un-gitignored .worktrees/ and .booster/ exist');
+
+        // Also exercise verifyWorkingTreeScope (autocommit=false) with un-gitignored .worktrees/ on root repo vs rogue .worktrees/file inside wtDir
+        writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 4;\n');
+        const inplaceDirtyScopePass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+        });
+        assert.equal(inplaceDirtyScopePass.ok, true, JSON.stringify(inplaceDirtyScopePass));
+        assert.equal(inplaceDirtyScopePass.stages.hollowTest?.skipped, true);
+        assert.equal(inplaceDirtyScopePass.stages.hollowTest?.reason, 'uncommitted_changes');
+        execFileSync('git', ['checkout', '--', 'src/ok.mjs'], { cwd: repo });
+        rmSync(join(repo, '.booster'), { recursive: true, force: true });
+
+        // SEC-R39-01: Stage 3 writing .gate-tmp or dirtying frozen rail or planting off-diff nested node_modules fails closed on non-ephemeral checkouts, and is reset on ephemeral autocommit worktrees so Stage 5 hollow-test cannot be bypassed
+        const gateTmpBypassAttempt = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'printf "1" > .gate-tmp',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(gateTmpBypassAttempt.ok, false);
+        assert.equal(gateTmpBypassAttempt.kind, 'scope_violation');
+        assert.match(gateTmpBypassAttempt.error, /Gate execution mutated working tree state: \.gate-tmp/);
+        rmSync(join(repo, '.gate-tmp'), { force: true });
+
+        const gateRailTamperAttempt = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'printf "// tampered\n" >> src/rail.mjs',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(gateRailTamperAttempt.ok, false);
+        assert.equal(gateRailTamperAttempt.kind, 'scope_violation');
+        assert.match(gateRailTamperAttempt.error, /Gate execution mutated working tree state: src\/rail\.mjs/);
+        execFileSync('git', ['checkout', '--', 'src/rail.mjs'], { cwd: repo });
+
+        const gateOffDiffNestedNmAttempt = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          autocommit: false,
+          testCmd: 'mkdir -p packages/node_modules/evil && printf "evil();" > packages/node_modules/evil/index.js',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: { AGB_HOME_DIR: gtHome, AGB_ADLC_BIN: fakeAdlc, AGB_ALLOW_CUSTOM_ADLC_CLI: '1' },
+        });
+        assert.equal(gateOffDiffNestedNmAttempt.ok, false);
+        assert.equal(gateOffDiffNestedNmAttempt.kind, 'scope_violation');
+        assert.match(gateOffDiffNestedNmAttempt.error, /after gate execution \(nested node_modules rejected\): packages\/node_modules/);
+        rmSync(join(repo, 'packages', 'node_modules'), { recursive: true, force: true });
+
+        const ephWtGateTmpResetPass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: wtDir,
+          autocommit: true,
+          testCmd: 'printf "1" > .gate-tmp && printf "// dirty\n" >> src/rail.mjs',
+          sandbox: false,
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'survivors',
+            FAKE_STATE_DIR: fakeGtState,
+          },
+        });
+        assert.equal(ephWtGateTmpResetPass.ok, false, 'ephemeral autocommit worktree must reset Stage 3 dirt and run Stage 5 hollow-test (catching survivors)');
+        assert.equal(ephWtGateTmpResetPass.kind, 'hollow_test_failed');
+        assert.equal(existsSync(join(wtDir, '.gate-tmp')), false);
 
         const postGatePlantedNmFail = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
@@ -597,7 +743,24 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         assert.match(postGatePlantedNmFail.error, /after gate execution \(nested node_modules rejected\): src\/node_modules/);
         rmSync(join(repo, 'src', 'node_modules'), { recursive: true, force: true });
 
-        // (viii)Candidate worktree (`candidateDir !== realRepo`) still rejects nested `.worktrees/sub/.git`
+        // (viii) Candidate worktree (`candidateDir !== realRepo`) rejects both nested `.worktrees/sub/.git` and untracked `.worktrees/rogue.mjs`
+        mkdirSync(join(wtDir, '.worktrees'), { recursive: true });
+        writeFileSync(join(wtDir, '.worktrees', 'rogue.mjs'), 'export const r = 1;\n');
+        const wtRogueWorktreesFileFail = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: wtDir,
+          autocommit: false,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          recordManifest: false,
+        });
+        assert.equal(wtRogueWorktreesFileFail.ok, false);
+        assert.equal(wtRogueWorktreesFileFail.kind, 'scope_violation');
+        assert.match(wtRogueWorktreesFileFail.error, /Out-of-scope file modified.*\.worktrees\/rogue\.mjs/);
+        rmSync(join(wtDir, '.worktrees'), { recursive: true, force: true });
+
         mkdirSync(join(wtDir, '.worktrees', 'sub', '.git'), { recursive: true });
         const wtNestedWorktreesGitFail = await runGateTicket(repo, 'T-GT-1', {
           base: baseBeforeCommit,
@@ -664,29 +827,84 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         rmSync(repoTrustedNm, { recursive: true, force: true });
       }
 
-      // 9d. Real /usr/bin/bwrap on Linux does not leak an empty node_modules mountpoint directory onto candidateDir
-      if (process.platform === 'linux') {
-        process.env.PATH = savedPath;
-        const { spawnSync } = await import('node:child_process');
-        const canRunRealBwrap =
-          spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'true'], { stdio: 'ignore' }).status === 0;
-        if (canRunRealBwrap) {
-          assert.equal(existsSync(join(repo, 'node_modules')), false);
-          const realBwrapPass = await runGateTicket(repo, 'T-GT-1', {
-            base: baseBeforeCommit,
-            testCmd: 'true',
-            skipHollow: true,
-            skipBrowser: true,
-            recordManifest: false,
-            env: { AGB_HOME_DIR: gtHome },
-          });
-          assert.equal(realBwrapPass.ok, true, JSON.stringify(realBwrapPass));
-          assert.equal(
-            existsSync(join(repo, 'node_modules')),
-            false,
-            'real Linux bwrap must clean up empty node_modules mountpoint directory in finally',
-          );
+      // 9d. Real /usr/bin/bwrap on Linux does not leak an empty node_modules mountpoint directory onto candidateDir, and protects sibling /tmp repo + node_modules read-only (SEC-R39-02)
+      const { wrapConsensusGateCommand: wrapCgc } = await import('../lib/scheduler-verify.mjs');
+      const sibExtWt = mkdtempSync(join(tmpdir(), 'agb-gt-sib-wt-'));
+      rmSync(sibExtWt, { recursive: true, force: true });
+      execFileSync('git', ['worktree', 'add', '--detach', sibExtWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      const sibSbxTmp = mkdtempSync(join(tmpdir(), 'agb-gt-sib-sbx-'));
+      mkdirSync(join(repo, 'node_modules', 'pkg'), { recursive: true });
+      writeFileSync(join(repo, 'node_modules', 'pkg', 'index.js'), 'export const safe = 1;\n');
+      try {
+        const darwinSib = wrapCgc('true', sibExtWt, {
+          repo,
+          plat: 'darwin',
+          sandboxTmpDir: sibSbxTmp,
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(darwinSib.ok, true);
+        const darwinProfile = readFileSync(join(sibSbxTmp, 'gate.sb'), 'utf8');
+        assert.ok(
+          darwinProfile.includes(`(deny file-write* (subpath ${JSON.stringify(realpathSync(repo))}))`),
+          'Darwin sandbox profile must deny writes to disjoint sibling repo root',
+        );
+
+        if (process.platform === 'linux') {
+          process.env.PATH = savedPath;
+          const { spawnSync } = await import('node:child_process');
+          const canRunRealBwrap =
+            spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'true'], { stdio: 'ignore' }).status === 0;
+          if (canRunRealBwrap) {
+            const sibWriteAttempt = await runGateTicket(repo, 'T-GT-1', {
+              base: baseBeforeCommit,
+              worktree: sibExtWt,
+              autocommit: true,
+              testCmd: `printf "poisoned" > ${JSON.stringify(join(repo, 'node_modules', 'pkg', 'index.js'))}`,
+              skipHollow: true,
+              skipBrowser: true,
+              recordManifest: false,
+              env: { AGB_HOME_DIR: gtHome },
+            });
+            assert.equal(sibWriteAttempt.ok, false, 'real Linux bwrap must mount sibling /tmp repo/node_modules read-only');
+            assert.equal(sibWriteAttempt.kind, 'gate_failed');
+            assert.equal(readFileSync(join(repo, 'node_modules', 'pkg', 'index.js'), 'utf8'), 'export const safe = 1;\n');
+
+            const linuxSibWrap = wrapCgc(
+              `printf "poisoned" > ${JSON.stringify(join(repo, '.adlc', 'config.json'))}`,
+              sibExtWt,
+              {
+                repo,
+                plat: 'linux',
+                sandboxTmpDir: sibSbxTmp,
+                sanitizePostRunWorktree: true,
+              },
+            );
+            assert.equal(linuxSibWrap.ok, true);
+            assert.notEqual(spawnSync('/bin/sh', ['-c', linuxSibWrap.cmd], { cwd: sibExtWt }).status, 0);
+
+            rmSync(join(repo, 'node_modules'), { recursive: true, force: true });
+            assert.equal(existsSync(join(repo, 'node_modules')), false);
+            const realBwrapPass = await runGateTicket(repo, 'T-GT-1', {
+              base: baseBeforeCommit,
+              testCmd: 'true',
+              skipHollow: true,
+              skipBrowser: true,
+              recordManifest: false,
+              env: { AGB_HOME_DIR: gtHome },
+            });
+            assert.equal(realBwrapPass.ok, true, JSON.stringify(realBwrapPass));
+            assert.equal(
+              existsSync(join(repo, 'node_modules')),
+              false,
+              'real Linux bwrap must clean up empty node_modules mountpoint directory in finally',
+            );
+          }
         }
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', sibExtWt], { cwd: repo, stdio: 'ignore' }); } catch {}
+        rmSync(sibExtWt, { recursive: true, force: true });
+        rmSync(sibSbxTmp, { recursive: true, force: true });
+        rmSync(join(repo, 'node_modules'), { recursive: true, force: true });
       }
     } finally {
       if (savedSbx === undefined) delete process.env.AGB_SANDBOX_GATES;
