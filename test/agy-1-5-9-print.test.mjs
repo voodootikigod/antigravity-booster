@@ -841,6 +841,23 @@ test('prepareBuilderContainment (darwin seatbelt): read- and write-denies <repo>
     assert.ok(sbpl.includes(`(deny file-read* (subpath "${home}/.adlc/live-diff-tmp"))`));
     assert.ok(sbpl.includes(`(deny file-write* (subpath "${home}/.adlc/live-diff-tmp"))`));
     res.cleanup?.();
+
+    // Even when repo is omitted or defaulted to cwd (NdjsonWorkerDaemon default), enclosing <repo>/.booster is denied
+    for (const repoArg of [undefined, cwd]) {
+      const rOmitted = await prepareBuilderContainment({
+        agyBin: FAKE_AGY,
+        args: ['--print', 'hi'],
+        cwd,
+        repo: repoArg,
+        userHome: home,
+        platform: 'darwin',
+        env: { AGB_MOCK_CONTAINMENT_MECHANISM: 'seatbelt' },
+      });
+      assert.equal(rOmitted.ok, true, rOmitted.error);
+      assert.ok(rOmitted.launchArgs[1].includes(`(deny file-read* (subpath "${repo}/.booster"))`));
+      assert.ok(rOmitted.launchArgs[1].includes(`(deny file-write* (subpath "${repo}/.booster"))`));
+      rOmitted.cleanup?.();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

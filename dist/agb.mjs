@@ -14629,22 +14629,28 @@ async function prepareBuilderContainment({
     }
   }
   function resolveCanonicalBuilderRepo(worktreeDir, repo2) {
-    if (repo2 && typeof repo2 === "string") {
+    let realWt = null;
+    if (worktreeDir && typeof worktreeDir === "string") {
       try {
-        return realpathSync7(repo2);
+        realWt = realpathSync7(worktreeDir);
       } catch {
-        return resolve12(repo2);
+        realWt = resolve12(worktreeDir);
       }
     }
-    if (!worktreeDir || typeof worktreeDir !== "string") return null;
-    let realWt;
-    try {
-      realWt = realpathSync7(worktreeDir);
-    } catch {
-      realWt = resolve12(worktreeDir);
+    if (repo2 && typeof repo2 === "string") {
+      let realRepo;
+      try {
+        realRepo = realpathSync7(repo2);
+      } catch {
+        realRepo = resolve12(repo2);
+      }
+      if (!realWt || realRepo !== realWt) return realRepo;
     }
+    if (!realWt) return null;
     const parent = dirname17(realWt);
-    if (basename8(parent) !== ".worktrees") return null;
+    if (basename8(parent) !== ".worktrees") {
+      return repo2 && typeof repo2 === "string" ? realWt : null;
+    }
     const parentSt = lstatSync12(parent, { throwIfNoEntry: false });
     if (!parentSt || parentSt.isSymbolicLink() || !parentSt.isDirectory()) return null;
     return dirname17(parent);
@@ -15414,13 +15420,16 @@ async function prepareBuilderContainment({
         }
         seatbeltHoldoutDenyPaths.add(join25(allowedDir, ".booster"));
         seatbeltHoldoutDenyPaths.add(join25(realAllowedDir, ".booster"));
-        if (effectiveRepoRoot && !/[\r\n\0]/.test(effectiveRepoRoot)) {
-          seatbeltHoldoutDenyPaths.add(join25(resolve12(effectiveRepoRoot), ".booster"));
-          try {
-            if (existsSync23(effectiveRepoRoot)) {
-              seatbeltHoldoutDenyPaths.add(join25(realpathSync7(effectiveRepoRoot), ".booster"));
+        const inferredEnclosingRepo = resolveCanonicalBuilderRepo(allowedDir, repo);
+        for (const rRoot of [effectiveRepoRoot, inferredEnclosingRepo]) {
+          if (rRoot && !/[\r\n\0]/.test(rRoot)) {
+            seatbeltHoldoutDenyPaths.add(join25(resolve12(rRoot), ".booster"));
+            try {
+              if (existsSync23(rRoot)) {
+                seatbeltHoldoutDenyPaths.add(join25(realpathSync7(rRoot), ".booster"));
+              }
+            } catch {
             }
-          } catch {
           }
         }
         if (unbundledSeatbelt && typeof effectiveEnv?.AGB_HOLDOUT_DIR === "string" && effectiveEnv.AGB_HOLDOUT_DIR.trim() && !/[\r\n\0]/.test(effectiveEnv.AGB_HOLDOUT_DIR)) {
@@ -22393,27 +22402,57 @@ async function runHoldoutScenarios(holdoutFiles = [], {
           return twinHandle.instanceDir;
         }
       })()] : [];
+      const realResolvedFiles = resolvedFiles.map((f) => {
+        try {
+          return realpathSync13(f);
+        } catch {
+          return f;
+        }
+      });
+      const enclosingRepo = resolveEnclosingRepoForGate(realCandidate, null);
+      const allMaskDirs = collectHoldoutMaskDirs({ cwd: realCandidate, repo: enclosingRepo, env });
       const roProtectedDirs = [.../* @__PURE__ */ new Set([
         realCandidate,
         ...twinDirs,
-        ...resolvedFiles.map((f) => {
-          try {
-            return realpathSync13(dirname20(f));
-          } catch {
-            return dirname20(f);
-          }
-        })
+        ...realResolvedFiles.map((f) => dirname20(f))
       ])];
       if (plat === "darwin") {
-        const profileFile = join37(sandboxTmp, "holdout.sb");
-        const holdoutDenyRules = roProtectedDirs.map((d) => `(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
+        const realSandboxTmp = (() => {
+          try {
+            return realpathSync13(sandboxTmp);
+          } catch {
+            return resolve21(sandboxTmp);
+          }
+        })();
+        const profileFile = join37(realSandboxTmp, "holdout.sb");
+        const maskRules = allMaskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
+        const allowedHoldoutReads = [];
+        const seenAllowedFiles = /* @__PURE__ */ new Set();
+        const seenMetaDirs = /* @__PURE__ */ new Set();
+        for (const f of [...resolvedFiles, ...realResolvedFiles]) {
+          if (seenAllowedFiles.has(f)) continue;
+          seenAllowedFiles.add(f);
+          allowedHoldoutReads.push(`(allow file-read* (literal ${JSON.stringify(f)}))`);
+          let anc = dirname20(f);
+          while (anc && anc !== "/" && anc !== dirname20(anc)) {
+            if (!seenMetaDirs.has(anc)) {
+              seenMetaDirs.add(anc);
+              allowedHoldoutReads.push(`(allow file-read-metadata (literal ${JSON.stringify(anc)}))`);
+            }
+            anc = dirname20(anc);
+          }
+        }
+        const holdoutDenyRules = [...roProtectedDirs, realSandboxTmp].map((d) => `(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
         const darwinProfile = [
           "(version 1)",
           "(allow default)",
           "(deny network*)",
           "(deny file-write*)",
+          holdoutDenyRules,
           `(allow file-write* (subpath ${JSON.stringify(realScratch)}) (subpath "/dev/null") (subpath "/dev/stdout") (subpath "/dev/stderr") (regex #"^/dev/(null|zero|dtracehelper|tty)"))`,
-          holdoutDenyRules
+          maskRules,
+          ...allowedHoldoutReads
         ].join("\n") + "\n";
         writeFileSync18(profileFile, darwinProfile, { mode: 384 });
         cmdBin = "sandbox-exec";
@@ -22445,9 +22484,23 @@ async function runHoldoutScenarios(holdoutFiles = [], {
           bwrapArgs.push("--bind", realScratch, hostTmp);
         }
         bwrapArgs.push("--bind", realScratch, realScratch);
-        for (const d of roProtectedDirs) {
+        for (const d of [realCandidate, ...twinDirs]) {
           if (existsSync34(d)) {
             bwrapArgs.push("--ro-bind", d, d);
+          }
+        }
+        for (const m of allMaskDirs) {
+          try {
+            const st = lstatOrNull4(m);
+            if (st && !st.isSymbolicLink() && st.isDirectory()) {
+              bwrapArgs.push("--tmpfs", m);
+            }
+          } catch {
+          }
+        }
+        for (const f of /* @__PURE__ */ new Set([...resolvedFiles, ...realResolvedFiles])) {
+          if (existsSync34(f)) {
+            bwrapArgs.push("--ro-bind", f, f);
           }
         }
         cmdBin = "bwrap";
@@ -22612,11 +22665,100 @@ async function verifyHoldoutRedPhase(holdoutFiles = [], {
     failedCount: res.failedCount
   };
 }
-function stripHoldoutEnvVars(env = process.env) {
-  const copy = { ...process.env, ...env || {} };
-  for (const k of Object.keys(copy)) {
-    if (k.toUpperCase() === "AGB_HOLDOUT_DIR") delete copy[k];
+function escapeHoldoutSbplRegex(str) {
+  return String(str).replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
+}
+function resolveEnclosingRepoForGate(realCwd, repo) {
+  if (realCwd && basename10(dirname20(realCwd)) === ".worktrees") {
+    return dirname20(dirname20(realCwd));
   }
+  if (repo && typeof repo === "string") {
+    let realRepo = resolve21(repo);
+    try {
+      if (existsSync34(realRepo)) realRepo = realpathSync13(realRepo);
+    } catch {
+    }
+    if (realCwd && realCwd !== realRepo && realCwd.startsWith(realRepo + sep8)) {
+      return realRepo;
+    }
+  }
+  return null;
+}
+function resolveExternalGitDirsForGate(realCwd) {
+  const dirs = /* @__PURE__ */ new Set();
+  const addExt = (p) => {
+    if (!p) return;
+    try {
+      const rp = realpathSync13(p);
+      if (rp === realCwd || rp.startsWith(realCwd + sep8) || realCwd.startsWith(rp + sep8)) return;
+      if (lstatOrNull4(rp)?.isDirectory()) dirs.add(rp);
+    } catch {
+    }
+  };
+  const dotGit = join37(realCwd, ".git");
+  try {
+    const gst = lstatOrNull4(dotGit);
+    let gitDir = null;
+    if (gst?.isFile()) {
+      const m = readFileSync28(dotGit, "utf8").trim().match(/^gitdir:\s*(.+)$/);
+      if (m) {
+        gitDir = resolve21(realCwd, m[1].trim());
+        addExt(gitDir);
+      }
+    } else if (gst?.isDirectory() && !gst.isSymbolicLink()) {
+      gitDir = dotGit;
+    }
+    if (gitDir) {
+      const commonFile = join37(gitDir, "commondir");
+      if (lstatOrNull4(commonFile)?.isFile()) {
+        addExt(resolve21(gitDir, readFileSync28(commonFile, "utf8").trim()));
+      }
+      const altFile = join37(gitDir, "objects", "info", "alternates");
+      if (lstatOrNull4(altFile)?.isFile()) {
+        for (const rawLine of readFileSync28(altFile, "utf8").split("\n")) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith("#")) continue;
+          const altObj = resolve21(join37(gitDir, "objects"), line);
+          addExt(altObj);
+          if (basename10(altObj) === "objects") addExt(dirname20(altObj));
+        }
+      }
+    }
+  } catch {
+  }
+  return [...dirs];
+}
+function stripHoldoutEnvVars(env = process.env, { trustedEnvKeys = null, tombstoneProcessEnv = false } = {}) {
+  const copy = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() === "AGB_HOLDOUT_DIR" || isSensitiveGateEnvKey(k)) {
+      if (tombstoneProcessEnv) copy[k] = void 0;
+      continue;
+    }
+    copy[k] = v;
+  }
+  if (env && env !== process.env) {
+    for (const [k, v] of Object.entries(env)) {
+      if (v === void 0) {
+        if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) {
+          copy[k] = void 0;
+        } else {
+          delete copy[k];
+        }
+        continue;
+      }
+      if (k.toUpperCase() === "AGB_HOLDOUT_DIR") {
+        if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) copy[k] = void 0;
+        continue;
+      }
+      if (isSensitiveGateEnvKey(k) && !(trustedEnvKeys instanceof Set && trustedEnvKeys.has(k))) {
+        if (tombstoneProcessEnv && Object.prototype.hasOwnProperty.call(process.env, k)) copy[k] = void 0;
+        continue;
+      }
+      copy[k] = v;
+    }
+  }
+  copy.GIT_NO_REPLACE_OBJECTS = "yes";
   return copy;
 }
 function collectHoldoutMaskDirs({
@@ -22636,8 +22778,11 @@ function collectHoldoutMaskDirs({
     }
   };
   const homes = /* @__PURE__ */ new Set([homedir11()]);
-  if (!bundled && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim()) {
+  if (!bundled && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim() && !/[\r\n\0]/.test(env.AGB_HOME_DIR)) {
     homes.add(resolve21(env.AGB_HOME_DIR.trim()));
+  }
+  if (typeof env?.HOME === "string" && env.HOME.trim() && !/[\r\n\0]/.test(env.HOME)) {
+    homes.add(resolve21(env.HOME.trim()));
   }
   for (const h of homes) {
     const geminiDir = join37(h, ".gemini");
@@ -22657,20 +22802,41 @@ function collectHoldoutMaskDirs({
       }
     }
     addWithReal(holdoutPath);
+    addWithReal(join37(h, ".adlc", "live-diff-tmp"));
   }
   if (!bundled && typeof env?.AGB_HOLDOUT_DIR === "string" && env.AGB_HOLDOUT_DIR.trim()) {
     addWithReal(env.AGB_HOLDOUT_DIR.trim());
   }
-  if (cwd) addWithReal(join37(cwd, ".booster"));
-  if (repo) addWithReal(join37(repo, ".booster"));
+  let realCwd = null;
+  if (cwd && typeof cwd === "string") {
+    realCwd = resolve21(cwd);
+    try {
+      if (existsSync34(realCwd)) realCwd = realpathSync13(realCwd);
+    } catch {
+    }
+    addWithReal(join37(cwd, ".booster"));
+  }
+  const effectiveRepo = repo ?? (realCwd ? resolveEnclosingRepoForGate(realCwd, null) : null);
+  if (effectiveRepo) {
+    addWithReal(join37(effectiveRepo, ".booster"));
+    addWithReal(join37(effectiveRepo, ".worktrees", ".agb_home_stash"));
+  }
   return [...dirs];
 }
-async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox = false, repo = null, env = process.env, plat = platform2() } = {}) {
-  const sanitizedEnv = stripHoldoutEnvVars(env);
+async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox = false, repo = null, env = process.env, trustedEnvKeys = null, plat = platform2() } = {}) {
+  const sanitizedEnv = stripHoldoutEnvVars(env, { trustedEnvKeys });
   if (!sandbox || !gateSandboxEnabled(env)) {
-    return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: sanitizedEnv });
+    const runGateEnv = stripHoldoutEnvVars(env, { trustedEnvKeys, tombstoneProcessEnv: true });
+    return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: runGateEnv });
   }
-  const maskDirs = collectHoldoutMaskDirs({ cwd, repo, env });
+  let realCwd = resolve21(cwd);
+  try {
+    if (existsSync34(realCwd)) realCwd = realpathSync13(realCwd);
+  } catch {
+  }
+  const enclosingRepoRoot = resolveEnclosingRepoForGate(realCwd, repo);
+  const extRoDirs = resolveExternalGitDirsForGate(realCwd);
+  const maskDirs = collectHoldoutMaskDirs({ cwd, repo: repo ?? enclosingRepoRoot, env });
   let profileDir = null;
   let emptyRoDir = null;
   let bin = "/bin/sh";
@@ -22678,17 +22844,82 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
   try {
     if (plat === "darwin") {
       profileDir = mkdtempSync7(join37(tmpdir9(), "agb-masked-sbpl-"));
-      const profileFile = join37(profileDir, "gate.sb");
-      const denyLines = maskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))`).join("\n");
+      const realProfileDir = (() => {
+        try {
+          return realpathSync13(profileDir);
+        } catch {
+          return resolve21(profileDir);
+        }
+      })();
+      const profileFile = join37(realProfileDir, "gate.sb");
+      const extraRules = [];
+      if (enclosingRepoRoot) {
+        extraRules.push(`(deny file-write* (subpath ${JSON.stringify(enclosingRepoRoot)}))`);
+        extraRules.push(`(allow file-write* (subpath ${JSON.stringify(realCwd)}))`);
+        extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, ".git"))}))`);
+        extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, "node_modules"))}))`);
+      }
+      const nestedMetaPattern = `^${escapeHoldoutSbplRegex(realCwd)}/([^/]+/)*(\\.[gG][iI][tT]|[gG][iI][tT]~[0-9]+|[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]|[nN][oO][dD][eE]_[mM]~[0-9]+)([ .]*)?(/|$)`;
+      extraRules.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
+      for (const extDir of extRoDirs) {
+        extraRules.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
+      }
+      const profAncestors = /* @__PURE__ */ new Set();
+      for (const pRoot of [realProfileDir, resolve21(profileDir)]) {
+        let curAnc = dirname20(pRoot);
+        while (curAnc && curAnc !== "/" && curAnc !== dirname20(curAnc)) {
+          profAncestors.add(curAnc);
+          curAnc = dirname20(curAnc);
+        }
+      }
+      for (const anc of profAncestors) {
+        extraRules.push(`(deny file-write-unlink (literal ${JSON.stringify(anc)}))`);
+      }
+      extraRules.push(`(deny file-write* (subpath ${JSON.stringify(realProfileDir)}))`);
+      const denyLines = maskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
       writeFileSync18(profileFile, `${sandboxProfile(cwd)}
+${extraRules.join("\n")}
 ${denyLines}
 `, { mode: 384 });
       bin = "sandbox-exec";
       args = ["-f", profileFile, "/bin/sh", "-c", cmd2];
     } else if (plat === "linux") {
       emptyRoDir = mkdtempSync7(join37(tmpdir9(), "agb-masked-ro-"));
+      const realEmptyRoDir = (() => {
+        try {
+          return realpathSync13(emptyRoDir);
+        } catch {
+          return resolve21(emptyRoDir);
+        }
+      })();
       const baseArgs = linuxBwrapArgs(cwd, cmd2, emptyRoDir);
       const dashIdx = baseArgs.lastIndexOf("--");
+      let preDash = baseArgs.slice(0, dashIdx);
+      if (enclosingRepoRoot && existsSync34(enclosingRepoRoot)) {
+        const bindIdx = preDash.findIndex(
+          (tok, idx) => tok === "--bind" && preDash[idx + 1] === realCwd && preDash[idx + 2] === realCwd
+        );
+        if (bindIdx !== -1) {
+          preDash = [
+            ...preDash.slice(0, bindIdx),
+            "--ro-bind",
+            enclosingRepoRoot,
+            enclosingRepoRoot,
+            ...preDash.slice(bindIdx)
+          ];
+        } else {
+          preDash = ["--ro-bind", enclosingRepoRoot, enclosingRepoRoot, ...preDash];
+        }
+      }
+      for (const extDir of extRoDirs) {
+        if (existsSync34(extDir)) {
+          preDash.push("--ro-bind", extDir, extDir);
+        }
+      }
+      if (existsSync34(realEmptyRoDir)) {
+        preDash.push("--ro-bind", realEmptyRoDir, realEmptyRoDir);
+      }
       const maskArgs = [];
       for (const d of maskDirs) {
         try {
@@ -22700,9 +22931,10 @@ ${denyLines}
         }
       }
       bin = "bwrap";
-      args = [...baseArgs.slice(0, dashIdx), ...maskArgs, ...baseArgs.slice(dashIdx)];
+      args = [...preDash, ...maskArgs, ...baseArgs.slice(dashIdx)];
     } else {
-      return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: sanitizedEnv });
+      const runGateEnv = stripHoldoutEnvVars(env, { trustedEnvKeys, tombstoneProcessEnv: true });
+      return runGate(name, cmd2, cwd, { timeoutMs, sandbox, env: runGateEnv });
     }
     const { stdout: stdout2 } = await execFileP3(bin, args, {
       cwd,
@@ -22754,6 +22986,7 @@ var execFileP3, IS_BUNDLED4, SAFE_SEGMENT_RE2, NULL_HOOKS_PATH2, MAX_SYMPTOM_LEN
 var init_holdout = __esm({
   "lib/holdout.mjs"() {
     init_models();
+    init_adlc_tool();
     init_agy();
     init_gates();
     init_twins();
@@ -37669,11 +37902,23 @@ Fix: ${agyCheck.fix}`);
       let ownedTwinHandle = null;
       try {
         const activeTwinHandle = callerTwinHandle ?? (twinsSpec && twinsSpec.length > 0 ? ownedTwinHandle = await startDigitalTwins(twinsSpec) : null);
-        const gateEnv = activeTwinHandle ? buildTwinGateEnv(process.env, activeTwinHandle, { sandboxed: sandbox && gateSandboxEnabled(process.env) }) : process.env;
+        const isSandboxedGate = Boolean(sandbox && gateSandboxEnabled(process.env));
+        const baseGateEnv = scrubDeterministicAdlcEnv(process.env);
+        const gateEnv = activeTwinHandle ? buildTwinGateEnv(baseGateEnv, activeTwinHandle, { sandboxed: isSandboxedGate }) : baseGateEnv;
+        const trustedEnvKeys = activeTwinHandle ? /* @__PURE__ */ new Set([
+          ...Object.keys(activeTwinHandle.env ?? {}),
+          ...isSandboxedGate ? ["NODE_OPTIONS"] : []
+        ]) : null;
         const results = [];
         for (const [name, cmd2] of Object.entries(gatesObj ?? {})) {
           if (!cmd2 || name !== "build" && name !== "test") continue;
-          const r = await runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs, sandbox, repo, env: gateEnv });
+          const r = await runMaskedWorktreeGate(name, cmd2, cwd, {
+            timeoutMs,
+            sandbox,
+            repo,
+            env: gateEnv,
+            trustedEnvKeys
+          });
           results.push(r);
           if (!r.ok) return { ok: false, results };
         }
@@ -37987,7 +38232,8 @@ Fix: ${agyCheck.fix}`);
         if (effectiveProsTestCmd && Array.isArray(gate?.twins) && gate.twins.length > 0) {
           prosTwinHandle = await startDigitalTwins(gate.twins);
           effectiveProsTestCmd = wrapTestCmdWithTwinEnv(effectiveProsTestCmd, prosTwinHandle, {
-            sandboxed: gateSandboxEnabled(process.env)
+            sandboxed: gateSandboxEnabled(process.env),
+            baseEnv: scrubDeterministicAdlcEnv(process.env)
           });
         }
         precheck = await prepareProsecutionPrecheck({
@@ -38168,7 +38414,12 @@ Fix: ${agyCheck.fix}`);
           baselinePkg,
           ticket: ticketForAutofix,
           gate,
-          runSandboxedCmd: (cmd2, cwd) => runMaskedWorktreeGate("autofix", cmd2, cwd, { timeoutMs, sandbox: true, repo })
+          runSandboxedCmd: (cmd2, cwd) => runMaskedWorktreeGate("autofix", cmd2, cwd, {
+            timeoutMs,
+            sandbox: true,
+            repo,
+            env: scrubDeterministicAdlcEnv(process.env)
+          })
         });
       } finally {
         if (materialized) removeMaterializedNodeModules(worktree);
@@ -38988,7 +39239,8 @@ ${JSON.stringify(blocking, null, 2)}`;
                           if (cfTestCmd && Array.isArray(gate?.twins) && gate.twins.length > 0) {
                             cfTwinHandle = await startDigitalTwins(gate.twins);
                             cfTestCmd = wrapTestCmdWithTwinEnv(cfTestCmd, cfTwinHandle, {
-                              sandboxed: gateSandboxEnabled(process.env)
+                              sandboxed: gateSandboxEnabled(process.env),
+                              baseEnv: scrubDeterministicAdlcEnv(process.env)
                             });
                           }
                           cf = await runConsensusFix({ worktree, testCmd: cfTestCmd, railsCmd: gate?.build, files: changed, rails: cfRails, adlcBin: runAdlcBin });
@@ -39461,7 +39713,8 @@ ${postDarkCheck.error}`);
               if (Array.isArray(gate?.twins) && gate.twins.length > 0) {
                 htTwinHandle = await startDigitalTwins(gate.twins);
                 baseTestCmd = wrapTestCmdWithTwinEnv(baseTestCmd, htTwinHandle, {
-                  sandboxed: gateSandboxEnabled(process.env)
+                  sandboxed: gateSandboxEnabled(process.env),
+                  baseEnv: scrubDeterministicAdlcEnv(process.env)
                 });
               }
               cleanupAdlcInflightAndRestoreHead(integrationPath, { resetTrackedHead: true });

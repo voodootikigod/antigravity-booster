@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { gateSandboxAvailable } from '../lib/gates.mjs';
 import {
   shouldRunHoldoutScenarios,
   selectOppositeHoldoutPool,
@@ -17,6 +18,7 @@ import {
   sanitizeHoldoutFailureOutput,
   verifyHoldoutRedPhase,
   runHoldoutScenarios,
+  collectHoldoutMaskDirs,
   runMaskedWorktreeGate,
 } from '../lib/holdout.mjs';
 
@@ -402,14 +404,139 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
     assert.equal(silentFail.failedCount, 1);
     assert.match(silentFail.summary, /Sealed holdout verification failed/);
 
-    // 10. runMaskedWorktreeGate strips AGB_HOLDOUT_DIR and masks holdouts inside OS sandbox (SEC-W4-R2-01)
+    // 10. runMaskedWorktreeGate strips AGB_HOLDOUT_DIR + host secrets while preserving trustedEnvKeys, and masks .booster / holdouts / .agb_home_stash / live-diff-tmp inside OS sandbox
     const gateCheck = await runMaskedWorktreeGate(
       'test',
-      `${JSON.stringify(process.execPath)} -e "if (process.env.AGB_HOLDOUT_DIR) process.exit(1)"`,
+      `${JSON.stringify(process.execPath)} -e "if (process.env.AGB_HOLDOUT_DIR || process.env.ADLC_ADMIN_KEY || process.env.OPENAI_API_KEY || process.env.NODE_OPTIONS || process.env.CATALOG_URL !== 'http://127.0.0.1:19999') process.exit(1)"`,
       candWt,
-      { sandbox: false, repo: rootRepo, env: { ...envUnsandboxedInContainer, AGB_HOLDOUT_DIR: holdoutRoot } }
+      {
+        sandbox: false,
+        repo: rootRepo,
+        trustedEnvKeys: new Set(['CATALOG_URL']),
+        env: {
+          ...envUnsandboxedInContainer,
+          AGB_HOLDOUT_DIR: holdoutRoot,
+          ADLC_ADMIN_KEY: 'secret-admin-key',
+          OPENAI_API_KEY: 'sk-secret',
+          NODE_OPTIONS: '--require=/tmp/evil.js',
+          CATALOG_URL: 'http://127.0.0.1:19999',
+        },
+      }
     );
-    assert.equal(gateCheck.ok, true, 'AGB_HOLDOUT_DIR must be stripped from worktree gate env');
+    assert.equal(gateCheck.ok, true, `host secrets must be stripped while trustedEnvKeys survive: ${gateCheck.output}`);
+
+    const encRepo = realpathSync(mkdtempSync(join(tmpdir(), 'agb-r28-holdout-enc-')));
+    const encHome = join(encRepo, 'fake-home');
+    const encWt = join(encRepo, '.worktrees', 'agb-t1');
+    const encGitDb = join(encRepo, '.worktrees', '.attempt_git', 'agb-t1');
+    try {
+      mkdirSync(join(encRepo, '.git', 'objects'), { recursive: true });
+      writeFileSync(join(encRepo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n');
+      mkdirSync(join(encRepo, '.booster'), { recursive: true });
+      writeFileSync(join(encRepo, '.booster', 'control.json'), '{"token":"secret-ipc-token"}\n');
+      mkdirSync(join(encRepo, '.worktrees', '.agb_home_stash', 'agb-t1'), { recursive: true });
+      writeFileSync(join(encRepo, '.worktrees', '.agb_home_stash', 'agb-t1', 'conv.json'), '{"id":"c1"}\n');
+      mkdirSync(join(encHome, '.adlc', 'live-diff-tmp'), { recursive: true });
+      mkdirSync(join(encGitDb, 'objects', 'info'), { recursive: true });
+      writeFileSync(join(encGitDb, 'config'), '[core]\n\tbare = false\n');
+      writeFileSync(join(encGitDb, 'objects', 'info', 'alternates'), '../../../../.git/objects\n');
+      mkdirSync(encWt, { recursive: true });
+      writeFileSync(join(encWt, '.git'), `gitdir: ${encGitDb}\n`);
+
+      const masks = collectHoldoutMaskDirs({ cwd: encWt, env: { HOME: encHome, AGB_HOLDOUT_DIR: holdoutRoot } });
+      assert.ok(masks.includes(join(encRepo, '.booster')), 'enclosing <repo>/.booster inferred when repo omitted');
+      assert.ok(masks.includes(join(encRepo, '.worktrees', '.agb_home_stash')), 'enclosing .agb_home_stash masked');
+      assert.ok(masks.includes(join(encHome, '.adlc', 'live-diff-tmp')), 'HOME/.adlc/live-diff-tmp masked');
+
+      if (gateSandboxAvailable(process.env)) {
+        const sbxGate = await runMaskedWorktreeGate(
+          'test',
+          `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs");if(fs.existsSync("../../.booster/control.json")||fs.existsSync("../../.worktrees/.agb_home_stash/agb-t1/conv.json"))process.exit(21);let roOk=false;try{fs.writeFileSync("../../.git/config","pwn\\n");}catch(e){roOk=true;}if(!roOk)process.exit(22);let extRo=false;try{fs.writeFileSync("../../.worktrees/.attempt_git/agb-t1/config","pwn\\n");}catch(e){extRo=true;}if(!extRo)process.exit(23);fs.writeFileSync("wt-ok.txt","ok\\n");'`,
+          encWt,
+          { sandbox: true, repo: encRepo, env: { ...process.env, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot } }
+        );
+        assert.equal(sbxGate.ok, true, `runMaskedWorktreeGate sandbox must mask .booster/.agb_home_stash and write-lock enclosing repo/.git: ${sbxGate.output}`);
+
+        const t2Holdout = stageHoldoutScenarios({
+          repo: encRepo,
+          runId: 'run-r28',
+          ticketId: 'T2',
+          scenarios: ['import { test } from "node:test";\ntest("Scenario: sibling secret", () => {});\n'],
+          holdoutRoot,
+        });
+        assert.equal(t2Holdout.ok, true);
+        const checkSiblingBlocked = stageHoldoutScenarios({
+          repo: encRepo,
+          runId: 'run-r28',
+          ticketId: 'T1B',
+          scenarios: [
+            [
+              'import { test } from "node:test";',
+              'import assert from "node:assert/strict";',
+              'import { existsSync } from "node:fs";',
+              `test("Scenario: T1B cannot read .booster or T2 holdout file", () => {`,
+              `  assert.equal(existsSync(${JSON.stringify(join(encRepo, '.booster', 'control.json'))}), false);`,
+              `  assert.equal(existsSync(${JSON.stringify(t2Holdout.files[0])}), false);`,
+              '});',
+            ].join('\n'),
+          ],
+          holdoutRoot,
+        });
+        assert.equal(checkSiblingBlocked.ok, true);
+        const sbxHoldoutRes = await runHoldoutScenarios(checkSiblingBlocked.files, {
+          candidateWorktree: encWt,
+          sandbox: true,
+          env: { ...process.env, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot },
+        });
+        assert.equal(sbxHoldoutRes.ok, true, `runHoldoutScenarios sandbox must mask .booster and sibling holdouts: ${sbxHoldoutRes.summary}`);
+
+        if (process.platform !== 'win32') {
+          const fakeSbBin = join(encRepo, 'fake-sb-bin');
+          const capturedGateSb = join(encRepo, 'captured-gate.sb');
+          const capturedHoldoutSb = join(encRepo, 'captured-holdout.sb');
+          mkdirSync(fakeSbBin, { recursive: true });
+          writeFileSync(
+            join(fakeSbBin, 'sandbox-exec'),
+            [
+              '#!/bin/sh',
+              'if [ "$1" = "-f" ]; then',
+              `  case "$2" in *holdout.sb) cp "$2" ${JSON.stringify(capturedHoldoutSb)} ;; *) cp "$2" ${JSON.stringify(capturedGateSb)} ;; esac`,
+              '  shift 2',
+              'fi',
+              'exec "$@"',
+            ].join('\n') + '\n',
+            { mode: 0o755 },
+          );
+          const darwinEnv = { ...process.env, PATH: `${fakeSbBin}:${process.env.PATH}`, HOME: encHome, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot };
+          const darwinGate = await runMaskedWorktreeGate('test', 'true', encWt, {
+            sandbox: true,
+            repo: encRepo,
+            plat: 'darwin',
+            env: darwinEnv,
+          });
+          assert.equal(darwinGate.ok, true, darwinGate.output);
+          const gateSbText = readFileSync(capturedGateSb, 'utf8');
+          assert.ok(gateSbText.indexOf(`(deny file-write* (subpath ${JSON.stringify(encRepo)}))`) < gateSbText.indexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`));
+          assert.ok(gateSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`) > gateSbText.indexOf(`(allow file-write* (subpath ${JSON.stringify(encWt)}))`));
+          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+          assert.ok(gateSbText.includes(`(deny file-write* (subpath ${JSON.stringify(encGitDb)}))`));
+
+          const darwinHoldout = await runHoldoutScenarios(t2Holdout.files, {
+            candidateWorktree: encWt,
+            sandbox: true,
+            plat: 'darwin',
+            env: darwinEnv,
+          });
+          assert.equal(darwinHoldout.ok, true, darwinHoldout.summary);
+          const holdoutSbText = readFileSync(capturedHoldoutSb, 'utf8');
+          assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(join(encRepo, '.booster'))}))`));
+          assert.ok(holdoutSbText.includes(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`));
+          assert.ok(holdoutSbText.indexOf(`(allow file-read* (literal ${JSON.stringify(realpathSync(t2Holdout.files[0]))}))`) > holdoutSbText.indexOf(`(deny file-read* (subpath ${JSON.stringify(realpathSync(holdoutRoot))}))`));
+        }
+      }
+    } finally {
+      rmSync(encRepo, { recursive: true, force: true });
+    }
   } finally {
     rmSync(holdoutRoot, { recursive: true, force: true });
     rmSync(baseWt, { recursive: true, force: true });
