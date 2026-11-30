@@ -21836,6 +21836,7 @@ import {
   readFileSync as readFileSync28,
   realpathSync as realpathSync13,
   renameSync as renameSync9,
+  rmdirSync as rmdirSync3,
   rmSync as rmSync12,
   statSync as statSync9,
   writeFileSync as writeFileSync18
@@ -23082,6 +23083,8 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
   const maskDirs = collectHoldoutMaskDirs({ cwd, repo: repo ?? enclosingRepoRoot, env: effectiveEnv });
   let profileDir = null;
   let emptyRoDir = null;
+  let bwrapCreatedNm = false;
+  let bwrapCreatedGit = false;
   let bin = "/bin/sh";
   let args = ["-c", cmd2];
   try {
@@ -23139,6 +23142,8 @@ ${denyLines}
       bin = "sandbox-exec";
       args = ["-f", profileFile, "/bin/sh", "-c", cmd2];
     } else {
+      bwrapCreatedNm = !lstatOrNull4(join37(realCwd, "node_modules"));
+      bwrapCreatedGit = !lstatOrNull4(join37(realCwd, ".git"));
       emptyRoDir = createReadonlyRuntimeScratch(
         "agb-masked-ro-",
         resolveUserHome({ env: effectiveEnv, bundled: isBundled })
@@ -23212,6 +23217,18 @@ ${denyLines}
 ${err?.stderr ?? ""}`.slice(-2e3);
     return { name, cmd: cmd2, ok: false, output, sandboxed: true };
   } finally {
+    if (bwrapCreatedNm) {
+      try {
+        rmdirSync3(join37(realCwd, "node_modules"));
+      } catch {
+      }
+    }
+    if (bwrapCreatedGit) {
+      try {
+        rmdirSync3(join37(realCwd, ".git"));
+      } catch {
+      }
+    }
     if (profileDir) {
       try {
         forceRemoveTree(profileDir);
@@ -33874,7 +33891,7 @@ init_stream_watchdog();
 init_doctor2();
 init_gates();
 init_prosecute();
-import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync3, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync11, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
+import { writeFileSync as writeFileSync26, mkdtempSync as mkdtempSync11, rmSync as rmSync20, rmdirSync as rmdirSync4, existsSync as existsSync44, readFileSync as readFileSync38, readdirSync as readdirSync21, realpathSync as realpathSync18, mkdirSync as mkdirSync25, chmodSync as chmodSync14, lstatSync as lstatSync27, statSync as statSync11, fstatSync as fstatSync6, openSync as openSync12, closeSync as closeSync12, readSync as readSync6, writeSync as writeSync6, fsyncSync as fsyncSync7, unlinkSync as unlinkSync9, constants as constants7 } from "node:fs";
 import { execFileSync as execFileSync19 } from "node:child_process";
 import { homedir as homedir14, tmpdir as tmpdir12 } from "node:os";
 import path4, { join as join47, resolve as resolve34, isAbsolute as isAbsolute18, dirname as dirname28, basename as basename14 } from "node:path";
@@ -37058,13 +37075,13 @@ function allocateLiveDiffTmpView(pinnedGitDir) {
       }
       if (!parentExisted) {
         try {
-          rmdirSync3(liveDiffParent);
+          rmdirSync4(liveDiffParent);
         } catch {
         }
       }
       if (!outerExisted) {
         try {
-          rmdirSync3(outerDir);
+          rmdirSync4(outerDir);
         } catch {
         }
       }
@@ -43383,7 +43400,7 @@ async function runGateTicket(repo, ticketId, opts = {}) {
       adlcBin,
       changedFiles: scopeRes.changedPaths,
       fastHollowTest: false,
-      purgeRootNodeModules: Boolean(worktree) && candidateDir !== realRepo,
+      purgeRootNodeModules: false,
       sandbox: effectiveSandbox,
       env: effectiveEnv
     });

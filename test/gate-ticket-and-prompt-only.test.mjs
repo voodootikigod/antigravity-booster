@@ -22,6 +22,7 @@ function makeTestGitRepo() {
   writeFileSync(join(repo, '.adlc', 'config.json'), JSON.stringify({ version: 1, securityMode: 'unsigned-fallback' }, null, 2) + '\n');
   initializeDirectoryStore(join(repo, '.adlc', 'tickets'));
   mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, '.gitignore'), 'node_modules\n.worktrees/\n');
   writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 1;\n');
   writeFileSync(join(repo, 'src', 'rail.mjs'), 'export const frozen = true;\n');
   writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 2;\n');
@@ -235,7 +236,143 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
       assert.match(gmInv, /gate=rails-guard ticket=T-GT-1/);
       assert.match(gmInv, /gate=tests ticket=T-GT-1/);
       assert.match(gmInv, /gate=hollow-test ticket=T-GT-1/);
-      assert.equal(existsSync(join(repo, 'node_modules')), false);
+
+      // 9b. Stage 5 blocks surviving mutants (exitCode 2) and operational errors (exitCode 1) without recording hollow-test manifest
+      writeFileSync(join(fakeGtState, 'gate-manifest-invocations'), '');
+      const survivorFail = await runGateTicket(repo, 'T-GT-1', {
+        base: baseBeforeCommit,
+        worktree: repo,
+        autocommit: true,
+        testCmd: 'true',
+        skipHollow: false,
+        skipBrowser: true,
+        recordManifest: true,
+        env: {
+          AGB_HOME_DIR: gtHome,
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_HOLLOW_TEST_MODE: 'survivors',
+          FAKE_STATE_DIR: fakeGtState,
+        },
+      });
+      assert.equal(survivorFail.ok, false);
+      assert.equal(survivorFail.kind, 'hollow_test_failed');
+      assert.equal(survivorFail.stages.hollowTest?.exitCode, 2);
+      assert.ok((survivorFail.stages.hollowTest?.survived ?? 0) > 0);
+      assert.doesNotMatch(
+        existsSync(join(fakeGtState, 'gate-manifest-invocations'))
+          ? readFileSync(join(fakeGtState, 'gate-manifest-invocations'), 'utf8')
+          : '',
+        /gate=hollow-test/,
+      );
+
+      const opFail = await runGateTicket(repo, 'T-GT-1', {
+        base: baseBeforeCommit,
+        worktree: repo,
+        autocommit: true,
+        testCmd: 'true',
+        skipHollow: false,
+        skipBrowser: true,
+        recordManifest: false,
+        env: {
+          AGB_HOME_DIR: gtHome,
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_HOLLOW_TEST_MODE: 'fail',
+          FAKE_STATE_DIR: fakeGtState,
+        },
+      });
+      assert.equal(opFail.ok, false);
+      assert.equal(opFail.kind, 'hollow_test_failed');
+      assert.equal(opFail.stages.hollowTest?.exitCode, 1);
+
+      // 9c. Ephemeral .worktrees/agb-* worktree preserves trusted symlinked node_modules across Stage 5 while purging untrusted physical node_modules
+      const { lstatSync } = await import('node:fs');
+      const wtDir = join(repo, '.worktrees', 'agb-t-gt-1');
+      mkdirSync(join(repo, '.worktrees'), { recursive: true });
+      execFileSync('git', ['worktree', 'add', '--detach', wtDir, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      const externalTrustedNm = mkdtempSync(join(tmpdir(), 'agb-gt-trusted-nm-'));
+      mkdirSync(join(externalTrustedNm, 'pkg'), { recursive: true });
+      writeFileSync(join(externalTrustedNm, 'pkg', 'index.js'), 'export default 1;\n');
+      symlinkSync(externalTrustedNm, join(wtDir, 'node_modules'), 'dir');
+      try {
+        const symWtPass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: wtDir,
+          autocommit: true,
+          testCmd: 'true',
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_STATE_DIR: fakeGtState,
+          },
+        });
+        assert.equal(symWtPass.ok, true, JSON.stringify(symWtPass));
+        assert.equal(
+          lstatSync(join(wtDir, 'node_modules')).isSymbolicLink(),
+          true,
+          'Stage 5 must preserve trusted symlinked <worktree>/node_modules for --worktree callers',
+        );
+
+        rmSync(join(wtDir, 'node_modules'), { force: true });
+        mkdirSync(join(wtDir, 'node_modules', 'spoof-pkg'), { recursive: true });
+        writeFileSync(join(wtDir, 'node_modules', 'spoof-pkg', 'index.js'), 'evil();\n');
+        const spoofWtPass = await runGateTicket(repo, 'T-GT-1', {
+          base: baseBeforeCommit,
+          worktree: wtDir,
+          autocommit: true,
+          testCmd: 'true',
+          skipHollow: false,
+          skipBrowser: true,
+          recordManifest: false,
+          env: {
+            AGB_HOME_DIR: gtHome,
+            AGB_ADLC_BIN: fakeAdlc,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_STATE_DIR: fakeGtState,
+          },
+        });
+        assert.equal(spoofWtPass.ok, true, JSON.stringify(spoofWtPass));
+        assert.equal(
+          existsSync(join(wtDir, 'node_modules')),
+          false,
+          'Stage 5 must still purge untrusted physical <worktree>/node_modules in .worktrees/agb-*',
+        );
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repo, stdio: 'ignore' }); } catch {}
+        rmSync(externalTrustedNm, { recursive: true, force: true });
+      }
+
+      // 9d. Real /usr/bin/bwrap on Linux does not leak an empty node_modules mountpoint directory onto candidateDir
+      if (process.platform === 'linux') {
+        process.env.PATH = savedPath;
+        const { spawnSync } = await import('node:child_process');
+        const canRunRealBwrap =
+          spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'true'], { stdio: 'ignore' }).status === 0;
+        if (canRunRealBwrap) {
+          assert.equal(existsSync(join(repo, 'node_modules')), false);
+          const realBwrapPass = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            testCmd: 'true',
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(realBwrapPass.ok, true, JSON.stringify(realBwrapPass));
+          assert.equal(
+            existsSync(join(repo, 'node_modules')),
+            false,
+            'real Linux bwrap must clean up empty node_modules mountpoint directory in finally',
+          );
+        }
+      }
     } finally {
       if (savedSbx === undefined) delete process.env.AGB_SANDBOX_GATES;
       else process.env.AGB_SANDBOX_GATES = savedSbx;

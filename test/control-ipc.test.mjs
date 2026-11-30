@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -477,6 +478,9 @@ test('saveRescueSnapshot: writes zero loose objects to .git/objects, captures A/
 
 test('runInteractiveRescue: releases repo lock during spawnInteractive, preserves worktree on gate/prosecutor failure, and merges + clears lock on pass', async () => {
   const repo = makeGitRepo('agb-rescue-flow-');
+  const rescueHome1 = mkdtempSync(join(tmpdir(), 'agb-rescue-home1-'));
+  const savedHomeDir1 = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = rescueHome1;
   try {
     const ticket = {
       id: 'T-RES-1',
@@ -568,6 +572,34 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
     assert.equal(existsSync(failRes.preservedWorktree), true, 'worktree must be preserved on Phase B failure');
     assert.equal(hasProtectedRescueWorktree(repo, 'T-RES-1'), true, 'rescue lock must remain preserved');
 
+    // Attempt 1b: symlinked .adlc/readonly-runtime fails closed cleanly before prosecution
+    if (process.platform !== 'win32') {
+      const symRescueHome = mkdtempSync(join(tmpdir(), 'agb-rescue-symhome-'));
+      mkdirSync(join(symRescueHome, '.adlc'), { recursive: true });
+      symlinkSync(rescueHome1, join(symRescueHome, '.adlc', 'readonly-runtime'), 'dir');
+      process.env.AGB_HOME_DIR = symRescueHome;
+      try {
+        const symScratchFail = await runInteractiveRescue(repo, 'T-RES-1', {
+          ticket,
+          gate,
+          continueExisting: true,
+          runId: 'rescue-sym',
+          spawnInteractive: async () => 0,
+          railsGuardFn: async () => ({ violations: [] }),
+          runGatesFn: async () => ({ ok: true, results: [{ name: 'test', ok: true, output: 'ok' }] }),
+          runHollowTestFn: async () => ({ ok: true, total: 1, killed: 1, survived: 0, mutants: [] }),
+          prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+          recordGateFn: async () => ({ ok: true }),
+        });
+        assert.equal(symScratchFail.ok, false);
+        assert.equal(symScratchFail.merged, false);
+        assert.match(symScratchFail.error, /readonly-runtime|symlink/i);
+      } finally {
+        process.env.AGB_HOME_DIR = rescueHome1;
+        rmSync(symRescueHome, { recursive: true, force: true });
+      }
+    }
+
     // Attempt 2: continue existing preserved worktree, pass all P3/P5 gates -> merge & clear lock
     let hollowCalled = false;
     let prosecuteArgs = null;
@@ -594,6 +626,11 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
       },
       prosecuteFn: async (args) => {
         prosecuteArgs = args;
+        // Exercise mode-locked 0o500 nested directory inside prosecuteScratch so forceRemoveTree in finally is revert-sensitive
+        const lockedSub = join(args.cwd, 'locked-sub');
+        mkdirSync(lockedSub, { recursive: true, mode: 0o700 });
+        writeFileSync(join(lockedSub, 'probe.txt'), 'locked\n');
+        chmodSync(lockedSub, 0o500);
         return { verdict: 'ship', model: args.model, prosecutionMode: 'same-family-fallback', findings: [] };
       },
       recordGateFn: async (args) => {
@@ -604,6 +641,18 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
 
     const { tierCandidates } = await import('../lib/models.mjs');
     assert.equal(hollowCalled, true, 'hollow-test must run when lib/ files changed');
+    const expectedRescueRoPrefix = join(realpathSync(rescueHome1), '.adlc', 'readonly-runtime', 'agb-rescue-prosecute-');
+    assert.ok(
+      prosecuteArgs?.cwd?.startsWith(expectedRescueRoPrefix),
+      `runInteractiveRescue prosecuteScratch (${prosecuteArgs?.cwd}) must live under ${expectedRescueRoPrefix}`,
+    );
+    assert.equal(existsSync(prosecuteArgs.cwd), false, 'prosecuteScratch (including 0o500 subdirs) must be removed in finally');
+    const rescueRoDir = join(realpathSync(rescueHome1), '.adlc', 'readonly-runtime');
+    assert.deepEqual(
+      readdirSync(rescueRoDir).filter((n) => n.startsWith('agb-rescue-prosecute-')),
+      [],
+      'zero agb-rescue-prosecute-* dirs may leak in .adlc/readonly-runtime',
+    );
     assert.equal(
       prosecuteArgs?.builderModel,
       tierCandidates(ticket.tier ?? 'mid', ticket.pool_hint)[0],
@@ -627,12 +676,18 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
     );
     assert.equal(existsSync(join(repo, 'lib', 'obsolete.mjs')), false);
   } finally {
+    if (savedHomeDir1 === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHomeDir1;
+    rmSync(rescueHome1, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
 });
 
 test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock without worktree, size truncation, and P3/P5 gate/hollow/script failures', async () => {
   const repo = makeGitRepo('agb-rescue-edges-');
+  const rescueHome2 = mkdtempSync(join(tmpdir(), 'agb-rescue-home2-'));
+  const savedHomeDir2 = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = rescueHome2;
   let stalledSrv = null;
   let customPingSrv = null;
   try {
@@ -1049,8 +1104,11 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
       }
     }
   } finally {
+    if (savedHomeDir2 === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHomeDir2;
     if (customPingSrv) await customPingSrv.close();
     if (stalledSrv) await new Promise((r) => stalledSrv.close(r));
+    rmSync(rescueHome2, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
 });
