@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
 import {
   shouldRunHoldoutScenarios,
   selectOppositeHoldoutPool,
@@ -499,6 +500,31 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       assert.ok(masks.includes(join(encHome, '.adlc', 'live-diff-tmp')), 'HOME/.adlc/live-diff-tmp masked');
       assert.ok(masks.includes(join(encHome, '.adlc', 'readonly-runtime')), 'HOME/.adlc/readonly-runtime masked');
       assert.equal(existsSync(join(encHome, '.adlc', 'readonly-runtime')), true, 'HOME/.adlc/readonly-runtime pre-created for bwrap tmpfs');
+
+      // Scrubbing AGB_HOLDOUT_DIR from gateEnv via scrubDeterministicAdlcEnv / scrubLlmAdlcEnv must NEVER blind collectHoldoutMaskDirs
+      const uncreatedCustomHoldout = join(encRepo, 'custom-uncreated-holdouts');
+      const prevProcHoldout = process.env.AGB_HOLDOUT_DIR;
+      try {
+        process.env.AGB_HOLDOUT_DIR = uncreatedCustomHoldout;
+        const detMasks = collectHoldoutMaskDirs({ cwd: encWt, env: scrubDeterministicAdlcEnv(process.env) });
+        const llmMasks = collectHoldoutMaskDirs({ cwd: encWt, env: scrubLlmAdlcEnv(process.env) });
+        assert.ok(detMasks.includes(uncreatedCustomHoldout), 'scrubDeterministicAdlcEnv must still mask process.env.AGB_HOLDOUT_DIR');
+        assert.ok(llmMasks.includes(uncreatedCustomHoldout), 'scrubLlmAdlcEnv must still mask process.env.AGB_HOLDOUT_DIR');
+        assert.equal(existsSync(uncreatedCustomHoldout), true, 'custom AGB_HOLDOUT_DIR pre-created for Linux bwrap --tmpfs');
+      } finally {
+        if (prevProcHoldout === undefined) delete process.env.AGB_HOLDOUT_DIR;
+        else process.env.AGB_HOLDOUT_DIR = prevProcHoldout;
+      }
+
+      // Symlinked cwd alias or nested HOME inside cwd must NOT pre-create .adlc/readonly-runtime inside worktree
+      const symWtAlias = join(encRepo, 'wt-sym-alias');
+      symlinkSync(encWt, symWtAlias, 'dir');
+      const nestedWtHome = join(encWt, '.agb_home');
+      mkdirSync(nestedWtHome, { recursive: true });
+      collectHoldoutMaskDirs({ cwd: symWtAlias, env: { HOME: symWtAlias } });
+      collectHoldoutMaskDirs({ cwd: encWt, env: { HOME: nestedWtHome } });
+      assert.equal(existsSync(join(encWt, '.adlc')), false, 'must not create .adlc inside worktree via symlinked HOME===cwd');
+      assert.equal(existsSync(join(nestedWtHome, '.adlc')), false, 'must not create .adlc inside nested worktree HOME');
 
       const t2Holdout = stageHoldoutScenarios({
         repo: encRepo,

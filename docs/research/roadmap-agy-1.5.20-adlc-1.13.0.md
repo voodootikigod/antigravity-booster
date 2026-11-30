@@ -107,7 +107,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
 
 1. **Wave 1 (Parallel, disjoint scopes):**
    - `t-plugin-agents-tier-fix-1-5-20` (`agents/*.md`, `test/plugin-layout.test.mjs`, `test/cloud-init.test.mjs`)
-   - `t-warm-resume-1-5-20` (`lib/adlc-tool.mjs`, `lib/agy.mjs`, `lib/charters.mjs`, `lib/handoff.mjs`, `lib/holdout.mjs`, `lib/prosecute.mjs`, `lib/rescue.mjs`, `lib/run-integrity.mjs`, `lib/worktrees.mjs`, `lib/scheduler.mjs`, `lib/scheduler-verify.mjs`, `dist/**`, `test/fixtures/fake-agy`, `test/adlc-tool.test.mjs`, `test/agy-1-5-9-print.test.mjs`, `test/agy-no-mcp-storm.test.mjs`, `test/builder-stream-json.test.mjs`, `test/cache-stable-charters.test.mjs`, `test/control-ipc.test.mjs`, `test/holdout.test.mjs`, `test/prosecute.test.mjs`, `test/scheduler-consensus-fix.test.mjs`, `test/scheduler-warm-resume.test.mjs`, `test/scheduler.test.mjs`)
+   - `t-warm-resume-1-5-20` (`lib/adlc-tool.mjs`, `lib/agy.mjs`, `lib/charters.mjs`, `lib/handoff.mjs`, `lib/holdout.mjs`, `lib/prosecute.mjs`, `lib/rescue.mjs`, `lib/run-integrity.mjs`, `lib/worktrees.mjs`, `lib/scheduler.mjs`, `lib/scheduler-verify.mjs`, `scripts/run-tests.mjs`, `dist/**`, `test/fixtures/fake-agy`, `test/adlc-tool.test.mjs`, `test/agy-1-5-9-print.test.mjs`, `test/agy-no-mcp-storm.test.mjs`, `test/builder-stream-json.test.mjs`, `test/cache-stable-charters.test.mjs`, `test/control-ipc.test.mjs`, `test/handoff-and-plan-delta.test.mjs`, `test/holdout.test.mjs`, `test/prosecute.test.mjs`, `test/scheduler-consensus-fix.test.mjs`, `test/scheduler-warm-resume.test.mjs`, `test/scheduler.test.mjs`)
 2. **Wave 2:** `t-doctor-and-modernize-1-5-20` (`lib/doctor.mjs`, `lib/doctor-models.mjs`, `scripts/sync-models.mjs`, `skills/adversarial-review/references/models.json`, `maintainer-skills/modernize/scripts/audit.mjs`, `.claude/skills/modernize/**`, `.agents/skills/modernize/**`, `evals/runner.mjs`, `evals/v13-enhancements-bench.mjs`, `docs/research/roadmap-agy-1.5.20-adlc-1.13.0.md`, `dist/**`, `test/fixtures/fake-agy`, `test/doctor.test.mjs`, `test/models-live-catalog.test.mjs`, `test/cloud-init.test.mjs`, `test/sync-models.test.mjs`, `test/modernize-skill.test.mjs`)
 3. **Wave 3:** `t-docs-refresh-1-5-20` (`USAGE.md`, `website/content/docs/**`, `website/generated/**`)
 
@@ -165,6 +165,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "lib/worktrees.mjs",
         "lib/scheduler.mjs",
         "lib/scheduler-verify.mjs",
+        "scripts/run-tests.mjs",
         "dist/**",
         "test/fixtures/fake-agy",
         "test/adlc-tool.test.mjs",
@@ -173,6 +174,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "test/builder-stream-json.test.mjs",
         "test/cache-stable-charters.test.mjs",
         "test/control-ipc.test.mjs",
+        "test/handoff-and-plan-delta.test.mjs",
         "test/holdout.test.mjs",
         "test/prosecute.test.mjs",
         "test/scheduler-consensus-fix.test.mjs",

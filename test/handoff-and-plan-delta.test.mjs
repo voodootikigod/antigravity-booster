@@ -120,6 +120,34 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     const md = formatHandoffMarkdown(shipRes);
     assert.match(md, /READY FOR P6 HANDOFF/);
     assert.match(md, /src\/widget\.mjs/);
+
+    // 5. Symlinked <opts.env.AGB_HOME_DIR>/.adlc/readonly-runtime degrades cleanly to { ok: false, stage: 'prosecute' } without throwing (even with cached status.json quota)
+    const symHandoffHome = join(htmlDir, 'sym-handoff-home');
+    mkdirSync(join(symHandoffHome, '.adlc'), { recursive: true });
+    symlinkSync(htmlDir, join(symHandoffHome, '.adlc', 'readonly-runtime'), 'dir');
+    mkdirSync(join(repo, '.booster'), { recursive: true });
+    writeFileSync(
+      join(repo, '.booster', 'status.json'),
+      JSON.stringify({
+        updatedAt: new Date().toISOString(),
+        quota: {
+          gemini: { fiveHourRemainingPercent: 90, weeklyRemainingPercent: 90 },
+          'claude-gpt': { fiveHourRemainingPercent: 90, weeklyRemainingPercent: 90 },
+        },
+      }),
+      { mode: 0o600 }
+    );
+    const symHandoffRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      recordManifest: false,
+      env: { ...process.env, AGB_AGY_BIN: FAKE_AGY, AGB_HOME_DIR: symHandoffHome },
+    });
+    assert.equal(symHandoffRes.ok, false);
+    assert.equal(symHandoffRes.stage, 'prosecute');
+    assert.equal(symHandoffRes.prosecution.verdict, 'error');
   } finally {
     rmSync(htmlDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

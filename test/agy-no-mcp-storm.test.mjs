@@ -730,16 +730,25 @@ test('live PreToolUse hook executes from staged hooks-only .agb_home and denies 
 });
 
 test('fake-agy strictly rejects unknown --settings top-level keys mirroring agy 1.5.15', async () => {
-  const res = await runAgy({
-    bin: FAKE_AGY,
-    model: 'gemini-4-neon-medium',
-    prompt: 'settings rejection test',
-    role: 'prosecutor',
-    worker: { mode: 'readonly' },
-    settings: { mcpServersDisabled: true },
-  });
-  assert.equal(res.ok, false);
-  assert.match(res.error, /Error: --settings: unknown setting "mcpServersDisabled"/);
+  const tmpHome = mkdtempSync(join(tmpdir(), 'agb-settings-home-'));
+  const savedHome = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = tmpHome;
+  try {
+    const res = await runAgy({
+      bin: FAKE_AGY,
+      model: 'gemini-4-neon-medium',
+      prompt: 'settings rejection test',
+      role: 'prosecutor',
+      worker: { mode: 'readonly' },
+      settings: { mcpServersDisabled: true },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /Error: --settings: unknown setting "mcpServersDisabled"/);
+  } finally {
+    if (savedHome === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHome;
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
 });
 
 test('stageIsolatedGeminiHome stages only Library/Keychains on darwin for agy 1.5.17 OAuth', () => {

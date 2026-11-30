@@ -3960,6 +3960,51 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
     assert.match(cfInvocations, /PRICING_TWIN_URL=/);
     assert.match(cfInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
     assert.doesNotMatch(cfInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
+
+    // Prosecutor readonly-runtime failure (symlinked mid-run before P5) degrades cleanly without throwing and releases all pool leases
+    const symProsHome = join(state, 'sym-pros-home');
+    mkdirSync(join(symProsHome, '.gemini'), { recursive: true });
+    const symGateScript =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify(
+        `const fs = require("node:fs");` +
+          `fs.mkdirSync(${JSON.stringify(join(symProsHome, '.adlc'))}, { recursive: true });` +
+          `const rt = ${JSON.stringify(join(symProsHome, '.adlc', 'readonly-runtime'))};` +
+          `try { fs.rmSync(rt, { recursive: true, force: true }); } catch {}` +
+          `fs.symlinkSync(${JSON.stringify(state)}, rt, "dir");`
+      );
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'twins-sbx-fx', version: '1.0.0', scripts: { test: symGateScript } }, null, 2) + '\n'
+    );
+    execFileSync('git', ['add', 'package.json'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'setup sym gate script'], { cwd: repo });
+
+    const symReport = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'ok',
+        AGB_HOME_DIR: symProsHome,
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: 'npm test' },
+            tickets: [{ id: 'T-LEASE-REL', title: 'Lease release test', body: 'write T-LEASE-REL.txt', scope: ['T-LEASE-REL.txt'] }],
+          },
+          quiet
+        )
+    );
+    assert.deepEqual(symReport.merged, []);
+    assert.match(symReport.failed['T-LEASE-REL'] ?? '', /Readonly runtime scratch failed|prosecution error/);
+    const postRunJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+    for (const pInfo of Object.values(postRunJson.pools ?? {})) {
+      assert.equal(pInfo.inFlight ?? 0, 0, 'prosecutor pool inFlight count must return to 0 on scratch staging failure');
+    }
   } finally {
     try { forceRemoveTree(repo); } catch {}
     rmSync(state, { recursive: true, force: true });

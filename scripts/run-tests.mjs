@@ -1,9 +1,39 @@
 #!/usr/bin/env node
-import { readdirSync, existsSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+
+let fallbackTestHome = null;
+const candidateHome = process.env.HOME || os.homedir();
+let needsFallbackHome = !candidateHome;
+if (!needsFallbackHome) {
+  try {
+    const st = lstatSync(candidateHome);
+    if (!st.isDirectory() || st.isSymbolicLink()) {
+      needsFallbackHome = true;
+    } else {
+      accessSync(candidateHome, fsConstants.W_OK | fsConstants.X_OK);
+      const adlcSt = lstatSync(join(candidateHome, '.adlc'), { throwIfNoEntry: false });
+      if (adlcSt && (adlcSt.isSymbolicLink() || !adlcSt.isDirectory())) {
+        needsFallbackHome = true;
+      }
+    }
+  } catch {
+    needsFallbackHome = true;
+  }
+}
+if (needsFallbackHome) {
+  fallbackTestHome = mkdtempSync(join(os.tmpdir(), 'agb-hermetic-home-'));
+  process.env.HOME = fallbackTestHome;
+}
+const cleanupFallbackHome = () => {
+  if (fallbackTestHome) {
+    try { rmSync(fallbackTestHome, { recursive: true, force: true }); } catch {}
+    fallbackTestHome = null;
+  }
+};
 
 const rawArgs = process.argv.slice(2);
 let isCoverage = false;
@@ -96,6 +126,7 @@ if (isCoverage) {
       resolvePromise(1);
     });
   });
+  cleanupFallbackHome();
   process.exit(code);
 }
 
@@ -181,4 +212,5 @@ console.log(`# pass ${totalPass}`);
 console.log(`# fail ${totalFail}`);
 console.log(`# cancelled ${totalCancelled}`);
 
+cleanupFallbackHome();
 process.exit(hasFailures ? 1 : 0);

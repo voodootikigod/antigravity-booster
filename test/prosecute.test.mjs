@@ -1323,6 +1323,20 @@ test('prosecute: blocks empty and oversized diffs and propagates prosecutionMode
       assert.equal(errRes.prosecutionMode, 'same-family-fallback');
       assert.deepEqual(errRes.findings, []);
     });
+
+    // Symlinked <AGB_HOME_DIR>/.adlc/readonly-runtime degrades cleanly to { verdict: 'error' } without throwing even when worktree/rootRepo are omitted
+    const symHome = join(dir, 'sym-home');
+    mkdirSync(join(symHome, '.adlc'), { recursive: true });
+    symlinkSync(dir, join(symHome, '.adlc', 'readonly-runtime'), 'dir');
+    await withFakes({ AGB_AGY_BIN: badAgy, AGB_HOME_DIR: symHome }, async () => {
+      const noRepoSymRes = await prosecute({
+        ticket: { id: 'T-SYM-RO', body: 'spec', scope: ['lib/a.mjs'] },
+        diff: 'diff --git a/lib/a.mjs b/lib/a.mjs\n+export const z = 2;\n',
+        model: 'gemini-4-carbon-high',
+      });
+      assert.equal(noRepoSymRes.verdict, 'error');
+      assert.deepEqual(noRepoSymRes.findings, []);
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

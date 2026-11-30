@@ -22897,13 +22897,24 @@ function collectHoldoutMaskDirs({
     addWithReal(join37(effectiveRepo, ".worktrees", ".agb_home_stash"));
   }
   const homes = /* @__PURE__ */ new Set([homedir11()]);
-  if (!bundled && typeof env?.AGB_HOME_DIR === "string" && env.AGB_HOME_DIR.trim() && !/[\r\n\0]/.test(env.AGB_HOME_DIR)) {
-    homes.add(resolve21(env.AGB_HOME_DIR.trim()));
+  if (!bundled) {
+    for (const rawAgbHome of [env?.AGB_HOME_DIR, process.env?.AGB_HOME_DIR]) {
+      if (typeof rawAgbHome === "string" && rawAgbHome.trim() && !/[\r\n\0]/.test(rawAgbHome)) {
+        homes.add(resolve21(rawAgbHome.trim()));
+      }
+    }
   }
-  if (typeof env?.HOME === "string" && env.HOME.trim() && !/[\r\n\0]/.test(env.HOME)) {
-    homes.add(resolve21(env.HOME.trim()));
+  for (const rawHome of [env?.HOME, process.env?.HOME]) {
+    if (typeof rawHome === "string" && rawHome.trim() && !/[\r\n\0]/.test(rawHome)) {
+      homes.add(resolve21(rawHome.trim()));
+    }
   }
   for (const h of homes) {
+    let realH = h;
+    try {
+      if (existsSync34(h)) realH = realpathSync13(h);
+    } catch {
+    }
     const geminiDir = join37(h, ".gemini");
     const holdoutPath = join37(
       geminiDir,
@@ -22921,7 +22932,7 @@ function collectHoldoutMaskDirs({
       }
     }
     const readonlyRuntimePath = join37(h, ".adlc", "readonly-runtime");
-    if (existsSync34(h) && !lstatOrNull4(h)?.isSymbolicLink() && h !== realCwd && h !== realEffectiveRepo && !lstatOrNull4(join37(h, ".adlc"))?.isSymbolicLink()) {
+    if (existsSync34(h) && !lstatOrNull4(h)?.isSymbolicLink() && realH !== realCwd && (!realCwd || !realH.startsWith(realCwd + sep9)) && realH !== realEffectiveRepo && !lstatOrNull4(join37(h, ".adlc"))?.isSymbolicLink()) {
       try {
         if (!lstatOrNull4(readonlyRuntimePath)) {
           mkdirSync17(readonlyRuntimePath, { recursive: true, mode: 448 });
@@ -22933,8 +22944,30 @@ function collectHoldoutMaskDirs({
     addWithReal(join37(h, ".adlc", "live-diff-tmp"));
     addWithReal(readonlyRuntimePath);
   }
-  if (!bundled && typeof env?.AGB_HOLDOUT_DIR === "string" && env.AGB_HOLDOUT_DIR.trim()) {
-    addWithReal(env.AGB_HOLDOUT_DIR.trim());
+  if (!bundled) {
+    for (const rawHoldoutDir of [env?.AGB_HOLDOUT_DIR, process.env?.AGB_HOLDOUT_DIR]) {
+      if (typeof rawHoldoutDir === "string" && rawHoldoutDir.trim() && !/[\r\n\0]/.test(rawHoldoutDir)) {
+        const absHoldout = resolve21(rawHoldoutDir.trim());
+        const holdoutParent = dirname20(absHoldout);
+        if (existsSync34(holdoutParent) && !lstatOrNull4(holdoutParent)?.isSymbolicLink()) {
+          let realParent = holdoutParent;
+          try {
+            realParent = realpathSync13(holdoutParent);
+          } catch {
+          }
+          const candidateRealHoldout = join37(realParent, basename10(absHoldout));
+          if (candidateRealHoldout !== realCwd && (!realCwd || !candidateRealHoldout.startsWith(realCwd + sep9)) && candidateRealHoldout !== realEffectiveRepo) {
+            try {
+              if (!lstatOrNull4(absHoldout)) {
+                mkdirSync17(absHoldout, { recursive: true, mode: 448 });
+              }
+            } catch {
+            }
+          }
+        }
+        addWithReal(absHoldout);
+      }
+    }
   }
   return [...dirs];
 }
@@ -23547,9 +23580,9 @@ async function checkFlailDetector({ logFile, scope, adlcBin, cwd }) {
     return { detected: parsed.verdict === "flail", signals: parsed.signals ?? [] };
   } finally {
     if (tmpDirToClean) {
-      const { rmSync: rmSync28 } = await import("node:fs");
+      const { rmSync: rmSync27 } = await import("node:fs");
       try {
-        rmSync28(tmpDirToClean, { recursive: true, force: true });
+        rmSync27(tmpDirToClean, { recursive: true, force: true });
       } catch {
       }
     }
@@ -25149,8 +25182,8 @@ async function prepareProsecutionPrecheck({
   const hollowTest = hollowTestOpt !== void 0 ? hollowTestOpt : worktree ? await runHollowTest({ worktree, rootRepo, testCmd, base, adlcBin, changedFiles: changedFiles2, codegraph }) : null;
   const hasTargetRepo = Boolean(worktree || rootRepo);
   let emptyFallbackDir = null;
-  let blastRadius;
-  let contextPack;
+  let blastRadius = null;
+  let contextPack = null;
   try {
     const effectiveWorktree = hasTargetRepo ? worktree ?? rootRepo : emptyFallbackDir = createReadonlyRuntimeScratch("agb-prosecute-norepo-");
     const effectiveRootRepo = hasTargetRepo ? rootRepo ?? worktree : effectiveWorktree;
@@ -25171,10 +25204,13 @@ async function prepareProsecutionPrecheck({
       ...contextTag ? { tag: contextTag } : {},
       enabled: codegraph
     });
+  } catch {
+    blastRadius = null;
+    contextPack = null;
   } finally {
     if (emptyFallbackDir) {
       try {
-        rmSync14(emptyFallbackDir, { recursive: true, force: true });
+        forceRemoveTree(emptyFallbackDir);
       } catch {
       }
     }
@@ -31399,7 +31435,7 @@ ${failedGate.output ?? ""}` : gateRes?.error || "gates failed"
   } finally {
     if (prosecuteScratch) {
       try {
-        rmSync18(prosecuteScratch, { recursive: true, force: true });
+        forceRemoveTree(prosecuteScratch);
       } catch {
       }
     }
@@ -32305,7 +32341,7 @@ import {
   readFileSync as readFileSync45,
   writeFileSync as writeFileSync32,
   renameSync as renameSync19,
-  rmSync as rmSync26,
+  rmSync as rmSync25,
   existsSync as existsSync51
 } from "node:fs";
 import { join as join56, basename as basename19 } from "node:path";
@@ -32383,7 +32419,7 @@ function reclaimDeadLock(lockDir, holder, deps) {
   }
   const grabbed = readLockMeta(moved);
   if (grabbed && holder && grabbed.token === holder.token && !isAlive2(grabbed, deps)) {
-    rmSync26(moved, { recursive: true, force: true });
+    rmSync25(moved, { recursive: true, force: true });
     return;
   }
   try {
@@ -32428,7 +32464,7 @@ function assertMigrationLockHeld(handle) {
 function releaseMigrationLock(handle) {
   const meta = handle?.lockDir ? readLockMeta(handle.lockDir) : null;
   if (meta && meta.token === handle.token) {
-    rmSync26(handle.lockDir, { recursive: true, force: true });
+    rmSync25(handle.lockDir, { recursive: true, force: true });
     return true;
   }
   return false;
@@ -32455,7 +32491,7 @@ function breakMigrationLock({ home = homedir17(), confirmed = false, expectToken
   const alive = holder ? isAlive2(holder, deps) : false;
   if (!confirmed) return { present: true, removed: false, holder, alive };
   if (expectToken !== void 0 && (holder?.token ?? null) !== expectToken) return { present: true, removed: false, holder, alive };
-  rmSync26(lockDir, { recursive: true, force: true });
+  rmSync25(lockDir, { recursive: true, force: true });
   return { present: true, removed: true, holder, alive };
 }
 function readMigrationState(home = homedir17()) {
@@ -32476,7 +32512,7 @@ function writeMigrationState(home, state) {
   return state;
 }
 function clearMigrationState(home) {
-  rmSync26(migrationStatePath(home), { force: true });
+  rmSync25(migrationStatePath(home), { force: true });
 }
 function removeImportEntry(home, name) {
   const p = join56(home, ".gemini", "config", "import_manifest.json");
@@ -32492,7 +32528,7 @@ function removeImportEntry(home, name) {
 function removeUninstallerDir(dir) {
   if (dir && basename19(dir).startsWith(UNINSTALLER_DIR_PREFIX)) {
     try {
-      rmSync26(dir, { recursive: true, force: true });
+      rmSync25(dir, { recursive: true, force: true });
     } catch {
     }
   }
@@ -32523,7 +32559,7 @@ function finishUninstall({ home = homedir17(), token, uninstallerDir, agyBin, ba
       } catch (err) {
         return { ok: false, error: `agy plugin uninstall antigravity-booster failed: ${err.message}` };
       }
-      rmSync26(pluginDir, { recursive: true, force: true });
+      rmSync25(pluginDir, { recursive: true, force: true });
     }
     removeImportEntry(home, "antigravity-booster");
     assertMigrationLockHeld(handle);
@@ -32579,7 +32615,7 @@ import {
   readFileSync as readFileSync46,
   writeFileSync as writeFileSync33,
   mkdirSync as mkdirSync33,
-  rmSync as rmSync27,
+  rmSync as rmSync26,
   readdirSync as readdirSync25,
   lstatSync as lstatSync34,
   readlinkSync as readlinkSync6,
@@ -32772,7 +32808,7 @@ function restorePluginDir(p, name, fromDir) {
   const tmp = join57(p.plugins, `.${name}.restore-${process.pid}-${randomBytes6(3).toString("hex")}`);
   mkdirSync33(p.plugins, { recursive: true });
   copyPluginTree(fromDir, tmp);
-  rmSync27(dest, { recursive: true, force: true });
+  rmSync26(dest, { recursive: true, force: true });
   renameSync20(tmp, dest);
 }
 function agyUninstall(agyBin, name, home) {
@@ -32999,11 +33035,11 @@ exec ${quoted}
   if (!exited) await Promise.race([exitedP, sleep3(5e3)]);
   invalidateMigrationLockToken(lock);
   try {
-    rmSync27(lock.lockDir, { recursive: true, force: true });
+    rmSync26(lock.lockDir, { recursive: true, force: true });
   } catch {
   }
   try {
-    rmSync27(dir, { recursive: true, force: true });
+    rmSync26(dir, { recursive: true, force: true });
   } catch {
   }
   err("error: the detached uninstaller did not acknowledge the lock handover within 2.0s; state is ROLLED_BACK_PENDING_UNINSTALL. Re-run `agb migrate --rollback` to retry.");
@@ -33033,7 +33069,7 @@ async function restoreFromBaseline(ctx, state) {
   state = writeMigrationState(home, { ...state, state: "ROLLBACK_IN_PROGRESS", rollbackStartedAt: (/* @__PURE__ */ new Date()).toISOString() });
   recreateSymlinks(p, baseline.originalSkillSymlinks, log2);
   assertMigrationLockHeld(lock);
-  if (baseline.shimPreviouslyAbsent) rmSync27(p.shim, { force: true });
+  if (baseline.shimPreviouslyAbsent) rmSync26(p.shim, { force: true });
   else {
     mkdirSync33(dirname34(p.shim), { recursive: true });
     copyFileSync8(join57(base, "shim", "agb"), p.shim);
@@ -33051,7 +33087,7 @@ async function restoreFromBaseline(ctx, state) {
       } catch (e) {
         warn(`warning: agy plugin uninstall ${adlc} failed (${e.message}); removing its directory`);
       }
-      rmSync27(join57(p.plugins, adlc), { recursive: true, force: true });
+      rmSync26(join57(p.plugins, adlc), { recursive: true, force: true });
     }
   } else restorePluginDir(p, adlc, join57(base, "plugins", adlc));
   if (!boosterWasAbsent) restorePluginDir(p, BOOSTER_PLUGIN_NAME, join57(base, "plugins", BOOSTER_PLUGIN_NAME));
@@ -33105,7 +33141,7 @@ async function rollbackLocked(ctx) {
     default:
       if (VIRGIN_RESET_STATES.has(state.state) && !state.hasEverMigrated && !state.stagingStarted) {
         assertMigrationLockHeld(ctx.lock);
-        if (state.snapshotDir && isUnder(resolve43(state.snapshotDir), ctx.p.snapshots)) rmSync27(state.snapshotDir, { recursive: true, force: true });
+        if (state.snapshotDir && isUnder(resolve43(state.snapshotDir), ctx.p.snapshots)) rmSync26(state.snapshotDir, { recursive: true, force: true });
         clearMigrationState(home);
         log2("Rolled back an incomplete migration: nothing live had changed; snapshot and state cleared.");
         return 0;
@@ -38166,7 +38202,7 @@ Fix: ${agyCheck.fix}`);
         }
         if (scratch) {
           try {
-            rmSync20(scratch, { recursive: true, force: true });
+            forceRemoveTree(scratch);
           } catch {
           }
         }
@@ -38441,15 +38477,27 @@ Fix: ${agyCheck.fix}`);
         });
         tried.add(activeProsecutor);
         status.pools(pools.snapshot());
-        const scratch = createReadonlyRuntimeScratch("agb-prosecute-");
         const safeId = t.id.replace(/[\/\\]/g, "_");
         if (release.isActive && !release.isActive()) {
-          rmSync20(scratch, { recursive: true, force: true });
           await release();
           status.pools(pools.snapshot());
           const err = new Error(`Cannot spawn prosecutor for ticket ${t.id}: lease is no longer active (pool is draining)`);
           err.kind = "lease_revoked";
           throw err;
+        }
+        let scratch = null;
+        try {
+          scratch = createReadonlyRuntimeScratch("agb-prosecute-");
+        } catch (err) {
+          await release();
+          status.pools(pools.snapshot());
+          return {
+            verdict: "error",
+            model: activeProsecutor,
+            kind: "containment_unavailable",
+            findings: [],
+            error: `Readonly runtime scratch failed: ${err?.message ?? err}`
+          };
         }
         let prosPool = "gemini";
         try {
@@ -38499,7 +38547,12 @@ Fix: ${agyCheck.fix}`);
           poolInFlightWorkers[prosPool] = Math.max(0, (poolInFlightWorkers[prosPool] ?? 1) - 1);
           await release();
           status.pools(pools.snapshot());
-          rmSync20(scratch, { recursive: true, force: true });
+          if (scratch) {
+            try {
+              forceRemoveTree(scratch);
+            } catch {
+            }
+          }
         }
         const hasRemaining = candidates.some((m) => !tried.has(m));
         if (!isTransientProsecutorError(lastVerdict) || !hasRemaining) {
@@ -43218,7 +43271,7 @@ async function runGateTicket(repo, ticketId, opts = {}) {
 // lib/handoff.mjs
 import { execFileSync as execFileSync26 } from "node:child_process";
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { realpathSync as realpathSync22, rmSync as rmSync24 } from "node:fs";
+import { realpathSync as realpathSync22 } from "node:fs";
 import { resolve as resolve40 } from "node:path";
 
 // lib/accept.mjs
@@ -43979,6 +44032,7 @@ init_pools();
 init_prosecute();
 init_run_integrity();
 init_scheduler_verify();
+init_worktrees();
 function readCandidateDiff(candidateDir, baseRefSha) {
   return execFileSync26(
     "git",
@@ -44135,7 +44189,10 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         if (agyBin) process.env.AGB_AGY_BIN = agyBin;
         let prosRes;
         try {
-          prosecuteScratch = createReadonlyRuntimeScratch("agb-handoff-prosecute-");
+          prosecuteScratch = createReadonlyRuntimeScratch(
+            "agb-handoff-prosecute-",
+            resolveUserHome({ env })
+          );
           prosRes = await prosecute({
             ticket,
             diff: diffText,
@@ -44151,6 +44208,14 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
             hollowTest: { ok: true, total: 0, killed: 0, survived: 0, mutants: [] },
             shortCircuitHollowTest: false
           });
+        } catch (err) {
+          prosRes = {
+            verdict: "error",
+            model: prosModel,
+            prosecutionMode: "cross-family",
+            findings: [],
+            error: err?.message ?? String(err)
+          };
         } finally {
           if (agyBin) {
             if (prevAgyBin === void 0) delete process.env.AGB_AGY_BIN;
@@ -44158,7 +44223,7 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
           }
           if (prosecuteScratch) {
             try {
-              rmSync24(prosecuteScratch, { recursive: true, force: true });
+              forceRemoveTree(prosecuteScratch);
             } catch {
             }
           }
@@ -44228,7 +44293,7 @@ init_adlc_bridge();
 init_doctor2();
 init_cli_statusline();
 init_plugin_paths();
-import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync24, lstatSync as lstatSync33, readlinkSync as readlinkSync5, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync25, readFileSync as readFileSync43, appendFileSync as appendFileSync2 } from "node:fs";
+import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync24, lstatSync as lstatSync33, readlinkSync as readlinkSync5, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync24, readFileSync as readFileSync43, appendFileSync as appendFileSync2 } from "node:fs";
 import { join as join53, resolve as resolve42, dirname as dirname32, basename as basename17 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 import { homedir as homedir16 } from "node:os";
@@ -44418,7 +44483,7 @@ function pruneBoosterSkillSymlinks(skillsDir, skillsSrc) {
       const target = resolve42(dirname32(dst), readlinkSync5(dst));
       const normalizedTarget = target.replace(/\\/g, "/");
       if (target === resolve42(join53(skillsSrc, entry.name)) || normalizedTarget.includes("/antigravity-booster/skills/")) {
-        rmSync25(dst, { recursive: true, force: true });
+        rmSync24(dst, { recursive: true, force: true });
         removed += 1;
       }
     } catch {
@@ -44488,7 +44553,7 @@ function bootstrap(options = {}) {
           const target = resolve42(dirname32(retiredDst), readlinkSync5(retiredDst));
           const normalizedTarget = target.replace(/\\/g, "/");
           if (target === resolve42(join53(skillsSrc, retired)) || !existsSync49(retiredDst) && normalizedTarget.endsWith(`/antigravity-booster/skills/${retired}`)) {
-            rmSync25(retiredDst, { recursive: true, force: true });
+            rmSync24(retiredDst, { recursive: true, force: true });
             console.log(`removed stale internal skill symlink: ${retired}`);
           }
         } catch {
@@ -44503,7 +44568,7 @@ function bootstrap(options = {}) {
         const isSymlink = dstStat.isSymbolicLink();
         if (force) {
           console.log(`overwriting existing skill: ${name}`);
-          rmSync25(dst, { recursive: true, force: true });
+          rmSync24(dst, { recursive: true, force: true });
         } else if (isSymlink) {
           let targetMatches = false;
           try {
@@ -44516,7 +44581,7 @@ function bootstrap(options = {}) {
             continue;
           }
           console.log(`relinking stale skill symlink: ${name}`);
-          rmSync25(dst, { recursive: true, force: true });
+          rmSync24(dst, { recursive: true, force: true });
         } else {
           console.warn(`skip    ${name} (exists and is not a symlink \u2014 use --force to overwrite)`);
           continue;
