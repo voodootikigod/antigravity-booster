@@ -23270,9 +23270,20 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
   let emptyRoDir = null;
   let bwrapCreatedNm = false;
   let bwrapCreatedGit = false;
+  let sandboxCreatedAdlc = false;
+  const cwdAdlcDir = join37(realCwd, ".adlc");
   let bin = "/bin/sh";
   let args = ["-c", cmd2];
   try {
+    let cwdAdlcSt = lstatOrNull4(cwdAdlcDir);
+    if (!cwdAdlcSt) {
+      try {
+        mkdirSync17(cwdAdlcDir, { mode: 448 });
+        cwdAdlcSt = lstatOrNull4(cwdAdlcDir);
+        sandboxCreatedAdlc = Boolean(cwdAdlcSt?.isDirectory());
+      } catch {
+      }
+    }
     if (plat === "darwin") {
       profileDir = createReadonlyRuntimeScratch(
         "agb-masked-sbpl-",
@@ -23295,7 +23306,6 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, { timeoutMs = 6e5, sandbox
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, ".git"))}))`);
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(join37(realCwd, "node_modules"))}))`);
       }
-      const cwdAdlcDir = join37(realCwd, ".adlc");
       const cwdAdlcTmpPattern = `^${escapeHoldoutSbplRegex(cwdAdlcDir)}/tmp-[^/]+(/|$)`;
       extraRules.push(`(deny file-write* (subpath ${JSON.stringify(cwdAdlcDir)}))`);
       extraRules.push(`(allow file-write* (regex #${JSON.stringify(cwdAdlcTmpPattern)}))`);
@@ -23373,13 +23383,11 @@ ${denyLines}
       if (existsSync34(realEmptyRoDir)) {
         preDash.push("--ro-bind", realEmptyRoDir, realEmptyRoDir);
       }
-      const cwdAdlcDir = join37(realCwd, ".adlc");
-      const cwdAdlcSt = lstatOrNull4(cwdAdlcDir);
       if (cwdAdlcSt && !cwdAdlcSt.isSymbolicLink() && cwdAdlcSt.isDirectory()) {
         preDash.push("--tmpfs", cwdAdlcDir);
         try {
-          for (const ent of readdirSync17(cwdAdlcDir).slice(0, 32)) {
-            if (!ent || ent === "." || ent === ".." || ent.startsWith("tmp-")) continue;
+          const adlcEntries = readdirSync17(cwdAdlcDir).filter((ent) => ent && ent !== "." && ent !== ".." && !ent.startsWith("tmp-")).slice(0, 32);
+          for (const ent of adlcEntries) {
             const childPath = join37(cwdAdlcDir, ent);
             const cst = lstatOrNull4(childPath);
             if (!cst || cst.isSymbolicLink() || !cst.isFile() && !cst.isDirectory()) continue;
@@ -23387,6 +23395,8 @@ ${denyLines}
           }
         } catch {
         }
+      } else if (cwdAdlcSt && !cwdAdlcSt.isSymbolicLink() && cwdAdlcSt.isFile()) {
+        preDash.push("--ro-bind", cwdAdlcDir, cwdAdlcDir);
       }
       const maskArgs = [];
       for (const d of maskDirs) {
@@ -23423,6 +23433,15 @@ ${denyLines}
 ${err?.stderr ?? ""}`.slice(-2e3);
     return { name, cmd: cmd2, ok: false, output, sandboxed: true };
   } finally {
+    if (sandboxCreatedAdlc) {
+      try {
+        for (const e of readdirSync17(cwdAdlcDir)) {
+          if (e.startsWith("tmp-")) forceRemoveTree(join37(cwdAdlcDir, e));
+        }
+        rmdirSync3(cwdAdlcDir);
+      } catch {
+      }
+    }
     if (bwrapCreatedNm) {
       try {
         rmdirSync3(join37(realCwd, "node_modules"));
@@ -23502,6 +23521,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commit
       isRootRepo = resolve22(worktreePath) === resolve22(repo);
     }
   }
+  const isEphemeralWt = isEphemeralAgbWorktree(worktreePath);
   const nestedGit = findNestedWorktreeGitEntry(worktreePath, { skipRootWorktreesDir: isRootRepo });
   if (nestedGit) {
     return { ok: false, kind: "scope_violation", error: `Physical containment escape (nested .git repository rejected): ${nestedGit}` };
@@ -23512,7 +23532,7 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commit
     const statusOut = execFileSync15("git", ["--no-replace-objects", "-c", `core.hooksPath=${NULL_HOOKS_PATH3}`, "-c", "core.fsmonitor=", "-c", "submodule.recurse=no", "status", "--porcelain=v1", "--ignore-submodules=all", "-z"], { cwd: worktreePath, env: gitEnv });
     if (statusOut.length > 0) {
       const addExcludes = [
-        ":(exclude)AGENTS.md",
+        ...isEphemeralWt ? [":(exclude)AGENTS.md"] : [],
         ":(exclude).adlc/tickets",
         ":(exclude).agb_home",
         ":(exclude).agb_home/**",
@@ -23795,12 +23815,13 @@ function verifyScopeAndAntiNoOp(repo, worktreePath, baseRefSha, ticket, { commit
       "HEAD",
       "--",
       ".",
-      ":(exclude)AGENTS.md",
+      ...isEphemeralWt ? [":(exclude)AGENTS.md"] : [],
       ":(exclude).adlc/tickets",
       ":(exclude).agb_home",
       ":(exclude).agb_home/**",
       ":(exclude)node_modules",
-      ":(exclude)node_modules/**"
+      ":(exclude)node_modules/**",
+      ...isRootRepo ? [":(exclude).worktrees", ":(exclude).worktrees/**", ":(exclude).booster", ":(exclude).booster/**"] : []
     ],
     { cwd: worktreePath, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: gitEnv }
   );
@@ -24179,8 +24200,8 @@ function buildDetachedAdlcTmpfsArgs(realWorktree) {
   if (!st || st.isSymbolicLink() || !st.isDirectory()) return [];
   const args = ["--tmpfs", srcAdlc];
   try {
-    for (const ent of readdirSync18(srcAdlc).slice(0, 16)) {
-      if (!ent || ent === "." || ent === ".." || ent.startsWith("tmp-")) continue;
+    const adlcChildren = readdirSync18(srcAdlc).filter((ent) => ent && ent !== "." && ent !== ".." && !ent.startsWith("tmp-")).slice(0, 32);
+    for (const ent of adlcChildren) {
       const childPath = join38(srcAdlc, ent);
       const cst = lstatSync20(childPath, { throwIfNoEntry: false });
       if (!cst || cst.isSymbolicLink() || !cst.isFile() && !cst.isDirectory()) continue;
@@ -24330,6 +24351,16 @@ function wrapConsensusGateCommand(cmd2, worktree, {
     extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(realSandboxTmpDir)}))`);
     extraDenies.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
     if (protectHostWorktree) {
+      const wtAdlcDir = join38(realWorktree, ".adlc");
+      if (!lstatSync20(wtAdlcDir, { throwIfNoEntry: false }) && isEphemeralAgbWorktree(realWorktree)) {
+        try {
+          mkdirSync18(wtAdlcDir, { mode: 448 });
+        } catch {
+        }
+      }
+      const wtAdlcTmpRegex = `^${escapeSbplRegex(wtAdlcDir)}/tmp-[^/]+(/|$)`;
+      extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(wtAdlcDir)}))`);
+      extraDenies.push(`(allow file-write* (regex #${JSON.stringify(wtAdlcTmpRegex)}))`);
       for (const extDir of extProtectedDirs) {
         extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
       }
@@ -24446,14 +24477,16 @@ ${denyHoldouts}
         inlinePinArgs = ["--args", "9"];
         fdRedirectToken = `9< ${shellQuote(argsFile)}`;
       }
+      const adlcTmpfsArgs = buildDetachedAdlcTmpfsArgs(realWorktree);
       preSepArgs = bindIdx !== -1 ? [
         ...preSepArgs.slice(0, bindIdx),
         ...enclosingRoArgs,
         ...preSepArgs.slice(bindIdx),
         ...extRoArgs,
         ...sbxRoArgs,
+        ...adlcTmpfsArgs,
         ...inlinePinArgs
-      ] : [...enclosingRoArgs, ...preSepArgs, ...extRoArgs, ...sbxRoArgs, ...inlinePinArgs];
+      ] : [...enclosingRoArgs, ...preSepArgs, ...extRoArgs, ...sbxRoArgs, ...adlcTmpfsArgs, ...inlinePinArgs];
     }
   } else if (sbxRoArgs.length > 0) {
     preSepArgs = [...preSepArgs, ...sbxRoArgs];
@@ -43104,7 +43137,7 @@ init_active_rails();
 init_adlc_bridge();
 import { execFileSync as execFileSync24 } from "node:child_process";
 import { createHash as createHash11, randomBytes as randomBytes4 } from "node:crypto";
-import { existsSync as existsSync47, lstatSync as lstatSync30, readdirSync as readdirSync23, readFileSync as readFileSync41, readlinkSync as readlinkSync5, realpathSync as realpathSync21 } from "node:fs";
+import { existsSync as existsSync47, lstatSync as lstatSync30, readdirSync as readdirSync23, readFileSync as readFileSync41, readlinkSync as readlinkSync5, realpathSync as realpathSync21, rmdirSync as rmdirSync5 } from "node:fs";
 import path5, { dirname as dirname30, join as join50, resolve as resolve38 } from "node:path";
 
 // lib/browser-gate.mjs
@@ -43614,6 +43647,12 @@ function cleanEphemeralNonTicketAdlc(candidateDir) {
     } catch {
     }
   }
+  try {
+    if (readdirSync23(adlcDir).length === 0) {
+      rmdirSync5(adlcDir);
+    }
+  } catch {
+  }
 }
 function captureCandidateTreeSnapshot(candidateDir, { isRootRepo = false, isEphemeralWt = false, realRepo = null } = {}) {
   const headSha = gitExec(candidateDir, ["rev-parse", "HEAD"]).trim();
@@ -43712,33 +43751,82 @@ function verifyWorkingTreeScope(realRepo, candidateDir, baseRefSha, ticket, acti
     }
   }
   const rawDiffModes = gitExec(candidateDir, ["diff", "--raw", "--no-renames", "-z", baseRefSha]);
-  const rawModeTokens = rawDiffModes.split("\0");
-  for (let mIdx = 0; mIdx + 1 < rawModeTokens.length; mIdx += 2) {
-    const meta = rawModeTokens[mIdx];
-    const mPath = rawModeTokens[mIdx + 1];
-    if (!meta || !meta.startsWith(":") || !mPath) continue;
-    const parts = meta.slice(1).trim().split(/\s+/);
-    if (parts[0] === "160000" || parts[1] === "160000") {
+  const cachedRawModes = gitExec(candidateDir, ["diff", "--cached", "--raw", "--no-renames", "-z", baseRefSha]);
+  for (const rawStream of [
+    { out: rawDiffModes, cached: false },
+    { out: cachedRawModes, cached: true }
+  ]) {
+    const rawModeTokens = rawStream.out.split("\0");
+    for (let mIdx = 0; mIdx + 1 < rawModeTokens.length; mIdx += 2) {
+      const meta = rawModeTokens[mIdx];
+      const mPath = rawModeTokens[mIdx + 1];
+      if (!meta || !meta.startsWith(":") || !mPath) continue;
+      const parts = meta.slice(1).trim().split(/\s+/);
+      if (parts[0] === "160000" || parts[1] === "160000") {
+        return {
+          ok: false,
+          kind: "scope_violation",
+          error: `Submodule gitlink (mode 160000) rejected: ${mPath}`
+        };
+      }
+      if (rawStream.cached && parts[1] === "120000" && parts[3] && !/^0+$/.test(parts[3])) {
+        let stagedTarget = "";
+        try {
+          stagedTarget = gitExec(candidateDir, ["cat-file", "blob", parts[3]]);
+        } catch {
+          return {
+            ok: false,
+            kind: "scope_violation",
+            error: `Unreadable staged symlink blob rejected: ${mPath}`
+          };
+        }
+        if (!stagedTarget || path5.isAbsolute(stagedTarget) || stagedTarget.startsWith("/") || stagedTarget.includes("\\") || /^[A-Za-z]:/.test(stagedTarget)) {
+          return {
+            ok: false,
+            kind: "scope_violation",
+            error: `Physical containment escape (staged symlink target): ${mPath} -> ${stagedTarget}`
+          };
+        }
+        const resolvedStaged = resolve38(dirname30(join50(candidateDir, mPath)), stagedTarget);
+        if (!resolvedStaged.startsWith(candidateDir + path5.sep) && resolvedStaged !== candidateDir) {
+          return {
+            ok: false,
+            kind: "scope_violation",
+            error: `Physical containment escape (staged symlink target): ${mPath} -> ${stagedTarget}`
+          };
+        }
+      }
+    }
+  }
+  const stagedVsHeadPaths = new Set(
+    gitExec(candidateDir, ["diff", "--cached", "--name-only", "-z", "HEAD"]).split("\0").filter((p) => p && !isIgnoredMetaPath(p, { isRootRepo, isEphemeralWt }))
+  );
+  if (stagedVsHeadPaths.size > 0) {
+    const unstagedVsIndex = gitExec(candidateDir, ["diff", "--name-only", "-z"]).split("\0").filter((p) => p && stagedVsHeadPaths.has(p));
+    if (unstagedVsIndex.length > 0) {
       return {
         ok: false,
         kind: "scope_violation",
-        error: `Submodule gitlink (mode 160000) rejected: ${mPath}`
+        error: `Staged index diverges from working tree on path: ${unstagedVsIndex[0]}`
       };
     }
   }
   const diffOut = gitExec(candidateDir, ["diff", "--name-status", "-M", "-C", "-z", baseRefSha]);
+  const cachedDiffOut = gitExec(candidateDir, ["diff", "--cached", "--name-status", "-M", "-C", "-z", baseRefSha]);
   const untrackedOut = gitExec(candidateDir, ["ls-files", "--others", "--exclude-standard", "-z"]);
   const entries = [];
-  const tokens = diffOut.split("\0");
-  let i = 0;
-  while (i < tokens.length && tokens[i]) {
-    const status = tokens[i];
-    if (status.startsWith("R") || status.startsWith("C")) {
-      entries.push({ status: status[0], paths: [tokens[i + 1], tokens[i + 2]], deletedPath: status.startsWith("R") ? tokens[i + 1] : null, untracked: false });
-      i += 3;
-    } else {
-      entries.push({ status: status[0], paths: [tokens[i + 1]], deletedPath: status === "D" ? tokens[i + 1] : null, untracked: false });
-      i += 2;
+  for (const nameStatusOut of [diffOut, cachedDiffOut]) {
+    const tokens = nameStatusOut.split("\0");
+    let i = 0;
+    while (i < tokens.length && tokens[i]) {
+      const status = tokens[i];
+      if (status.startsWith("R") || status.startsWith("C")) {
+        entries.push({ status: status[0], paths: [tokens[i + 1], tokens[i + 2]], deletedPath: status.startsWith("R") ? tokens[i + 1] : null, untracked: false });
+        i += 3;
+      } else {
+        entries.push({ status: status[0], paths: [tokens[i + 1]], deletedPath: status === "D" ? tokens[i + 1] : null, untracked: false });
+        i += 2;
+      }
     }
   }
   for (const unt of untrackedOut.split("\0").filter(Boolean)) {
@@ -44164,6 +44252,8 @@ async function runGateTicket(repo, ticketId, opts = {}) {
           }
         }
       }
+      const postStage5Violation = reverifyPostGateIntegrity();
+      if (postStage5Violation) return postStage5Violation;
       const passedHollow = Boolean(htRes.ok && (htRes.survived ?? 0) === 0);
       stages.hollowTest = {
         ok: passedHollow,
@@ -44644,12 +44734,23 @@ function buildAcceptanceDossier({
     throw new Error(`Invalid git base ref: ${ref}`);
   }
   const { canonRepo, boosterDir, exists } = resolveSafeBoosterDir(repo);
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
   const diffText = execFileSync25(
     "git",
     [
+      "--no-replace-objects",
       "--no-pager",
+      "-c",
+      `core.hooksPath=${nullHooksPath}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
       "diff",
       "--no-ext-diff",
+      "--no-textconv",
       "--no-color",
       "--src-prefix=a/",
       "--dst-prefix=b/",
@@ -44659,7 +44760,7 @@ function buildAcceptanceDossier({
     {
       cwd: canonRepo,
       encoding: "utf8",
-      env: sanitizedGitEnv(),
+      env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
       maxBuffer: 32 * 1024 * 1024
     }
   );

@@ -3104,12 +3104,23 @@ function buildAcceptanceDossier({
     throw new Error(`Invalid git base ref: ${ref}`);
   }
   const { canonRepo, boosterDir, exists } = resolveSafeBoosterDir(repo);
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
   const diffText = execFileSync5(
     "git",
     [
+      "--no-replace-objects",
       "--no-pager",
+      "-c",
+      `core.hooksPath=${nullHooksPath}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
       "diff",
       "--no-ext-diff",
+      "--no-textconv",
       "--no-color",
       "--src-prefix=a/",
       "--dst-prefix=b/",
@@ -3119,7 +3130,7 @@ function buildAcceptanceDossier({
     {
       cwd: canonRepo,
       encoding: "utf8",
-      env: sanitizedGitEnv(),
+      env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
       maxBuffer: 32 * 1024 * 1024
     }
   );

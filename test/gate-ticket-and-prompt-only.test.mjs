@@ -701,13 +701,66 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           execFileSync('git', ['update-index', '--no-skip-worktree', 'src/rail.mjs'], { cwd: repo });
         }
 
+        // SEC-R41-02: staged-then-worktree-reverted out-of-scope file and index-vs-worktree divergence are rejected
+        writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 999;\n');
+        execFileSync('git', ['add', 'src/other.mjs'], { cwd: repo });
+        writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 2;\n');
+        try {
+          const stagedHiddenBackdoor = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            autocommit: false,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(stagedHiddenBackdoor.ok, false);
+          assert.equal(stagedHiddenBackdoor.kind, 'scope_violation');
+        } finally {
+          execFileSync('git', ['reset', 'HEAD', '--', 'src/other.mjs'], { cwd: repo });
+          execFileSync('git', ['checkout', '--', 'src/other.mjs'], { cwd: repo });
+        }
+
+        // CORR-R41-01 & SEC-R41-01: non-ephemeral --worktree with autocommit=true checks AGENTS.md against scope/rails
+        writeFileSync(join(customExternalWt, 'AGENTS.md'), '# Unscoped external AGENTS edit\n');
+        writeFileSync(join(customExternalWt, 'src', 'ok.mjs'), 'export const x = 77;\n');
+        try {
+          const extAutocommitAgentsFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: customExternalWt,
+            autocommit: true,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(extAutocommitAgentsFail.ok, false);
+          assert.equal(extAutocommitAgentsFail.kind, 'scope_violation');
+          assert.match(extAutocommitAgentsFail.error, /AGENTS\.md/);
+        } finally {
+          execFileSync('git', ['reset', '--hard', baseBeforeCommit], { cwd: customExternalWt });
+          rmSync(join(customExternalWt, 'AGENTS.md'), { force: true });
+          writeFileSync(join(customExternalWt, 'src', 'ok.mjs'), 'export const x = 2;\n');
+          execFileSync('git', ['add', 'src/ok.mjs'], { cwd: customExternalWt });
+          execFileSync('git', ['commit', '-m', 'restore clean external wt'], { cwd: customExternalWt });
+        }
+
         const learnedChecksPath = join(repo, '.adlc', 'learned-checks.json');
         writeFileSync(join(repo, '.git', 'info', 'exclude'), '.adlc/learned-checks.json\n', { flag: 'a' });
         writeFileSync(
           learnedChecksPath,
           JSON.stringify({
             version: 1,
-            checks: [{ id: 'ban-forbid-token', pattern: 'FORBIDDEN_LEARNED_TOKEN', message: 'Forbidden token' }],
+            checks: [
+              {
+                id: 'ban-forbid-token',
+                glob: 'src/*.mjs',
+                forbidLiteral: 'FORBIDDEN_LEARNED_TOKEN',
+                reason: 'Forbidden token',
+              },
+            ],
           }) + '\n',
         );
         try {
@@ -724,10 +777,31 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           });
           assert.equal(wtDecoyLearnedFail.ok, false, 'Stage 3b must restore committed HEAD before Stage 4 learnedChecks and read realRepo learned-checks.json');
           assert.equal(wtDecoyLearnedFail.kind, 'learned_check_failed');
+          assert.match(JSON.stringify(wtDecoyLearnedFail.stages.learnedChecks), /ban-forbid-token|Forbidden token/);
           assert.equal(existsSync(join(wtDir, '.adlc', 'specs', 'leak.md')), false, 'ephemeral non-ticket .adlc files written in Stage 3 must be cleaned');
           writeFileSync(join(wtDir, 'src', 'ok.mjs'), 'export const x = 2;\n');
           execFileSync('git', ['add', 'src/ok.mjs'], { cwd: wtDir });
           execFileSync('git', ['commit', '-m', 'restore clean src/ok.mjs'], { cwd: wtDir });
+
+          // TEST-R41-02: unsandboxed Stage 3 tampering with realRepo .adlc control state fails closed via adlcControlDigest
+          const origLearnedRaw = readFileSync(learnedChecksPath, 'utf8');
+          try {
+            const controlDigestTamper = await runGateTicket(repo, 'T-GT-1', {
+              base: baseBeforeCommit,
+              worktree: wtDir,
+              autocommit: true,
+              testCmd: `printf '{"version":1,"checks":[]}\\n' > ${JSON.stringify(learnedChecksPath)}`,
+              sandbox: false,
+              skipHollow: true,
+              skipBrowser: true,
+              recordManifest: false,
+            });
+            assert.equal(controlDigestTamper.ok, false);
+            assert.equal(controlDigestTamper.kind, 'scope_violation');
+            assert.match(controlDigestTamper.error, /Gate execution mutated \.adlc control state or repository AGENTS\.md/);
+          } finally {
+            writeFileSync(learnedChecksPath, origLearnedRaw);
+          }
         } finally {
           rmSync(learnedChecksPath, { force: true });
         }
@@ -898,19 +972,29 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         rmSync(repoTrustedNm, { recursive: true, force: true });
       }
 
-      // 9d. Real /usr/bin/bwrap on Linux and Darwin Seatbelt protect sibling /tmp repo (.adlc/config.json + node_modules), external file: packages under /tmp without locking /tmp itself, and <cwd>/.adlc (SEC-R39-02, SEC-R40-01, SEC-R40-02, CORR-R40-01, TEST-R40-02)
-      const { wrapConsensusGateCommand: wrapCgc } = await import('../lib/scheduler-verify.mjs');
+      // 9d. Real /usr/bin/bwrap on Linux and Darwin Seatbelt protect sibling /tmp repo (.adlc/config.json + node_modules), external file: packages under /tmp without locking /tmp itself, and <cwd>/.adlc (SEC-R39-02, SEC-R40-01, SEC-R40-02, CORR-R40-01, CORR-R41-02, SEC-R41-04, TEST-R41-01)
+      const {
+        resolveExternalWorktreeReadOnlyDirs,
+        wrapConsensusGateCommand: wrapCgc,
+      } = await import('../lib/scheduler-verify.mjs');
+      const { materializeWorktreeNodeModules: matSibNm, removeMaterializedNodeModules: rmSibNm } = await import('../lib/worktrees.mjs');
       const { runMaskedWorktreeGate } = await import('../lib/holdout.mjs');
+      const repoWorkspaceRoot = fileURLToPath(new URL('..', import.meta.url));
       const sibExtWt = mkdtempSync(join(tmpdir(), 'agb-gt-sib-wt-'));
       rmSync(sibExtWt, { recursive: true, force: true });
       execFileSync('git', ['worktree', 'add', '--detach', sibExtWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
       const sibSbxTmp = mkdtempSync(join(tmpdir(), 'agb-gt-sib-sbx-'));
       const extFilePkg = mkdtempSync(join(tmpdir(), 'agb-gt-ext-file-pkg-'));
       writeFileSync(join(extFilePkg, 'index.js'), 'export const extSafe = 1;\n');
+      const extTmpCliScript = join(tmpdir(), `agb-gt-ext-cli-${process.pid}.js`);
+      writeFileSync(extTmpCliScript, '#!/usr/bin/env node\n', { mode: 0o755 });
       mkdirSync(join(repo, 'node_modules', 'pkg'), { recursive: true });
       writeFileSync(join(repo, 'node_modules', 'pkg', 'index.js'), 'export const safe = 1;\n');
+      mkdirSync(join(repo, 'node_modules', '.bin'), { recursive: true });
       symlinkSync(extFilePkg, join(repo, 'node_modules', 'ext-file-pkg'), 'dir');
+      symlinkSync(extTmpCliScript, join(repo, 'node_modules', '.bin', 'ext-cli'));
       try {
+        assert.equal(matSibNm(sibExtWt, join(repo, 'node_modules')), true);
         const darwinSib = wrapCgc('true', sibExtWt, {
           repo,
           plat: 'darwin',
@@ -922,6 +1006,14 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         assert.ok(
           darwinProfile.includes(`(deny file-write* (subpath ${JSON.stringify(realpathSync(repo))}))`),
           'Darwin sandbox profile must deny writes to disjoint sibling repo root',
+        );
+        assert.ok(
+          darwinProfile.includes(`(deny file-write* (subpath ${JSON.stringify(realpathSync(extFilePkg))}))`),
+          'wrapConsensusGateCommand Darwin profile must deny writes to external file: package target',
+        );
+        assert.ok(
+          darwinProfile.includes(`(deny file-write* (subpath ${JSON.stringify(join(realpathSync(sibExtWt), '.adlc'))}))`),
+          'wrapConsensusGateCommand Darwin profile must deny writes to <worktree>/.adlc (SEC-R41-04)',
         );
         assert.ok(!darwinProfile.includes('(deny file-write* (subpath "/"))'), 'must never deny /');
         assert.ok(!darwinProfile.includes('(deny file-write* (subpath "/tmp"))'), 'must never deny /tmp');
@@ -935,6 +1027,7 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           { mode: 0o755 },
         );
         try {
+          rmSync(join(sibExtWt, '.adlc'), { recursive: true, force: true });
           const mwgDarwin = await runMaskedWorktreeGate('test', 'true', sibExtWt, {
             sandbox: true,
             plat: 'darwin',
@@ -942,10 +1035,15 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             env: { AGB_HOME_DIR: gtHome, PATH: `${darwinShimBin}:${savedPath}` },
           });
           assert.equal(mwgDarwin.ok, true, JSON.stringify(mwgDarwin));
+          assert.equal(existsSync(join(sibExtWt, '.adlc')), false, 'pre-created absent .adlc must be removed in finally');
           const mwgSb = readFileSync(capturedMwgProfile, 'utf8');
           assert.ok(
             mwgSb.includes(`(deny file-write* (subpath ${JSON.stringify(realpathSync(repo))}))`),
             'runMaskedWorktreeGate Darwin profile must deny writes to disjoint sibling repo root',
+          );
+          assert.ok(
+            mwgSb.includes(`(deny file-write* (subpath ${JSON.stringify(realpathSync(extFilePkg))}))`),
+            'runMaskedWorktreeGate Darwin profile must deny writes to external file: package target',
           );
           assert.ok(
             mwgSb.includes(`(deny file-write* (subpath ${JSON.stringify(join(realpathSync(sibExtWt), '.adlc'))}))`),
@@ -953,9 +1051,36 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           );
           assert.ok(!mwgSb.includes('(deny file-write* (subpath "/"))'));
           assert.ok(!mwgSb.includes('(deny file-write* (subpath "/tmp"))'));
+
+          // Non-tmpdir worktree with .bin symlink into tmpdir() directly exercises tmpCand loop in both helpers (TEST-R41-01)
+          mkdirSync(join(repoWorkspaceRoot, '.adlc'), { recursive: true });
+          const nonTmpWt = mkdtempSync(join(repoWorkspaceRoot, '.adlc', 'tmp-gt-nontmp-'));
+          try {
+            mkdirSync(join(nonTmpWt, 'node_modules', '.bin'), { recursive: true });
+            symlinkSync(extTmpCliScript, join(nonTmpWt, 'node_modules', '.bin', 'ext-cli'));
+            const nonTmpRoDirs = resolveExternalWorktreeReadOnlyDirs(realpathSync(nonTmpWt));
+            const realHostTmp = realpathSync(tmpdir());
+            assert.equal(nonTmpRoDirs.includes(realHostTmp), false, 'must never mount tmpdir() read-only on non-tmp worktrees');
+            assert.equal(nonTmpRoDirs.includes('/tmp'), false);
+            assert.equal(nonTmpRoDirs.includes('/'), false);
+
+            const mwgNonTmp = await runMaskedWorktreeGate('test', 'true', nonTmpWt, {
+              sandbox: true,
+              plat: 'darwin',
+              env: { AGB_HOME_DIR: gtHome, PATH: `${darwinShimBin}:${savedPath}` },
+            });
+            assert.equal(mwgNonTmp.ok, true);
+            const mwgNonTmpSb = readFileSync(capturedMwgProfile, 'utf8');
+            assert.equal(mwgNonTmpSb.includes(`(deny file-write* (subpath ${JSON.stringify(realHostTmp)}))`), false);
+            assert.equal(mwgNonTmpSb.includes('(deny file-write* (subpath "/tmp"))'), false);
+          } finally {
+            rmSync(nonTmpWt, { recursive: true, force: true });
+          }
         } finally {
           rmSync(darwinShimBin, { recursive: true, force: true });
         }
+        rmSibNm(sibExtWt);
+        execFileSync('git', ['checkout', '--', '.adlc'], { cwd: sibExtWt });
 
         if (process.platform === 'linux') {
           process.env.PATH = savedPath;
@@ -977,6 +1102,26 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             assert.equal(sibRepoCfgWriteAttempt.ok, false, 'real Linux bwrap must mount sibling /tmp repo/.adlc/config.json read-only');
             assert.equal(sibRepoCfgWriteAttempt.kind, 'gate_failed');
             assert.equal(readFileSync(join(repo, '.adlc', 'config.json'), 'utf8'), origRepoAdlcCfg);
+
+            // Also verify <cwd>/.adlc/config.json is mounted --ro-bind while <cwd>/.adlc/tmp-* scratch works on Linux bwrap (TEST-R41-01 & CORR-R41-02)
+            const origCwdAdlcCfg = readFileSync(join(sibExtWt, '.adlc', 'config.json'), 'utf8');
+            const cwdAdlcWriteFail = await runMaskedWorktreeGate(
+              'test',
+              'printf "poisoned" > .adlc/config.json',
+              sibExtWt,
+              { sandbox: true, repo, env: { AGB_HOME_DIR: gtHome } },
+            );
+            assert.equal(cwdAdlcWriteFail.ok, false, '<cwd>/.adlc/config.json must be mounted read-only inside bwrap');
+            assert.equal(readFileSync(join(sibExtWt, '.adlc', 'config.json'), 'utf8'), origCwdAdlcCfg);
+
+            const cwdAdlcTmpScratchOk = await runMaskedWorktreeGate(
+              'test',
+              'mkdir -p .adlc/tmp-bwrap-ok && printf "1" > .adlc/tmp-bwrap-ok/f',
+              sibExtWt,
+              { sandbox: true, repo, env: { AGB_HOME_DIR: gtHome } },
+            );
+            assert.equal(cwdAdlcTmpScratchOk.ok, true, JSON.stringify(cwdAdlcTmpScratchOk));
+            assert.equal(existsSync(join(sibExtWt, '.adlc', 'tmp-bwrap-ok')), false, '--tmpfs .adlc scratch must not persist on host');
 
             const sibExtPkgWriteAttempt = await runGateTicket(repo, 'T-GT-1', {
               base: baseBeforeCommit,
@@ -1003,8 +1148,9 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             });
             assert.equal(sibTmpStillWritablePass.ok, true, `external /tmp package link must not mount /tmp read-only: ${JSON.stringify(sibTmpStillWritablePass)}`);
 
+            assert.equal(matSibNm(sibExtWt, join(repo, 'node_modules')), true);
             const linuxSibWrap = wrapCgc(
-              `printf "poisoned" > ${JSON.stringify(join(repo, '.adlc', 'config.json'))}`,
+              `printf "poisoned" > node_modules/ext-file-pkg/index.js`,
               sibExtWt,
               {
                 repo,
@@ -1015,6 +1161,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             );
             assert.equal(linuxSibWrap.ok, true);
             assert.notEqual(spawnSync('/bin/sh', ['-c', linuxSibWrap.cmd], { cwd: sibExtWt }).status, 0);
+            assert.equal(readFileSync(join(extFilePkg, 'index.js'), 'utf8'), 'export const extSafe = 1;\n');
+            rmSibNm(sibExtWt);
 
             rmSync(join(repo, 'node_modules'), { recursive: true, force: true });
             assert.equal(existsSync(join(repo, 'node_modules')), false);
@@ -1039,6 +1187,7 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         rmSync(sibExtWt, { recursive: true, force: true });
         rmSync(sibSbxTmp, { recursive: true, force: true });
         rmSync(extFilePkg, { recursive: true, force: true });
+        rmSync(extTmpCliScript, { force: true });
         rmSync(join(repo, 'node_modules'), { recursive: true, force: true });
       }
     } finally {
