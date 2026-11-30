@@ -165,6 +165,7 @@ Edge convention: `{ "to": X }` on ticket A means A completes before X starts.
         "test/adlc-tool.test.mjs",
         "test/agy-1-5-9-print.test.mjs",
         "test/builder-stream-json.test.mjs",
+        "test/cache-stable-charters.test.mjs",
         "test/prosecute.test.mjs",
         "test/scheduler-warm-resume.test.mjs",
         "test/scheduler.test.mjs"

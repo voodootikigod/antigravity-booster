@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { runAdlcTool, scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
+import { isSensitiveGateEnvKey, runAdlcTool, scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
 import { applyModelRouterTiers } from '../lib/plan.mjs';
 import { applyMergeForecast } from '../lib/preflight.mjs';
 import { runHollowTest } from '../lib/prosecute.mjs';
@@ -291,8 +291,10 @@ test('refactored call sites forward exact expected CLI arguments including --jso
 
     const prevSandbox = process.env.AGB_SANDBOX_GATES;
     process.env.AGB_SANDBOX_GATES = '0';
+    const htWt = join(tmpDir, 'ht-wt');
+    mkdirSync(htWt, { recursive: true });
     try {
-      const ht = await runHollowTest({ worktree: REPO_ROOT, testCmd: 'npm test', base: 'origin/custom-base', adlcBin });
+      const ht = await runHollowTest({ worktree: htWt, testCmd: 'npm test', base: 'origin/custom-base', adlcBin });
       assert.equal(ht.ok, true);
       assert.equal(ht.total, 3);
     } finally {
@@ -352,6 +354,15 @@ test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/adm
     AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
     AGB_CUSTOM_FLAG: 'keep',
   };
+  assert.equal(isSensitiveGateEnvKey(''), false);
+  assert.equal(isSensitiveGateEnvKey(null), false);
+  assert.equal(isSensitiveGateEnvKey(undefined), false);
+  assert.equal(isSensitiveGateEnvKey('PATH'), false);
+  assert.equal(isSensitiveGateEnvKey('AGB_ALLOW_CUSTOM_ADLC_CLI'), false);
+  assert.equal(isSensitiveGateEnvKey('ADLC_P4_ENFORCEMENT'), false);
+  assert.equal(isSensitiveGateEnvKey('ADLC_ADMIN_KEY'), true);
+  assert.equal(isSensitiveGateEnvKey('ADLC_MANIFEST_KEY'), true);
+
   const scrubbed = scrubDeterministicAdlcEnv(sampleEnv);
   assert.equal(scrubbed.PATH, '/usr/bin');
   assert.equal(scrubbed.AGB_ALLOW_CUSTOM_ADLC_CLI, '1');

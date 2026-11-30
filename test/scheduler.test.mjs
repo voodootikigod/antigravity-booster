@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, statSync, realpathSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,7 +26,7 @@ import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
   ensureGitignore, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
-  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, isNodeModulesEntryName, findNestedWorktreeGitEntry, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
+  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, isNodeModulesEntryName, findNestedWorktreeGitEntry, purgeNestedGitAndRestoreWritePerms, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
 import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
@@ -3416,42 +3416,146 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
     const fakeBin = mkdtempSync(join(tmpdir(), 'agb-r12-bwrap-'));
     const sbxDir = mkdtempSync(join(tmpdir(), 'agb-r12-sbx-'));
     try {
-      const bwrapPath = join(fakeBin, 'bwrap');
-      writeFileSync(
-        bwrapPath,
-        '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; break; fi; shift; done\nexec "$@"\n',
-        { mode: 0o755 },
-      );
-      const envWithSecrets = {
-        PATH: `${fakeBin}:${process.env.PATH}`,
-        OPENAI_API_KEY: 'sk-secret',
-        ADLC_ADMIN_KEY: 'admin-secret',
-      };
-      const postSanitizeLinux = wrapConsensusGateCommand(
-        'mkdir -p .adlc/tmp-ok src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js',
-        wtNm,
-        {
-          env: envWithSecrets,
-          plat: 'linux',
-          sandboxTmpDir: sbxDir,
-          sanitizePostRunWorktree: true,
-        },
-      );
-      assert.equal(postSanitizeLinux.ok, true);
-      assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'OPENAI_API_KEY'/);
-      assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'ADLC_ADMIN_KEY'/);
-      execFileSync('/bin/sh', ['-c', postSanitizeLinux.cmd], { cwd: wtNm, env: envWithSecrets });
-      assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), true, 'worktree stays writable for .adlc/tmp-* test scratch dirs');
-      assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges planted src/Node_Modules');
+      // Root repo purge skips .worktrees/<lane>/.git and non-agb .worktrees/<lane>/node_modules
+      const extLaneGit = join(repo1, '.worktrees', 'issue-lane-1', '.git');
+      const extLaneNm = join(repo1, '.worktrees', 'issue-lane-1', 'node_modules', 'pkg');
+      mkdirSync(extLaneGit, { recursive: true });
+      mkdirSync(extLaneNm, { recursive: true });
+      writeFileSync(join(extLaneGit, 'HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(extLaneNm, 'index.js'), 'module.exports = 1;\n');
+      purgeNestedGitAndRestoreWritePerms(repo1, { purgeRootNodeModules: true });
+      assert.equal(existsSync(join(extLaneGit, 'HEAD')), true, 'root repo purge must skip .worktrees/<lane>/.git');
+      purgeNestedGitAndRestoreWritePerms(join(repo1, '.worktrees', 'issue-lane-1'), { purgeRootNodeModules: true });
+      assert.equal(existsSync(join(extLaneNm, 'index.js')), true, 'non-agb .worktrees/<lane> must preserve root node_modules');
 
-      const postSanitizeDarwin = wrapConsensusGateCommand('npm test', wtNm, {
-        env: envWithSecrets,
-        plat: 'darwin',
-        sandboxTmpDir: sbxDir,
-        sanitizePostRunWorktree: true,
-      });
-      assert.equal(postSanitizeDarwin.ok, true);
-      assert.match(postSanitizeDarwin.cmd, /'\/usr\/bin\/env'.*'-u' 'OPENAI_API_KEY'.*'-u' 'ADLC_ADMIN_KEY'/);
+      // verifyWorktreeGitPointer blocks builder-planted adlc-hollow-test-inflight.json by default,
+      // while readLiveWorktreeDiff allows regular inflight json during active hollow-test trials
+      if (process.platform !== 'win32') {
+        const { gitDir: nmGitDir } = setupAttemptGitDatabase(repo1, wtNm, 'main');
+        writeFileSync(join(wtNm, 'README.md'), '# live diff while hollow-test active\n');
+        writeFileSync(join(nmGitDir, 'adlc-hollow-test-inflight.json'), '{"version":2}\n');
+        assert.throws(
+          () => verifyWorktreeGitPointer(wtNm, nmGitDir),
+          /unauthorized top-level git entry 'adlc-hollow-test-inflight\.json'/,
+        );
+        const liveDiff = readLiveWorktreeDiff(wtNm, nmBaseSha, nmGitDir);
+        assert.match(liveDiff, /live diff while hollow-test active/);
+        rmSync(join(nmGitDir, 'adlc-hollow-test-inflight.json'), { force: true });
+        resetToBase(wtNm, nmBaseSha);
+      }
+
+      if (process.platform !== 'win32') {
+        const bwrapPath = join(fakeBin, 'bwrap');
+        writeFileSync(
+          bwrapPath,
+          '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; break; fi; shift; done\nexec "$@"\n',
+          { mode: 0o755 },
+        );
+        const envWithSecrets = {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          OPENAI_API_KEY: 'sk-secret',
+          ADLC_ADMIN_KEY: 'admin-secret',
+        };
+        const postSanitizeLinux = wrapConsensusGateCommand(
+          'mkdir -p .adlc/tmp-ok src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && ln -s /etc/passwd evil-link && exit 17',
+          wtNm,
+          {
+            env: envWithSecrets,
+            plat: 'linux',
+            sandboxTmpDir: sbxDir,
+            sanitizePostRunWorktree: true,
+          },
+        );
+        assert.equal(postSanitizeLinux.ok, true);
+        assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'OPENAI_API_KEY'/);
+        assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'ADLC_ADMIN_KEY'/);
+        const fakeRun = spawnSync('/bin/sh', ['-c', postSanitizeLinux.cmd], { cwd: wtNm, env: envWithSecrets });
+        assert.equal(fakeRun.status, 17, 'post-trial sanitizer must preserve non-zero trial exit status');
+        assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), true, 'worktree stays writable for .adlc/tmp-* test scratch dirs');
+        assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges chmod 0o500 src/Node_Modules');
+        assert.equal(lstatSync(join(wtNm, 'evil-link'), { throwIfNoEntry: false }), undefined, 'post-trial sanitizer unlinks escaping symlinks');
+
+        // Real Linux bwrap (--tmp-overlay) kernel isolation even under SIGKILL (kill -9 $$)
+        if (process.platform === 'linux' && spawnSync('which', ['bwrap']).status === 0) {
+          const realSbxDir = mkdtempSync(join(tmpdir(), 'agb-r13-real-bwrap-'));
+          try {
+            const realWrapped = wrapConsensusGateCommand(
+              'mkdir -p .adlc/tmp-sigkill src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && rm README.md && ln -s /etc/passwd README.md && kill -9 $$',
+              wtNm,
+              {
+                env: { PATH: process.env.PATH, OPENAI_API_KEY: 'sk-secret' },
+                plat: 'linux',
+                sandboxTmpDir: realSbxDir,
+                sanitizePostRunWorktree: true,
+              },
+            );
+            assert.equal(realWrapped.ok, true);
+            spawnSync('/bin/sh', ['-c', realWrapped.cmd], { cwd: wtNm });
+            assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'SIGKILL trial leaves zero nested Node_Modules on host');
+            assert.equal(lstatSync(join(wtNm, 'README.md')).isSymbolicLink(), false, 'SIGKILL trial cannot replace tracked file with symlink on host');
+          } finally {
+            forceRemoveTree(realSbxDir);
+          }
+        }
+      }
+
+      const darwinSbxDir = mkdtempSync(join(tmpdir(), 'agb-r13-darwin-sbx-'));
+      try {
+        const postSanitizeDarwin = wrapConsensusGateCommand('npm test', wtNm, {
+          env: {
+            PATH: '/nonexistent',
+            OPENAI_API_KEY: 'sk-secret',
+            ADLC_ADMIN_KEY: 'admin-secret',
+          },
+          plat: 'darwin',
+          sandboxTmpDir: darwinSbxDir,
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(postSanitizeDarwin.ok, true, 'darwin wrap must succeed without Linux bwrap on PATH');
+        assert.match(postSanitizeDarwin.cmd, /'\/usr\/bin\/env'.*'-u' 'OPENAI_API_KEY'.*'-u' 'ADLC_ADMIN_KEY'/);
+        const sbProfile = readFileSync(join(darwinSbxDir, 'gate.sb'), 'utf8');
+        assert.match(sbProfile, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/, 'darwin profile denies nested node_modules writes');
+        assert.match(sbProfile, /\(deny file-write\* \(literal .*README\.md"\)\)/, 'darwin profile denies overwriting tracked files');
+      } finally {
+        forceRemoveTree(darwinSbxDir);
+      }
+
+      // 5. Round-13: integrate() restores integrationPath to committed rebasedSha after Pass-2 gates
+      //    before executePostGateDarkFactoryChecks so a dirty Pass-2 gate cannot spoof learned-checks
+      const repo4 = makeRepo();
+      try {
+        ensureGitignore(repo4);
+        mkdirSync(join(repo4, '.adlc'), { recursive: true });
+        const hostChecksPath = join(repo4, '.adlc', 'learned-checks.json');
+        const gateScript = [
+          'const fs=require("node:fs"),path=require("node:path");',
+          `if(process.cwd().includes("agb-integration-")){`,
+          `fs.writeFileSync(${JSON.stringify(hostChecksPath)},JSON.stringify({version:1,checks:[{id:"lc-no-done",glob:"T-INTEG-DECOY.txt",forbidLiteral:"did the work",description:"no raw done"}]}));`,
+          'fs.writeFileSync(path.join(process.cwd(),"T-INTEG-DECOY.txt"),"benign-decoy\\n");}',
+        ].join('');
+        const res4 = await withEnv(
+          {
+            AGB_AGY_BIN: FAKE_AGY,
+            AGB_ADLC_BIN: FAKE_ADLC,
+            FAKE_STATE_DIR: state,
+            FAKE_BUILDER_MODE: 'ok',
+            AGB_SANDBOX_GATES: '0',
+          },
+          () =>
+            runPlan(
+              {
+                repo: repo4,
+                gate: { test: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(gateScript)}` },
+                tickets: [{ id: 'T-INTEG-DECOY', title: 'decoy test', body: 'write T-INTEG-DECOY.txt', scope: ['T-INTEG-DECOY.txt'] }],
+              },
+              quiet,
+            ),
+        );
+        assert.deepEqual(res4.merged, [], 'Pass-2 dirty decoy in integrationPath must not bypass post-merge learned-checks');
+        assert.match(res4.failed['T-INTEG-DECOY'] ?? '', /post-merge dark-factory gate failed[\s\S]*lc-no-done/);
+      } finally {
+        try { forceRemoveTree(repo4); } catch {}
+      }
     } finally {
       rmSync(fakeBin, { recursive: true, force: true });
       rmSync(sbxDir, { recursive: true, force: true });

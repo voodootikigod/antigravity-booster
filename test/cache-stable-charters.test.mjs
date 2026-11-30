@@ -80,4 +80,19 @@ test('builderAgentsMd, regenPrompt, warmRegenPrompt, and prosecutionPrompt share
   assert.ok(p1.startsWith(PROSECUTOR_STATIC_PREFIX));
   assert.ok(p2.startsWith(PROSECUTOR_STATIC_PREFIX));
   assert.equal(p1, prosecutionPrompt({ id: 'T-A', body: 'spec A', scope: ['lib/a.mjs'] }, 'diff A', undefined, null, { seed }));
+
+  const rawErr = `PREFIX_GUARD_${'z'.repeat(600)}`;
+  const pErr = prosecutionPrompt(
+    { id: 'T-A', body: 'spec A', scope: ['lib/a.mjs'] },
+    'diff A',
+    undefined,
+    { ok: false, error: rawErr },
+    { seed },
+  );
+  const expectedSlice = rawErr.slice(0, 500);
+  assert.equal(expectedSlice.length, 500);
+  assert.match(
+    pErr,
+    new RegExp(`<<UNTRUSTED:HOLLOW_TEST_ERROR:[0-9a-f]{32}>>\\n${expectedSlice}\\n<<END:HOLLOW_TEST_ERROR:[0-9a-f]{32}>>`),
+  );
 });

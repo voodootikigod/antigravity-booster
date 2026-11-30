@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +79,47 @@ test('runHollowTest: no testCmd short-circuits without invoking adlc at all', as
   const r = await runHollowTest({ worktree: '/tmp' });
   assert.equal(r.ok, false);
   assert.match(r.error, /no gate test command configured/);
+});
+
+test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktree and restores mutated tracked files + inflight records in finally', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'agb-ht-cleanup-'));
+  try {
+    const wt = join(parent, '.worktrees', 'agb-t1');
+    const gitDb = join(parent, '.worktrees', '.attempt_git', 'agb-t1');
+    mkdirSync(wt, { recursive: true });
+    execFileSync('git', ['init', '-b', 'candidate', wt], { stdio: 'ignore' });
+    rmSync(join(wt, '.git'), { recursive: true, force: true });
+    execFileSync('git', ['init', '--bare', '-b', 'candidate', gitDb], { stdio: 'ignore' });
+    execFileSync('git', ['--git-dir', gitDb, 'config', 'core.bare', 'false'], { stdio: 'ignore' });
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitDb}\n`);
+    writeFileSync(join(wt, 'tracked.mjs'), 'export const v = 1;\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: wt, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-m', 'init'], { cwd: wt, stdio: 'ignore' });
+
+    // Plant spoofed root node_modules (.agb-materialized) + inflight + atomic temp + dirty tracked file + escaping symlink
+    mkdirSync(join(wt, 'node_modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wt, 'node_modules', '.agb-materialized'), 'spoof');
+    writeFileSync(join(wt, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    writeFileSync(join(gitDb, 'adlc-hollow-test-inflight.json'), '{"version":2}\n');
+    writeFileSync(join(gitDb, 'adlc-hollow-test-inflight.json.tmp-999-0123456789abcdef'), 'tmp');
+    writeFileSync(join(wt, 'tracked.mjs.tmp-999-0123456789abcdef'), 'mutant');
+    writeFileSync(join(wt, 'tracked.mjs'), 'export const v = 999;\n');
+    symlinkSync('/etc/passwd', join(wt, 'escape-link'));
+
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r = await runHollowTest({ worktree: wt, testCmd: 'npm test' });
+      assert.equal(r.ok, false);
+    });
+
+    assert.equal(existsSync(join(wt, 'node_modules')), false, 'spoofed root node_modules must be purged before hollow-test');
+    assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json')), false, 'inflight json must be cleared');
+    assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json.tmp-999-0123456789abcdef')), false, 'inflight tmp must be cleared');
+    assert.equal(existsSync(join(wt, 'tracked.mjs.tmp-999-0123456789abcdef')), false, 'atomic mutant tmp must be cleared');
+    assert.equal(lstatSync(join(wt, 'escape-link'), { throwIfNoEntry: false }), undefined, 'escaping symlink must be unlinked');
+    assert.equal(readFileSync(join(wt, 'tracked.mjs'), 'utf8'), 'export const v = 1;\n', 'mutated tracked file must be restored to HEAD');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 // --- prosecute(): evidence gate ---
