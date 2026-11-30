@@ -23430,7 +23430,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
   }
   const protectHostWorktree = Boolean(sanitizePostRunWorktree || isolateWorktreeWrites);
   const enclosingRepoRoot = protectHostWorktree ? resolveEnclosingWorktreeRepoRoot(realWorktree) : null;
-  const unsetKeys = Object.keys(env).filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSensitiveGateEnvKey(k));
+  const unsetKeys = Object.keys(env).filter((k) => k.length > 0 && !/[\0=]/.test(k) && isSensitiveGateEnvKey(k));
   const withPostSanitize = (sandboxCmd) => sanitizePostRunWorktree ? `${sandboxCmd}; __agb_rc=$?; ${shellQuote(process.execPath)} -e ${shellQuote(POST_HOLLOW_TRIAL_PURGE_SCRIPT)} ${shellQuote(realWorktree)} || exit 126; exit $__agb_rc` : sandboxCmd;
   if (plat === "darwin") {
     const defaultProfile = join38(sandboxTmpDir, "gate.sb");
@@ -23577,7 +23577,8 @@ ${extraDenies.join("\n")}
   } else if (sbxRoArgs.length > 0) {
     preSepArgs = [...preSepArgs, ...sbxRoArgs];
   }
-  const quotedPre = ["bwrap", ...preSepArgs, ...bwrapUnsetArgs, ...tmpfsMasks].map(shellQuote);
+  const envScrubPrefix = unsetKeys.length > 0 ? ["/usr/bin/env", ...unsetKeys.flatMap((k) => ["-u", k])] : [];
+  const quotedPre = [...envScrubPrefix, "bwrap", ...preSepArgs, ...bwrapUnsetArgs, ...tmpfsMasks].map(shellQuote);
   if (fdRedirectToken) quotedPre.push(fdRedirectToken);
   const bwCmd = [...quotedPre, ...baseBwrap.slice(sepIdx).map(shellQuote)].join(" ");
   return {
@@ -23599,12 +23600,14 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
     return { ok: false, applied: false, error: "no regular non-symlink changed files to fix" };
   }
   const sandboxTmpDir = mkdtempSync8(join38(tmpdir10(), "agb-cf-sbx-"));
+  const cfChildEnv = scrubLlmAdlcEnv(process.env);
   try {
     try {
       chmodSync9(sandboxTmpDir, 448);
     } catch {
     }
     const wrappedTest = wrapConsensusGateCommand(testCmd, worktree, {
+      env: cfChildEnv,
       sandboxTmpDir,
       isolateWorktreeWrites: true,
       protectFiles: regularFiles,
@@ -23615,6 +23618,7 @@ async function runConsensusFix({ worktree, testCmd, railsCmd, files, rails = [],
     const args = ["--allow-dirty", "--test-cmd", wrappedTest.cmd, "--files", regularFiles.join(",")];
     if (effectiveRailsCmd) {
       const wrappedRails = wrapConsensusGateCommand(effectiveRailsCmd, worktree, {
+        env: cfChildEnv,
         sandboxTmpDir,
         isolateWorktreeWrites: true,
         allowTrackedBuildOutputs: Boolean(railsCmd),
@@ -24478,6 +24482,7 @@ async function runHollowTest({
         };
       }
       const wrapped = wrapConsensusGateCommand(effectiveTestCmd, worktree, {
+        env: scrubDeterministicAdlcEnv(process.env),
         sandboxTmpDir: hollowSandboxDir,
         sanitizePostRunWorktree: true
       });
@@ -38979,6 +38984,7 @@ ${postDarkCheck.error}`);
               let hollowTestCmd = baseTestCmd;
               if (process.env.AGB_SANDBOX_GATES !== "0") {
                 const wrapped = wrapConsensusGateCommand(baseTestCmd, integrationPath, {
+                  env: scrubDeterministicAdlcEnv(process.env),
                   sandboxTmpDir: hollowSandboxDir,
                   sanitizePostRunWorktree: true
                 });

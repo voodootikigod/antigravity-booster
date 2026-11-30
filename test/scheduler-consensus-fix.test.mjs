@@ -306,7 +306,10 @@ test('wrapConsensusGateCommand & runConsensusFix: wraps gate commands in OS sand
       );
       assert.equal(okRes.ok, true);
       const inv = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
-      assert.match(inv, /test-cmd=('bwrap'|'sandbox-exec') .*'pytest'.*rails=('bwrap'|'sandbox-exec') .*'ruff check' require-rails=true/);
+      assert.match(
+        inv,
+        /test-cmd=(?:'\/usr\/bin\/env' (?:'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'pytest'.*rails=(?:'\/usr\/bin\/env' (?:'-u' '[^']+' )+)?('bwrap'|'sandbox-exec') .*'ruff check' require-rails=true/,
+      );
 
       // 6. On Linux without bwrap on PATH, runConsensusFix fails closed without invoking adlc consensus-fix
       if (process.platform === 'linux') {
@@ -659,6 +662,50 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
     }
 
+    // 2b. Linux wrapConsensusGateCommand scrubs bwrap's own environment via /usr/bin/env -u so /proc/1/environ never leaks API keys
+    const envWithCanarySecrets = {
+      ...envNoOverlay,
+      OPENAI_API_KEY: 'sk-leak-canary-r18',
+      ANTHROPIC_API_KEY: 'ant-leak-canary-r18',
+      GEMINI_API_KEY: 'gem-leak-canary-r18',
+      'X-API-KEY': 'hdr-leak-canary-r18',
+    };
+    const procLeakWrap = wrapConsensusGateCommand(
+      'cat /proc/1/environ /proc/self/environ 2>/dev/null | tr "\\0" "\\n"',
+      wt,
+      {
+        env: envWithCanarySecrets,
+        plat: 'linux',
+        sandboxTmpDir: sbxDir,
+        isolateWorktreeWrites: true,
+        allowTrackedBuildOutputs: true,
+        protectFiles: ['dist/bundle.js', ...manyProtect],
+        railGlobs: ['RAIL.txt'],
+      },
+    );
+    assert.equal(procLeakWrap.ok, true);
+    assert.match(
+      procLeakWrap.cmd,
+      /^'\/usr\/bin\/env' (?:'-u' '[^']+' )+'bwrap' /,
+      'Linux wrapConsensusGateCommand must scrub bwrap parent environment via leading /usr/bin/env -u',
+    );
+    assert.ok(procLeakWrap.cmd.includes("'-u' 'OPENAI_API_KEY'"));
+    assert.ok(procLeakWrap.cmd.includes("'-u' 'ANTHROPIC_API_KEY'"));
+    assert.ok(procLeakWrap.cmd.includes("'-u' 'GEMINI_API_KEY'"));
+    assert.ok(procLeakWrap.cmd.includes("'-u' 'X-API-KEY'"));
+    if (canExecRealNoOverlayBwrap) {
+      const procExec = spawnSync('/bin/sh', ['-c', procLeakWrap.cmd], {
+        cwd: wt,
+        env: envWithCanarySecrets,
+        encoding: 'utf8',
+      });
+      assert.equal(procExec.status, 0, `real bwrap /proc/1/environ check failed: ${procExec.stderr ?? ''}`);
+      assert.equal(procExec.stdout.includes('sk-leak-canary-r18'), false, '/proc/1/environ leaked OPENAI_API_KEY');
+      assert.equal(procExec.stdout.includes('ant-leak-canary-r18'), false, '/proc/1/environ leaked ANTHROPIC_API_KEY');
+      assert.equal(procExec.stdout.includes('gem-leak-canary-r18'), false, '/proc/1/environ leaked GEMINI_API_KEY');
+      assert.equal(procExec.stdout.includes('hdr-leak-canary-r18'), false, '/proc/1/environ leaked X-API-KEY');
+    }
+
     // 3. Darwin testCmd + railsCmd sharing the SAME sandboxTmpDir do NOT overwrite gate.sb,
     //    and committed in-worktree symlinks + sibling tracked files stay write-denied
     const sharedDarwinSbx = mkdtempSync(join(tmpdir(), 'agb-cf-r15-dshared-'));
@@ -735,7 +782,13 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       symlinkSync('/etc/passwd', join(wt, 'bad-cf-link'));
 
       await withEnv(
-        { AGB_ADLC_BIN: FAKE_ADLC, PATH: envNoOverlay.PATH, FAKE_STATE_DIR: state },
+        {
+          AGB_ADLC_BIN: FAKE_ADLC,
+          PATH: envNoOverlay.PATH,
+          FAKE_STATE_DIR: state,
+          OPENAI_API_KEY: 'sk-cf-live',
+          PUSHOVER_TOKEN: 'host-secret-var',
+        },
         () =>
           runConsensusFix({
             worktree: wt,
@@ -751,6 +804,8 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       const cfMatch = cfInv.match(/^test-cmd=(.*) files=dist\/bundle\.js rails=(.*) require-rails=true$/m);
       assert.ok(cfMatch, `unexpected consensus-fix invocation format: ${cfInv}`);
       const [, testCmdPart, railsCmdPart] = cfMatch;
+      assert.equal(cfInv.includes('PUSHOVER_TOKEN'), false, 'non-LLM host secret var names must not leak into wrapped gate command');
+      assert.ok(testCmdPart.includes("'-u' 'OPENAI_API_KEY'") && railsCmdPart.includes("'-u' 'OPENAI_API_KEY'"), 'LLM provider keys must be scrubbed via /usr/bin/env -u');
       if (process.platform === 'linux') {
         const testRo = testCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
         const railsRo = railsCmdPart.match(/'--ro-bind' '([^']*\/agb-cf-sbx-[A-Za-z0-9_-]+)' '\1'/);
