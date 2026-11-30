@@ -18,10 +18,10 @@ const FAKE_ADLC = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url)
 function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'agb-cf-'));
   const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
-  g('init', '-q', '-b', 'main');
+  g('init', '-q', '--template=', '-b', 'main');
   g('config', 'user.email', 't@t'); g('config', 'user.name', 't'); g('config', 'commit.gpgsign', 'false');
   writeFileSync(join(dir, 'README.md'), 'hello\n');
-  g('add', '-A'); g('commit', '-qm', 'init');
+  g('add', '-A'); g('commit', '-qm', 'init', '--no-verify', '--no-gpg-sign');
   return dir;
 }
 
@@ -378,7 +378,7 @@ test('runPlan: consensus-fix candidate violating symbol_rails or symbol_scope is
     mkdirSync(join(repo, 'src'), { recursive: true });
     writeFileSync(join(repo, 'src', 'mod.mjs'), modContent(1, 42));
     execFileSync('git', ['add', 'src/mod.mjs'], { cwd: repo });
-    execFileSync('git', ['commit', '-qm', 'add src/mod.mjs'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'add src/mod.mjs', '--no-verify', '--no-gpg-sign'], { cwd: repo });
 
     // Custom fake agy: delegates quota/version/models/prosecutor (readonly) to FAKE_AGY;
     // builder edits ONLY editableFn and records its received prompt per strike.
@@ -469,7 +469,7 @@ test('runPlan: consensus-fix candidate violating symbol_rails or symbol_scope is
       mkdirSync(join(repo2, 'src'), { recursive: true });
       writeFileSync(join(repo2, 'src', 'mod.mjs'), modContent(1, 42));
       execFileSync('git', ['add', 'src/mod.mjs'], { cwd: repo2 });
-      execFileSync('git', ['commit', '-qm', 'add src/mod.mjs'], { cwd: repo2 });
+      execFileSync('git', ['commit', '-qm', 'add src/mod.mjs', '--no-verify', '--no-gpg-sign'], { cwd: repo2 });
 
       const reportScope = await withEnv(
         {
@@ -886,6 +886,8 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
         '  printf "POISON-UNTRACKED\\n" > T1-poison.txt',
         '  printf "STAGED-ROGUE\\n" > T1-staged-rogue.txt',
         '  git add T1-staged-rogue.txt',
+        '  mkdir -p .adlc/specs',
+        '  printf "POISON-SPEC\\n" > .adlc/specs/rogue.md',
         '  rm -f dist/readme-link 2>/dev/null || true',
         '  printf "CLOBBERED-SYMLINK\\n" > dist/readme-link',
         '  echo \'{"survivors":[{}],"discarded":[{}],"failed":[],"allDivergent":false,"applied":true}\'',
@@ -919,6 +921,7 @@ test('runPlan: consensus-fix discards rejected candidate side effects (poisoned 
     assert.equal(readFileSync(join(repo, 'dist', 'bundle.js'), 'utf8'), 'clean-baseline-bundle\n', 'rejected candidate dist/bundle.js side effect must not enter HEAD');
     assert.equal(existsSync(join(repo, 'T1-poison.txt')), false, 'rejected candidate untracked in-scope file must not enter HEAD');
     assert.equal(existsSync(join(repo, 'T1-staged-rogue.txt')), false, 'rejected candidate staged file must be unstaged and cleaned');
+    assert.equal(existsSync(join(repo, '.adlc', 'specs', 'rogue.md')), false, 'verifyScopeAndAntiNoOp commitUnstaged:false must not sweep uncleaned .adlc/specs side effect');
     if (process.platform !== 'win32') {
       assert.equal(lstatSync(join(repo, 'dist', 'readme-link')).isSymbolicLink(), true, 'clobbered tracked symlink restored from HEAD');
     }

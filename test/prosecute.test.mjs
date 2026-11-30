@@ -122,7 +122,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
       customHtAdlc,
       [
         '#!/usr/bin/env node',
-        'import { existsSync, lstatSync, symlinkSync, writeFileSync } from "node:fs";',
+        'import { existsSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
         'import { execFileSync, spawnSync } from "node:child_process";',
         `const gitDb = ${JSON.stringify(gitDb)};`,
         `const preMarker = ${JSON.stringify(preMarker)};`,
@@ -134,7 +134,8 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
         '    existsSync(gitDb + "/adlc-hollow-test-inflight.json.tmp-999-0123456789abcdef") ||',
         '    existsSync("tracked.mjs.tmp-999-0123456789abcdef") ||',
         '    Boolean(lstatSync("escape-link", { throwIfNoEntry: false })) ||',
-        '    existsSync("pre-staged-rogue.js");',
+        '    existsSync("pre-staged-rogue.js") ||',
+        '    readFileSync("tracked.mjs", "utf8") !== "export const v = 1;\\n";',
         '  writeFileSync(preMarker, dirtyPre ? "pre-clean-failed\\n" : "pre-clean-ok\\n");',
         '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json", "{\\"version\\":2}\\n");',
         '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json.tmp-555-fedcba9876543210", "tmp");',
@@ -169,7 +170,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     const standalone = join(parent, 'standalone-checkout');
     mkdirSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg'), { recursive: true });
     mkdirSync(join(standalone, 'vendor', 'sub', '.git'), { recursive: true });
-    execFileSync('git', ['init', '-b', 'main', standalone], { stdio: 'ignore' });
+    execFileSync('git', ['init', '--template=', '-b', 'main', standalone], { stdio: 'ignore' });
     writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = 1;\n');
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: standalone, stdio: 'ignore' });
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '--no-verify', '-m', 'init'], { cwd: standalone, stdio: 'ignore' });
@@ -190,7 +191,7 @@ test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktre
     // Host-created agb-integration-* worktrees (e.g. agb rescue) must preserve host-materialized node_modules
     const integWt = join(parent, '.worktrees', 'agb-integration-12345678');
     mkdirSync(join(integWt, 'node_modules', 'typescript'), { recursive: true });
-    execFileSync('git', ['init', '-b', 'main', integWt], { stdio: 'ignore' });
+    execFileSync('git', ['init', '--template=', '-b', 'main', integWt], { stdio: 'ignore' });
     writeFileSync(join(integWt, 'node_modules', '.agb-materialized'), '');
     writeFileSync(join(integWt, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
     await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {

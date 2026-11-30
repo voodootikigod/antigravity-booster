@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, statSync, realpathSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, statSync, realpathSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -49,12 +49,12 @@ const PLUGIN_ABSENT = fileURLToPath(new URL('./fixtures/plugin-does-not-exist', 
 function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'agb-sched-'));
   const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
-  g('init', '-q', '-b', 'main');
+  g('init', '-q', '--template=', '-b', 'main');
   // Throwaway test repos must not depend on the developer's own commit-signing
   // setup (GPG/SSH agent) — disable it locally, never touch global config.
   g('config', 'user.email', 't@t'); g('config', 'user.name', 't'); g('config', 'commit.gpgsign', 'false');
   writeFileSync(join(dir, 'README.md'), 'hello\n');
-  g('add', '-A'); g('commit', '-qm', 'init');
+  g('add', '-A'); g('commit', '-qm', 'init', '--no-verify', '--no-gpg-sign');
   return dir;
 }
 
@@ -3219,7 +3219,7 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     mkdirSync(join(repo, 'tracked-sub'), { recursive: true });
     writeFileSync(join(repo, 'tracked-sub', 'keep.txt'), 'tracked\n');
     execFileSync('git', ['add', 'tracked-sub/keep.txt'], { cwd: repo });
-    execFileSync('git', ['commit', '-qm', 'add tracked-sub'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'add tracked-sub', '--no-verify', '--no-gpg-sign'], { cwd: repo });
     const { baseSha: trackedBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
     mkdirSync(join(wt2, 'tracked-sub', '.git'), { recursive: true });
     resetToBase(wt2, trackedBaseSha);
@@ -3244,15 +3244,56 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
     symlinkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-sym.txt'));
     linkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-hard.txt'));
     symlinkSync(hostDir, join(wt2, 'sym-parent'));
+    mkdirSync(join(repo, '.booster'), { recursive: true });
+    writeFileSync(join(repo, '.booster', 'keep.txt'), 'keep\n');
     const liveDiff = readLiveWorktreeDiff(wt2, 'main', liveGitDir);
     const liveDiffTmpDir = join(repo, '.booster', 'live-diff-tmp');
-    const leftoverLiveViews = existsSync(liveDiffTmpDir)
-      ? readdirSync(liveDiffTmpDir).filter((n) => n.startsWith('agb-live-diff-'))
-      : [];
     assert.match(liveDiff, /\+modified-live-readme/, 'tracked file modification included in live diff');
     assert.match(liveDiff, /\+safe-untracked-line/, 'regular untracked file included in live diff');
     assert.doesNotMatch(liveDiff, /TOP_SECRET_HOST_DATA/, 'symlinked, hardlinked, and symlinked-parent untracked files excluded');
-    assert.deepEqual(leftoverLiveViews, [], 'repo-local .booster/live-diff-tmp/agb-live-diff-* temp view cleaned up');
+    assert.equal(existsSync(join(repo, '.booster', 'keep.txt')), true, 'pre-existing .booster contents preserved');
+    assert.equal(existsSync(liveDiffTmpDir), false, 'newly created .booster/live-diff-tmp removed after readLiveWorktreeDiff');
+
+    // Pre-existing live-diff-tmp directory is preserved while its agb-live-diff-* view is removed; baseRef === 'candidate' deduplicates wx ref writes
+    mkdirSync(liveDiffTmpDir, { recursive: true });
+    const candBaseDiff = readLiveWorktreeDiff(wt2, 'candidate', liveGitDir);
+    assert.match(candBaseDiff, /\+modified-live-readme/, 'baseRef === candidate succeeds without EEXIST under flag: wx');
+    assert.equal(existsSync(liveDiffTmpDir), true, 'pre-existing .booster/live-diff-tmp directory preserved');
+    assert.deepEqual(
+      readdirSync(liveDiffTmpDir).filter((n) => n.startsWith('agb-live-diff-')),
+      [],
+      'agb-live-diff-* temp view cleaned inside pre-existing live-diff-tmp',
+    );
+
+    if (process.platform !== 'win32') {
+      // Symlinked <repo>/.booster must fail closed (returns '') — non-vacuous proof that allocateLiveDiffTmpView uses <repo>/.booster, not os.tmpdir()
+      forceRemoveTree(join(repo, '.booster'));
+      symlinkSync(hostDir, join(repo, '.booster'));
+      assert.equal(readLiveWorktreeDiff(wt2, 'main', liveGitDir), '', 'symlinked <repo>/.booster must fail closed');
+      rmSync(join(repo, '.booster'), { force: true });
+
+      // Non-.attempt_git fallback allocates under <HOME>/.adlc/live-diff-tmp and rejects symlinked <HOME>/.adlc
+      const customGitDir = join(hostDir, 'standalone-gitdb', 'wt2');
+      const isolatedHome = join(hostDir, 'isolated-home');
+      mkdirSync(isolatedHome, { recursive: true });
+      cpSync(liveGitDir, customGitDir, { recursive: true });
+      writeFileSync(join(customGitDir, 'objects', 'info', 'alternates'), `${realpathSync(join(repo, '.git', 'objects'))}\n`);
+      writeFileSync(join(wt2, '.git'), `gitdir: ${customGitDir}\n`);
+      try {
+        symlinkSync(hostDir, join(isolatedHome, '.adlc'));
+        await withEnv({ HOME: isolatedHome, USERPROFILE: isolatedHome }, async () => {
+          assert.equal(readLiveWorktreeDiff(wt2, 'main', customGitDir), '', 'symlinked <HOME>/.adlc fallback must fail closed');
+        });
+        rmSync(join(isolatedHome, '.adlc'), { force: true });
+        await withEnv({ HOME: isolatedHome, USERPROFILE: isolatedHome }, async () => {
+          const homeFallbackDiff = readLiveWorktreeDiff(wt2, 'main', customGitDir);
+          assert.match(homeFallbackDiff, /\+modified-live-readme/, 'non-.attempt_git fallback succeeds under isolated HOME/.adlc/live-diff-tmp');
+        });
+        assert.equal(existsSync(join(isolatedHome, '.adlc')), false, 'newly created <HOME>/.adlc cleaned up when empty');
+      } finally {
+        writeFileSync(join(wt2, '.git'), `gitdir: ${liveGitDir}\n`);
+      }
+    }
 
     // 3b. readLiveWorktreeDiff respects core.filemode=false / core.symlinks=false (Windows worktrees) and SHA-256 objectformat
     const winSimRepo = mkdtempSync(join(tmpdir(), 'agb-r19-winsim-'));
@@ -3355,10 +3396,10 @@ test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety,
 
       // Inner readLiveWorktreeDiff hasStagedGitlink suppression: hardlink info/agb-base-sha so verifyWorktreeGitPointer passes
       // while readSafeNoFollowBytes yields pinnedBaseSha === null inside readLiveWorktreeDiff (suppressing trackedDiff while keeping untracked diff).
-      const hardBaseRef = join(tmpdir(), `agb-r22-hardbase-${process.pid}`);
-      linkSync(join(subGitDir, 'info', 'agb-base-sha'), hardBaseRef);
-      writeFileSync(join(subWt, 'untracked-sub.txt'), 'untracked-survives\n');
+      const hardBaseRef = join(submodRepo, '.git', 'agb-r22-hardbase');
       try {
+        linkSync(join(subGitDir, 'info', 'agb-base-sha'), hardBaseRef);
+        writeFileSync(join(subWt, 'untracked-sub.txt'), 'untracked-survives\n');
         const innerSuppressedDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
         assert.doesNotMatch(innerSuppressedDiff, /\+submod-tracked-edit/, 'inner hasStagedGitlink must suppress trackedDiff when pinnedBaseSha is unavailable');
         assert.match(innerSuppressedDiff, /\+untracked-survives/, 'inner hasStagedGitlink suppression still returns safe untracked diff');
@@ -3468,7 +3509,7 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
           {
             repo: repo1,
             gate: {
-              test: 'if [ ! -d .git ]; then printf "gate-drift\\n" > README.md; printf "junk\\n" > gate-junk.txt; mkdir -p gate-nested/.git; fi',
+              test: 'if [ ! -d .git ]; then printf "gate-drift\\n" > README.md; printf "junk\\n" > gate-junk.txt; printf "staged\\n" > gate-staged.txt; git add gate-staged.txt; mkdir -p gate-nested/.git; fi',
             },
             tickets: [{ id: 'T-DRIFT', title: 'clean gate drift', body: 'write T-DRIFT.txt', scope: ['T-DRIFT.txt'], rails: [] }],
           },
@@ -3477,6 +3518,7 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
     );
     assert.deepEqual(res1.merged, ['T-DRIFT'], JSON.stringify(res1.failed));
     assert.equal(existsSync(join(repo1, 'gate-junk.txt')), false, 'untracked gate artifact not merged');
+    assert.equal(existsSync(join(repo1, 'gate-staged.txt')), false, 'index-staged gate artifact unstaged and cleaned');
     assert.equal(readFileSync(join(repo1, 'README.md'), 'utf8'), 'hello\n', 'tracked README.md untouched on main');
 
     // 2. Gate command that commits an out-of-scope file onto HEAD inside worktree is blocked by integrate() postFetchScope without advancing main.
@@ -3515,7 +3557,7 @@ test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, post
     };
     writeFileSync(join(storeDir, ticketFilename(otherTicket.id)), `${JSON.stringify(otherTicket, null, 2)}\n`);
     execFileSync('git', ['add', '-A'], { cwd: repo3 });
-    execFileSync('git', ['commit', '-qm', 'add store rail'], { cwd: repo3 });
+    execFileSync('git', ['commit', '-qm', 'add store rail', '--no-verify', '--no-gpg-sign'], { cwd: repo3 });
     const res3 = await withEnv(
       {
         AGB_AGY_BIN: FAKE_AGY,
