@@ -1801,7 +1801,7 @@ import {
   rmSync as rmSync3,
   writeFileSync as writeFileSync3
 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join5, relative as relative3, resolve as resolve5, sep as sep2 } from "node:path";
+import { dirname as dirname4, extname as extname2, isAbsolute as isAbsolute3, join as join5, relative as relative3, resolve as resolve5, sep as sep2 } from "node:path";
 
 // lib/context-slice.mjs
 import { existsSync as existsSync3, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3 } from "node:fs";
@@ -3060,14 +3060,19 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
     const rawShots = Array.isArray(parsed.screenshots) ? parsed.screenshots : [];
     const screenshots = rawShots.slice(0, 8).map((shot) => {
       const relPath = typeof shot?.path === "string" ? shot.path : "";
+      const normRel = relPath.replace(/\\/g, "/");
       let dataUri = null;
-      if (relPath && !isAbsolute3(relPath) && !relPath.includes("..")) {
+      if (normRel && normRel.startsWith(".booster/logs/") && !isAbsolute3(relPath) && !normRel.split("/").some((seg) => seg === "." || seg === "..")) {
         try {
-          const fullShot = resolve5(canonRepo, relPath);
-          const shotSt = assertNotSymlink(fullShot);
-          const mime = SCREENSHOT_MIMES[String(shot?.ext || "").toLowerCase()];
-          if (shotSt && shotSt.isFile() && shotSt.size > 0 && shotSt.size <= MAX_INLINE_PREVIEW_BYTES && mime) {
-            dataUri = `data:${mime};base64,${readFileSync4(fullShot).toString("base64")}`;
+          const fullShot = resolveContainedRepoFile(canonRepo, normRel);
+          if (fullShot) {
+            const shotSt = assertNotSymlink(fullShot);
+            const actualExt = extname2(fullShot).toLowerCase();
+            const declaredExt = shot?.ext ? String(shot.ext).toLowerCase() : actualExt;
+            const mime = declaredExt === actualExt ? SCREENSHOT_MIMES[actualExt] : void 0;
+            if (shotSt && shotSt.isFile() && shotSt.size > 0 && shotSt.size <= MAX_INLINE_PREVIEW_BYTES && mime) {
+              dataUri = `data:${mime};base64,${readFileSync4(fullShot).toString("base64")}`;
+            }
           }
         } catch {
         }
@@ -3094,18 +3099,109 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
     return null;
   }
 }
+function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
+  if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return "";
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+  let untrackedSet;
+  try {
+    const out = execFileSync5(
+      "git",
+      [
+        "--no-replace-objects",
+        "--no-pager",
+        "-c",
+        `core.hooksPath=${nullHooksPath}`,
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "diff.external=",
+        "-c",
+        "submodule.recurse=no",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z"
+      ],
+      {
+        cwd: canonRepo,
+        encoding: "utf8",
+        env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
+        maxBuffer: 16 * 1024 * 1024
+      }
+    );
+    untrackedSet = new Set(out.split("\0").filter(Boolean));
+  } catch {
+    return "";
+  }
+  if (untrackedSet.size === 0) return "";
+  const chunks = [];
+  for (const relPath of candidatePaths) {
+    if (!untrackedSet.has(relPath)) continue;
+    const fullFile = resolveContainedRepoFile(canonRepo, relPath);
+    if (!fullFile) continue;
+    const st = assertNotSymlink(fullFile);
+    if (!st || !st.isFile() || st.size > 4 * 1024 * 1024) continue;
+    const modeStr = st.mode & 73 ? "100755" : "100644";
+    const buf = readFileSync4(fullFile);
+    if (buf.includes(0)) {
+      chunks.push(
+        `diff --git a/${relPath} b/${relPath}
+new file mode ${modeStr}
+Binary files /dev/null and b/${relPath} differ
+`
+      );
+      continue;
+    }
+    const text = buf.toString("utf8");
+    if (text.length === 0) {
+      chunks.push(`diff --git a/${relPath} b/${relPath}
+new file mode ${modeStr}
+index 0000000..e69de29
+`);
+      continue;
+    }
+    const hasTrailingNewline = text.endsWith("\n");
+    const rawBody = hasTrailingNewline ? text.slice(0, -1) : text;
+    const lines = rawBody.split("\n");
+    const diffLines = [
+      `diff --git a/${relPath} b/${relPath}`,
+      `new file mode ${modeStr}`,
+      "--- /dev/null",
+      `+++ b/${relPath}`,
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((l) => `+${l}`)
+    ];
+    if (!hasTrailingNewline) {
+      diffLines.push("\\ No newline at end of file");
+    }
+    chunks.push(`${diffLines.join("\n")}
+`);
+  }
+  return chunks.join("");
+}
 function buildAcceptanceDossier({
   repo = process.cwd(),
+  controlRepo = null,
   base = "HEAD",
-  verdictsOverride = null
+  verdictsOverride = null,
+  changedPaths = null
 } = {}) {
   const ref = String(base ?? "HEAD").trim() || "HEAD";
   if (ref.startsWith("-")) {
     throw new Error(`Invalid git base ref: ${ref}`);
   }
-  const { canonRepo, boosterDir, exists } = resolveSafeBoosterDir(repo);
+  const { canonRepo: controlCanonRepo, boosterDir, exists } = resolveSafeBoosterDir(controlRepo ?? repo);
+  let canonRepo = controlCanonRepo;
+  if (controlRepo) {
+    const rawCandidate = resolve5(repo);
+    try {
+      canonRepo = realpathSync2(rawCandidate);
+    } catch {
+      canonRepo = rawCandidate;
+    }
+  }
   const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
-  const diffText = execFileSync5(
+  const trackedDiffText = execFileSync5(
     "git",
     [
       "--no-replace-objects",
@@ -3134,7 +3230,9 @@ function buildAcceptanceDossier({
       maxBuffer: 32 * 1024 * 1024
     }
   );
-  const savedVerdicts = verdictsOverride && typeof verdictsOverride === "object" ? verdictsOverride : loadAcceptVerdicts(canonRepo);
+  const untrackedDiffText = Array.isArray(changedPaths) ? formatUntrackedCandidateDiff(canonRepo, changedPaths) : "";
+  const diffText = untrackedDiffText ? `${trackedDiffText}${trackedDiffText && !trackedDiffText.endsWith("\n") ? "\n" : ""}${untrackedDiffText}` : trackedDiffText;
+  const savedVerdicts = verdictsOverride && typeof verdictsOverride === "object" ? verdictsOverride : loadAcceptVerdicts(controlCanonRepo);
   const rawHunks = parseUnifiedDiffHunks(diffText);
   const filesSet = /* @__PURE__ */ new Set();
   let acceptedHunks = 0;
@@ -3183,9 +3281,9 @@ ${touchedExportHints.join("\n")}
     scope: [...filesSet],
     maxBytes: 12288
   });
-  const gateManifest = readGateManifestSummary(canonRepo);
+  const gateManifest = readGateManifestSummary(controlCanonRepo);
   const lastReport = readReportSummary(boosterDir, exists);
-  const browserEvidence = readBrowserEvidenceSummary(canonRepo, boosterDir, exists);
+  const browserEvidence = readBrowserEvidenceSummary(controlCanonRepo, boosterDir, exists);
   const counts = {
     filesChanged: filesSet.size,
     totalHunks: hunks.length,

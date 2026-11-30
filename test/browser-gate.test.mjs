@@ -228,7 +228,7 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
       assert.equal(gtSkip.stages.browserGate.reason, 'skipBrowser');
       mode = 'ok';
 
-      // Symlinked screenshot source is rejected
+      // Symlinked screenshot source (leaf and symlinked ancestor directory) is rejected, and sensitive env vars are scrubbed from checkCmd (SEC-R42-03)
       const symShot = join(shotTmp, 'sym.png');
       symlinkSync(extShot, symShot);
       await assert.rejects(
@@ -246,6 +246,46 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
           ),
         /symbolic link not allowed/i
       );
+
+      const symParentDir = join(repo, 'sym-shot-dir');
+      symlinkSync(shotTmp, symParentDir, 'dir');
+      await assert.rejects(
+        () =>
+          runBrowserGate(
+            repo,
+            {
+              id: 'T-BG-1',
+              browserGate: {
+                url: localUrl,
+                checkCmd: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({ screenshots: ["sym-shot-dir/home.png"] }))'`,
+              },
+            },
+            { changedFiles: ['app/View.tsx'], env: {} }
+          ),
+        /symbolic link not allowed/i
+      );
+      rmSync(symParentDir, { force: true });
+
+      const envScrubRes = await runBrowserGate(
+        repo,
+        {
+          id: 'T-BG-1',
+          browserGate: {
+            url: localUrl,
+            checkCmd: `${JSON.stringify(process.execPath)} -e 'if (process.env.ADLC_ADMIN_KEY || process.env.AGB_HOLDOUT_DIR || process.env.OPENAI_API_KEY) process.exit(9); console.log(JSON.stringify({ consoleErrors: [], serverErrors: [] }))'`,
+          },
+        },
+        {
+          changedFiles: ['app/View.tsx'],
+          env: {
+            ...process.env,
+            ADLC_ADMIN_KEY: 'secret-admin-key',
+            AGB_HOLDOUT_DIR: '/tmp/secret-holdouts',
+            OPENAI_API_KEY: 'sk-secret',
+          },
+        },
+      );
+      assert.equal(envScrubRes.ok, true, `expected checkCmd env secrets to be scrubbed: ${JSON.stringify(envScrubRes)}`);
     } finally {
       rmSync(shotTmp, { recursive: true, force: true });
     }

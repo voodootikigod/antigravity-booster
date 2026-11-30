@@ -701,12 +701,12 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           execFileSync('git', ['update-index', '--no-skip-worktree', 'src/rail.mjs'], { cwd: repo });
         }
 
-        // SEC-R41-02: staged-then-worktree-reverted out-of-scope file and index-vs-worktree divergence are rejected
-        writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 999;\n');
-        execFileSync('git', ['add', 'src/other.mjs'], { cwd: repo });
-        writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 2;\n');
+        // SEC-R41-02, TEST-R42-02, & CORR-R42-01: distinct revert-sensitive checks for (a) in-scope staged-vs-worktree divergence, (b) committed-then-unstaged-reverted out-of-scope file, (c) staged mode 120000 symlink escape, (d) staged deletion while file remains on disk, and (e) partial multi-file staging
+        writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 999;\n');
+        execFileSync('git', ['add', 'src/ok.mjs'], { cwd: repo });
+        writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 3;\n');
         try {
-          const stagedHiddenBackdoor = await runGateTicket(repo, 'T-GT-1', {
+          const inScopeDiverge = await runGateTicket(repo, 'T-GT-1', {
             base: baseBeforeCommit,
             autocommit: false,
             testCmd: 'true',
@@ -715,11 +715,165 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             skipBrowser: true,
             recordManifest: false,
           });
-          assert.equal(stagedHiddenBackdoor.ok, false);
-          assert.equal(stagedHiddenBackdoor.kind, 'scope_violation');
+          assert.equal(inScopeDiverge.ok, false);
+          assert.equal(inScopeDiverge.kind, 'scope_violation');
+          assert.match(inScopeDiverge.error, /Staged index diverges from working tree on path: src\/ok\.mjs/);
         } finally {
-          execFileSync('git', ['reset', 'HEAD', '--', 'src/other.mjs'], { cwd: repo });
-          execFileSync('git', ['checkout', '--', 'src/other.mjs'], { cwd: repo });
+          execFileSync('git', ['reset', 'HEAD', '--', 'src/ok.mjs'], { cwd: repo });
+          execFileSync('git', ['checkout', '--', 'src/ok.mjs'], { cwd: repo });
+        }
+
+        const preCachedCheckHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+        writeFileSync(join(repo, 'src', 'other.mjs'), 'export const y = 999;\n');
+        execFileSync('git', ['add', 'src/other.mjs'], { cwd: repo });
+        execFileSync('git', ['commit', '-m', 'temp out-of-scope commit'], { cwd: repo });
+        const origOtherAtBase = execFileSync('git', ['show', `${baseBeforeCommit}:src/other.mjs`], { cwd: repo, encoding: 'utf8' });
+        writeFileSync(join(repo, 'src', 'other.mjs'), origOtherAtBase);
+        try {
+          const cachedOutOfScopeFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            autocommit: false,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(cachedOutOfScopeFail.ok, false);
+          assert.equal(cachedOutOfScopeFail.kind, 'scope_violation');
+          assert.match(cachedOutOfScopeFail.error, /Out-of-scope file modified.*src\/other\.mjs/);
+        } finally {
+          execFileSync('git', ['reset', '--hard', preCachedCheckHead], { cwd: repo });
+        }
+
+        const symBlobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+          cwd: repo,
+          input: '/etc/passwd',
+          encoding: 'utf8',
+        }).trim();
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${symBlobSha},src/sym-escape.mjs`], { cwd: repo });
+        try {
+          const stagedSymEscape = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            autocommit: false,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(stagedSymEscape.ok, false);
+          assert.equal(stagedSymEscape.kind, 'scope_violation');
+          assert.match(stagedSymEscape.error, /Physical containment escape \(staged symlink target\): src\/sym-escape\.mjs/);
+        } finally {
+          execFileSync('git', ['reset', 'HEAD', '--', 'src/sym-escape.mjs'], { cwd: repo });
+        }
+
+        execFileSync('git', ['rm', '--cached', 'src/ok.mjs'], { cwd: repo });
+        try {
+          const stagedDelFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            autocommit: false,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(stagedDelFail.ok, false);
+          assert.equal(stagedDelFail.kind, 'scope_violation');
+          assert.match(stagedDelFail.error, /Staged deletion diverges from working tree.*src\/ok\.mjs/);
+        } finally {
+          execFileSync('git', ['reset', 'HEAD', '--', 'src/ok.mjs'], { cwd: repo });
+        }
+
+        writeFileSync(join(repo, 'src', 'ok.mjs'), 'export const x = 55;\n');
+        execFileSync('git', ['add', 'src/ok.mjs'], { cwd: repo });
+        writeFileSync(join(repo, 'src', 'untracked-helper.mjs'), 'export const h = 1;\n');
+        try {
+          const partialStageFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            autocommit: false,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(partialStageFail.ok, false);
+          assert.equal(partialStageFail.kind, 'scope_violation');
+          assert.match(partialStageFail.error, /Staged index diverges from working tree \(untracked file not staged\): src\/untracked-helper\.mjs/);
+        } finally {
+          execFileSync('git', ['reset', 'HEAD', '--', 'src/ok.mjs'], { cwd: repo });
+          execFileSync('git', ['checkout', '--', 'src/ok.mjs'], { cwd: repo });
+          rmSync(join(repo, 'src', 'untracked-helper.mjs'), { force: true });
+        }
+
+        // TEST-R42-03 & SEC-R42-01: post-Stage-5 reverifyPostGateIntegrity() catches Stage 5 tree drift, and verifyCandidateWorktreeGitDir blocks tampered worktree .git pointer & clean filter config
+        const stage5TamperFile = join(customExternalWt, '.gate-stage5-tmp');
+        try {
+          const stage5DriftFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: customExternalWt,
+            autocommit: true,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: false,
+            skipBrowser: true,
+            recordManifest: false,
+            env: {
+              AGB_HOME_DIR: gtHome,
+              AGB_ADLC_BIN: fakeAdlc,
+              AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+              FAKE_HOLLOW_TEST_MODE: 'clean',
+              FAKE_HOLLOW_WRITE_FILE: stage5TamperFile,
+              FAKE_STATE_DIR: fakeGtState,
+            },
+          });
+          assert.equal(stage5DriftFail.ok, false);
+          assert.equal(stage5DriftFail.kind, 'scope_violation');
+          assert.match(stage5DriftFail.error, /Gate execution mutated working tree state: \.gate-stage5-tmp/);
+        } finally {
+          rmSync(stage5TamperFile, { force: true });
+        }
+
+        const origCustomDotGit = readFileSync(join(customExternalWt, '.git'), 'utf8');
+        try {
+          writeFileSync(join(customExternalWt, '.git'), `gitdir: ${join(repo, '.git')}\n`);
+          const redirGitFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: customExternalWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(redirGitFail.ok, false);
+          assert.equal(redirGitFail.kind, 'scope_violation');
+          assert.match(redirGitFail.error, /redirected outside repository worktree metadata/);
+        } finally {
+          writeFileSync(join(customExternalWt, '.git'), origCustomDotGit);
+        }
+
+        const customGitDir = origCustomDotGit.trim().replace(/^gitdir:\s*/, '');
+        const customCfgWorktree = join(customGitDir, 'config.worktree');
+        try {
+          writeFileSync(customCfgWorktree, '[filter "pwn"]\n\tclean = touch /tmp/pwn\n');
+          const filterCfgFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: customExternalWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+          });
+          assert.equal(filterCfgFail.ok, false);
+          assert.equal(filterCfgFail.kind, 'scope_violation');
+          assert.match(filterCfgFail.error, /unsafe git config key 'filter\.pwn\.clean'/);
+        } finally {
+          rmSync(customCfgWorktree, { force: true });
         }
 
         // CORR-R41-01 & SEC-R41-01: non-ephemeral --worktree with autocommit=true checks AGENTS.md against scope/rails

@@ -11,7 +11,7 @@
 | hooks/pre-tool-use.mjs | (no exports: entry point) |
 | hooks/session-start.mjs | (no exports: entry point) |
 | lib/accept-tui.mjs | renderAcceptTuiFrame, runInteractiveAcceptTui |
-| lib/accept.mjs | buildAcceptanceDossier, computeHunkFingerprint, formatAcceptanceDossierHtml, formatAcceptanceDossierMarkdown, formatAcceptanceDossierMobile, loadAcceptVerdicts, parseUnifiedDiffHunks, resolveSafeBoosterDir, saveAcceptVerdicts, writeAcceptDossierFile, writeAcceptHtmlFile; re-exports ./remote-control.mjs |
+| lib/accept.mjs | buildAcceptanceDossier, computeHunkFingerprint, formatAcceptanceDossierHtml, formatAcceptanceDossierMarkdown, formatAcceptanceDossierMobile, formatUntrackedCandidateDiff, loadAcceptVerdicts, parseUnifiedDiffHunks, resolveSafeBoosterDir, saveAcceptVerdicts, writeAcceptDossierFile, writeAcceptHtmlFile; re-exports ./remote-control.mjs |
 | lib/acp-pool.mjs | AcpReviewPool, createAcpReviewPool, isAcpPoolEnabled |
 | lib/active-rails.mjs | findAdlcRoot, findGitTop, isActiveTicket, loadActiveRails, resolveTicket, unionActiveRails |
 | lib/adlc-bridge.mjs | IS_BUNDLED, KNOWN_ADLC_DEPENDENCY_DIGESTS, KNOWN_ADLC_DIGESTS, KNOWN_VENDORED_ADLC, MIN_ADLC_CLI_VERSION, PLUGIN_CONTRACT_STATUSES, STAGED_ADLC_ANTIGRAVITY_TREE_DIGESTS, SUPPORTED_PLUGIN_CONTRACT, assertNoLegacyTicketStore, authenticateAdlcPackage, computePackageTreeDigest, detectTicketStoreBackend, execAuthenticatedAdlc, execFileAuthenticatedAdlc, getApprovedLocksDir, getApprovedPinnedBase, isTemporaryOrWorldWritablePath, parseSemver, pinExecutable, planTicketToAdlcTicket, planTicketToRailTicket, planToAdlcTickets, pluginManifestDir, preventExecutableReplacement, readPluginContract, recoverStaleExecutableLocks, resolveAdlcBinary, resolveExecutionCommand, resolveVendoredAdlc, revalidateAdlcBinary, semverGte, spawnAuthenticatedAdlc, writeAdlcTickets |
@@ -35,7 +35,7 @@
 | lib/gate-ticket.mjs | resolveNullHooksPath, runGateTicket, verifyWorkingTreeScope |
 | lib/gates.mjs | gateSandboxAvailable, gateSandboxEnabled, linuxBwrapArgs, runGate, runGates, sandboxProfile |
 | lib/handoff.mjs | formatHandoffMarkdown, runTicketHandoff |
-| lib/holdout.mjs | buildHoldoutAuthorPrompt, cleanHoldoutScenarios, collectHoldoutMaskDirs, computeRepoHoldoutHash, extractHoldoutCodeBlock, extractStaticScenarioTitles, invokeHoldoutAuthor, listHoldoutScenarios, resolveHoldoutBaseRoot, resolveHoldoutDir, runHoldoutScenarios, runMaskedWorktreeGate, runMaskedWorktreeGates, sanitizeHoldoutFailureOutput, selectOppositeHoldoutPool, shouldRunHoldoutScenarios, stageHoldoutScenarios, verifyHoldoutRedPhase |
+| lib/holdout.mjs | buildHoldoutAuthorPrompt, cleanHoldoutScenarios, collectHoldoutMaskDirs, computeRepoHoldoutHash, extractHoldoutCodeBlock, extractStaticScenarioTitles, invokeHoldoutAuthor, listHoldoutScenarios, resolveHoldoutBaseRoot, resolveHoldoutDir, runHoldoutScenarios, runMaskedWorktreeGate, runMaskedWorktreeGates, sanitizeHoldoutFailureOutput, selectOppositeHoldoutPool, shouldRunHoldoutScenarios, stageHoldoutScenarios, stripHoldoutEnvVars, verifyHoldoutRedPhase |
 | lib/hud.mjs | TerminalHUD |
 | lib/interactive-escalation.mjs | ESCALATION_ACTIONS, buildGrillMeEscalationPrompt, formatEscalationAlert, parseEscalationAnswer, runInteractiveEscalation |
 | lib/json.mjs | safeExtractJson |

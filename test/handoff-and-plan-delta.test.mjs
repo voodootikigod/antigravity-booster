@@ -263,6 +263,77 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       assert.equal(hollowHoRes.gateResult.stages.hollowTest?.total, 2);
       assert.equal(hollowHoRes.gateResult.stages.hollowTest?.killed, 2);
       assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /All 2 injected mutant\(s\) were killed/);
+
+      // CORR-R42-02: untracked-only in-scope new file succeeds in runTicketHandoff (live prosecute + dossier hunks)
+      writeFileSync(
+        join(repo, '.adlc', 'tickets', ticketFilename('T-HO-NEW')),
+        JSON.stringify(
+          {
+            id: 'T-HO-NEW',
+            title: 'Add new untracked feature module',
+            body: 'Create src/new-feature.mjs exporting answer = 42.',
+            scope: ['src/new-feature.mjs'],
+            rails: ['src/rail.mjs'],
+            edges: [],
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+      execFileSync('git', ['add', '.adlc/tickets'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'add T-HO-NEW ticket'], { cwd: repo });
+      writeFileSync(join(repo, 'src', 'new-feature.mjs'), 'export const answer = 42;\n');
+      writeFileSync(join(hoManifestState, 'agy-prompts-seen'), '');
+      const untrackedHoRes = await runTicketHandoff(repo, 'T-HO-NEW', {
+        base: 'HEAD',
+        testCmd: 'true',
+        sandbox: false,
+        skipHollow: true,
+        agyBin: FAKE_AGY,
+        recordManifest: false,
+        env: { AGB_HOME_DIR: partialHome, FAKE_RECORD_PROMPT: '1', FAKE_STATE_DIR: hoManifestState },
+      });
+      assert.equal(untrackedHoRes.ok, true, JSON.stringify(untrackedHoRes));
+      assert.equal(untrackedHoRes.prosecution.verdict, 'ship');
+      assert.equal(untrackedHoRes.dossier.emptyDiff, false);
+      assert.equal(untrackedHoRes.dossier.counts.totalHunks, 1);
+      assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /\+export const answer = 42;/);
+      rmSync(join(repo, 'src', 'new-feature.mjs'), { force: true });
+
+      // SEC-R42-01 & SEC-R42-02: runTicketHandoff with --worktree resolves default base='HEAD' against realRepo and isolates dossier .booster state to realRepo
+      writeFileSync(join(repo, '.git', 'info', 'exclude'), '.booster/\n', { flag: 'a' });
+      const hoWt = join(htmlDir, 'handoff-ext-wt');
+      execFileSync('git', ['worktree', 'add', '--detach', hoWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      try {
+        writeFileSync(join(hoWt, 'src', 'widget.mjs'), 'export const v = 777;\n');
+        execFileSync('git', ['add', 'src/widget.mjs'], { cwd: hoWt });
+        execFileSync('git', ['commit', '-m', 'wt candidate commit'], { cwd: hoWt });
+        // Plant spoofed .booster/accept-state.json + .booster/browser-evidence.json inside candidate worktree
+        const { computeHunkFingerprint } = await import('../lib/accept.mjs');
+        const spoofFp = computeHunkFingerprint('src/widget.mjs', '', ['-export const v0 = 0;', '+export const v = 777;']);
+        mkdirSync(join(hoWt, '.booster'), { recursive: true });
+        writeFileSync(
+          join(hoWt, '.booster', 'accept-state.json'),
+          JSON.stringify({ verdicts: { [spoofFp]: 'accepted' } }) + '\n',
+        );
+        writeFileSync(
+          join(hoWt, '.booster', 'browser-evidence.json'),
+          JSON.stringify({ ok: true, enforced: true, screenshots: [] }) + '\n',
+        );
+        const wtHoRes = await runTicketHandoff(repo, 'T-HO-1', {
+          worktree: hoWt,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          prosecute: false,
+          recordManifest: false,
+        });
+        assert.equal(wtHoRes.ok, true, JSON.stringify(wtHoRes));
+        assert.equal(wtHoRes.dossier.readyForSignOff, false, 'untrusted worktree .booster/accept-state.json must not spoof readyForSignOff');
+        assert.equal(wtHoRes.dossier.browserEvidence, null, 'untrusted worktree .booster/browser-evidence.json must not load');
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', hoWt], { cwd: repo, stdio: 'ignore' }); } catch {}
+      }
     } finally {
       if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
       if (savedProcAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedProcAdlcBin;

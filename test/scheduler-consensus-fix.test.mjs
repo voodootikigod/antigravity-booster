@@ -642,8 +642,11 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     // 2. Non-overlay Linux railsCmd (allowTrackedBuildOutputs: true) spills >120 pinArgs to --args 9 (< 4 KiB)
     //    and allows in-place writes to dist/bundle.js while blocking unlink/rename/source/rail writes
     const manyProtect = Array.from({ length: 65 }, (_, i) => `sub/f-${i}.mjs`);
+    mkdirSync(join(wt, '.adlc'), { recursive: true });
+    writeFileSync(join(wt, '.adlc', 'config.json'), '{"version":1}\n');
+    const realWtForRails = realpathSync(wt);
     const linuxRailsCmdBody =
-      'printf "rebuilt\\n" > dist/bundle.js && (rm dist/bundle.js 2>/dev/null && exit 94 || true) && (mv dist dist2 2>/dev/null && exit 95 || true) && (echo x > sub/f-0.mjs 2>/dev/null && exit 96 || true) && (echo x > RAIL.txt 2>/dev/null && exit 97 || exit 0)';
+      'printf "rebuilt\\n" > dist/bundle.js && (rm dist/bundle.js 2>/dev/null && exit 94 || true) && (mv dist dist2 2>/dev/null && exit 95 || true) && (echo x > sub/f-0.mjs 2>/dev/null && exit 96 || true) && (echo x > .adlc/config.json 2>/dev/null && exit 93 || true) && mkdir -p .adlc/tmp-rails-ok && (echo x > RAIL.txt 2>/dev/null && exit 97 || exit 0)';
     const linuxRailsWrap = wrapConsensusGateCommand(linuxRailsCmdBody, wt, {
       env: envNoOverlay,
       plat: 'linux',
@@ -656,6 +659,11 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
     assert.equal(linuxRailsWrap.ok, true);
     assert.ok(Buffer.byteLength(linuxRailsWrap.cmd) < 4096, `expected --args 9 spill < 4096 bytes, got ${Buffer.byteLength(linuxRailsWrap.cmd)}`);
     assert.ok(linuxRailsWrap.cmd.includes(`'--ro-bind' '${realSbxDir}' '${realSbxDir}'`));
+    assert.ok(linuxRailsWrap.cmd.includes(`'--tmpfs' '${realWtForRails}/.adlc'`), 'allowTrackedBuildOutputs must detach .adlc on tmpfs');
+    assert.ok(
+      linuxRailsWrap.cmd.includes(`'--ro-bind' '${realWtForRails}/.adlc/config.json' '${realWtForRails}/.adlc/config.json'`),
+      'allowTrackedBuildOutputs must ro-bind .adlc/config.json',
+    );
     assert.match(linuxRailsWrap.cmd, /'--args' '9'.*9< '[^']+\/bwrap-pins-[^']+\.args' '--' '\/bin\/sh' '-c'/);
     if (canExecRealNoOverlayBwrap) {
       const pinsFile = readdirSync(sbxDir).find((n) => n.startsWith('bwrap-pins-'));
@@ -677,6 +685,8 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       assert.equal(railsExec.status, 0, `real non-overlay bwrap railsCmd failed: ${railsExec.stderr?.toString() ?? ''}`);
       assert.equal(readFileSync(join(wt, 'dist', 'bundle.js'), 'utf8'), 'rebuilt\n');
       assert.equal(readFileSync(join(wt, 'RAIL.txt'), 'utf8'), 'rail\n');
+      assert.equal(readFileSync(join(wt, '.adlc', 'config.json'), 'utf8'), '{"version":1}\n');
+      assert.equal(existsSync(join(wt, '.adlc', 'tmp-rails-ok')), false, 'tmpfs .adlc scratch must not persist on host');
     }
 
     // 2b. Linux & Darwin wrapConsensusGateCommand scrub bwrap/sandbox-exec environment via /usr/bin/env -u (with attached -u<KEY> for leading-hyphen keys to defeat uutils -S splitting)

@@ -319,6 +319,9 @@ if [ "$1" = "hollow-test" ]; then
       fi
     done
   fi
+  if [ -n "${FAKE_HOLLOW_WRITE_FILE:-}" ]; then
+    printf 'stage5-tamper\n' > "$FAKE_HOLLOW_WRITE_FILE"
+  fi
   case "${FAKE_HOLLOW_TEST_MODE:-clean}" in
     survivors)
       echo '{"tool":"hollow-test","summary":{"total":2,"killed":1,"survived":1},"mutants":[{"file":"lib/x.mjs","line":1,"operator":"null-return","status":"survived","original":"return x;","mutated":"return null;"},{"file":"lib/x.mjs","line":2,"operator":"null-return","status":"killed","original":"return y;","mutated":"return null;"}]}'

@@ -94,6 +94,32 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     assert.equal(d1.externalCallers.callers.some((c) => c.file === 'src/caller.mjs'), true);
     assert.equal(d1.gateManifest.totalEntries, 1);
 
+    // 2b. TEST-R42-01: git diff hardening in buildAcceptanceDossier blocks git-replace spoofing and textconv/fsmonitor RCE
+    const rceMarker = join(fx.dir, 'accept-rce-marker.txt');
+    const rceScript = join(fx.dir, 'accept-evil.sh');
+    writeFileSync(rceScript, `#!/bin/sh\nprintf 'pwned\\n' > ${JSON.stringify(rceMarker)}\ncat "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(fx.dir, '.gitattributes'), '*.mjs diff=evil\n');
+    fx.g('config', 'diff.evil.textconv', rceScript);
+    fx.g('config', 'core.fsmonitor', rceScript);
+    fx.g('replace', fx.baseSha, fx.candSha);
+    try {
+      const dHardened = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
+      assert.equal(existsSync(rceMarker), false, 'buildAcceptanceDossier must disable textconv and core.fsmonitor');
+      assert.equal(dHardened.emptyDiff, false, 'buildAcceptanceDossier must ignore refs/replace spoofing');
+      assert.equal(dHardened.counts.totalHunks, 1);
+      assert.equal(
+        dHardened.hunks.some((h) => h.file === 'src/math.mjs' && h.lines.some((l) => l.includes('Number(a)'))),
+        true,
+      );
+    } finally {
+      try { fx.g('replace', '-d', fx.baseSha); } catch {}
+      try { fx.g('config', '--unset', 'diff.evil.textconv'); } catch {}
+      try { fx.g('config', '--unset', 'core.fsmonitor'); } catch {}
+      rmSync(join(fx.dir, '.gitattributes'), { force: true });
+      rmSync(rceScript, { force: true });
+      rmSync(rceMarker, { force: true });
+    }
+
     // 3. Interactive TUI multi-hunk navigation ('j'/'k'), flagging ('f' blocks sign-off), and accepting ('a' + 'd' + 'q')
     writeFileSync(join(fx.dir, 'src', 'extra.mjs'), 'export const extra = 99;\n');
     const dMulti = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
@@ -276,6 +302,44 @@ test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/O
     const htmlWithShot = formatAcceptanceDossierHtml(dWithBrowser);
     assert.match(htmlWithShot, /Browser Prosecutor \(Enforced\)/);
     assert.match(htmlWithShot, /<img src="data:image\/png;base64,/);
+
+    // 8. SEC-R42-02: readBrowserEvidenceSummary blocks non-.booster/logs paths, symlinked parent directories, and extension mismatch; controlRepo isolates verdicts/evidence from untrusted worktree
+    writeFileSync(join(fx.dir, '.env'), 'TOP_SECRET_KEY=12345\n');
+    mkdirSync(join(fx.dir, '.booster', 'logs'), { recursive: true });
+    symlinkSync(brainOut, join(fx.dir, '.booster', 'logs', 'sym-leak'), 'dir');
+    writeFileSync(join(brainOut, 'leaked.png'), onePxPng);
+    writeFileSync(
+      join(fx.dir, '.booster', 'browser-evidence.json'),
+      JSON.stringify({
+        ok: true,
+        enforced: true,
+        advisory: false,
+        screenshots: [
+          { name: 'env', path: '.env', bytes: 20, ext: '.png' },
+          { name: 'sym', path: '.booster/logs/sym-leak/leaked.png', bytes: onePxPng.length, ext: '.png' },
+          { name: 'mismatch', path: '.booster/logs/gate-ticket/screenshots/01-home.png', bytes: onePxPng.length, ext: '.jpg' },
+        ],
+      }) + '\n',
+    );
+    const dBlockedShots = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
+    assert.equal(dBlockedShots.browserEvidence.screenshots[0].dataUri, undefined, 'non-.booster/logs screenshot path must not be base64-embedded');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[1].dataUri, undefined, 'symlinked ancestor under .booster/logs must be rejected');
+    assert.equal(dBlockedShots.browserEvidence.screenshots[2].dataUri, undefined, 'mismatched declared vs actual extension must be rejected');
+
+    const trustedControlRepo = mkdtempSync(join(tmpdir(), 'agb-accept-ctrl-'));
+    try {
+      const candFp = dBlockedShots.hunks[0].fingerprint;
+      saveAcceptVerdicts(fx.dir, { [candFp]: 'accepted' });
+      const dIsolated = buildAcceptanceDossier({
+        repo: fx.dir,
+        controlRepo: trustedControlRepo,
+        base: fx.baseSha,
+      });
+      assert.equal(dIsolated.readyForSignOff, false, 'controlRepo must prevent untrusted worktree .booster/accept-state.json from spoofing readyForSignOff');
+      assert.equal(dIsolated.browserEvidence, null, 'controlRepo must prevent untrusted worktree .booster/browser-evidence.json from loading');
+    } finally {
+      rmSync(trustedControlRepo, { recursive: true, force: true });
+    }
   } finally {
     rmSync(brainOut, { recursive: true, force: true });
     rmSync(fx.dir, { recursive: true, force: true });

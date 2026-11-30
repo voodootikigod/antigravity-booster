@@ -954,6 +954,48 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
         const nestedRoCommonIdx = findPairIdx(nestedBwrapArgs, '--ro-bind', extCommonDir);
         assert.ok(nestedRoRepoIdx !== -1 && nestedBindWtIdx > nestedRoRepoIdx, 'explicit repo fallback must --ro-bind encRepo before --bind nestedWt');
         assert.ok(nestedRoCommonIdx > nestedBindWtIdx, 'commondir target must be --ro-bind protected after --bind nestedWt');
+
+        // CORR-R42-03 & SEC-R42-03: pre-existing .adlc cleans only newly-created tmp-* entries in finally, and allowLoopbackNet + writableScratchDir configure loopback/scratch rules
+        mkdirSync(join(nestedWt, '.adlc', 'tmp-preexisting'), { recursive: true });
+        writeFileSync(join(nestedWt, '.adlc', 'config.json'), '{"version":1}\n');
+        const scratchForLoopback = mkdtempSync(join(tmpdir(), 'agb-loopback-scratch-'));
+        const realScratchForLoopback = realpathSync(scratchForLoopback);
+        try {
+          const darwinTmpCleanupGate = await runMaskedWorktreeGate(
+            'test',
+            'mkdir -p .adlc/tmp-created-by-gate && echo ok > .adlc/tmp-created-by-gate/f.txt',
+            nestedWt,
+            {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              allowLoopbackNet: true,
+              writableScratchDir: scratchForLoopback,
+            },
+          );
+          assert.equal(darwinTmpCleanupGate.ok, true, darwinTmpCleanupGate.output);
+          assert.equal(existsSync(join(nestedWt, '.adlc', 'tmp-created-by-gate')), false, 'newly-created .adlc/tmp-* must be cleaned even when .adlc pre-existed');
+          assert.equal(existsSync(join(nestedWt, '.adlc', 'tmp-preexisting')), true, 'pre-existing .adlc/tmp-* must be preserved');
+          const loopbackSbText = readFileSync(capturedGateSb, 'utf8');
+          assert.ok(loopbackSbText.includes('(allow network-outbound (remote ip "localhost:*"))'));
+          assert.ok(loopbackSbText.includes(`(allow file-write* (subpath ${JSON.stringify(realScratchForLoopback)}))`));
+
+          const linuxLoopbackGate = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+            sandbox: true,
+            repo: encRepo,
+            plat: 'linux',
+            env: linuxFakeEnv,
+            allowLoopbackNet: true,
+            writableScratchDir: scratchForLoopback,
+          });
+          assert.equal(linuxLoopbackGate.ok, true, linuxLoopbackGate.output);
+          const loopbackBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
+          assert.equal(loopbackBwrapArgs.includes('--unshare-net'), false, 'allowLoopbackNet must omit --unshare-net on Linux bwrap');
+          assert.ok(findPairIdx(loopbackBwrapArgs, '--bind', realScratchForLoopback) !== -1, 'writableScratchDir must be --bind mounted');
+        } finally {
+          rmSync(scratchForLoopback, { recursive: true, force: true });
+        }
       }
     } finally {
       rmSync(encRepo, { recursive: true, force: true });

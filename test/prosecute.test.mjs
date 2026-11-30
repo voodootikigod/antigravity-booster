@@ -990,6 +990,45 @@ test('prepareProsecutionPrecheck: computes blastRadius, contextPack, forwards ro
         });
         assert.equal(noCgPrecheck.blastRadius.source, 'static-ast');
         assert.equal(noCgPrecheck.contextPack.source, 'static-ast');
+
+        // CORR-R42-04: purgeRootNodeModules: false forwards through prepareProsecutionPrecheck -> runHollowTest so materialized worktree node_modules survives mutation runs
+        const { materializeWorktreeNodeModules, removeMaterializedNodeModules } = await import('../lib/worktrees.mjs');
+        mkdirSync(join(rootRepo, 'node_modules', 'pkg'), { recursive: true });
+        writeFileSync(join(rootRepo, 'node_modules', 'pkg', 'index.js'), 'export default 1;\n');
+        const matWt = join(rootRepo, '.worktrees', 'agb-t-pre-mat');
+        mkdirSync(matWt, { recursive: true });
+        execFileSync('git', ['init', '-q'], { cwd: matWt });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: matWt });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: matWt });
+        execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: matWt });
+        writeFileSync(join(matWt, 'a.mjs'), 'export const a = 1;\n');
+        execFileSync('git', ['add', 'a.mjs'], { cwd: matWt });
+        execFileSync('git', ['commit', '-qm', 'init'], { cwd: matWt });
+        assert.equal(materializeWorktreeNodeModules(matWt, join(rootRepo, 'node_modules')), true);
+        await withFakes(
+          {
+            AGB_ADLC_BIN: FAKE_ADLC,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            AGB_SANDBOX_GATES: '0',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js',
+            FAKE_STATE_DIR: stateDir,
+          },
+          async () => {
+            const matPrecheck = await prepareProsecutionPrecheck({
+              ticket: { id: 'T-MAT', body: 'spec', scope: ['a.mjs'] },
+              diff: leafDiff,
+              worktree: matWt,
+              rootRepo,
+              testCmd: 'npm test',
+              changedFiles: ['a.mjs'],
+              codegraph: false,
+              purgeRootNodeModules: false,
+            });
+            assert.equal(matPrecheck.hollowTest.ok, true, JSON.stringify(matPrecheck.hollowTest));
+          },
+        );
+        removeMaterializedNodeModules(matWt);
       },
     );
   } finally {
