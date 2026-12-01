@@ -993,6 +993,66 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           const loopbackBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
           assert.equal(loopbackBwrapArgs.includes('--unshare-net'), false, 'allowLoopbackNet must omit --unshare-net on Linux bwrap');
           assert.ok(findPairIdx(loopbackBwrapArgs, '--bind', realScratchForLoopback) !== -1, 'writableScratchDir must be --bind mounted');
+
+          // R43: writableScratchDir nested inside a masked directory (e.g. holdouts / .booster) is re-allowed/bound AFTER mask rules
+          const maskedParentDir = join(encRepo, '.booster');
+          mkdirSync(maskedParentDir, { recursive: true });
+          const scratchUnderMask = mkdtempSync(join(maskedParentDir, 'agb-masked-scratch-'));
+          const realScratchUnderMask = realpathSync(scratchUnderMask);
+          const realMaskedParent = realpathSync(maskedParentDir);
+          try {
+            const darwinMaskedScratch = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              allowLoopbackNet: true,
+              writableScratchDir: scratchUnderMask,
+            });
+            assert.equal(darwinMaskedScratch.ok, true, darwinMaskedScratch.output);
+            const maskedSbText = readFileSync(capturedGateSb, 'utf8');
+            const denyMaskWriteIdx = maskedSbText.lastIndexOf(`(deny file-write* (subpath ${JSON.stringify(realMaskedParent)}))`);
+            const allowScratchReadIdx = maskedSbText.lastIndexOf(`(allow file-read* (subpath ${JSON.stringify(realScratchUnderMask)}))`);
+            const allowScratchWriteIdx = maskedSbText.lastIndexOf(`(allow file-write* (subpath ${JSON.stringify(realScratchUnderMask)}))`);
+            const allowScratchMetaIdx = maskedSbText.lastIndexOf(`(allow file-read-metadata (literal ${JSON.stringify(realMaskedParent)}))`);
+            assert.ok(denyMaskWriteIdx !== -1, 'expected .booster parent to be masked in Seatbelt');
+            assert.ok(allowScratchReadIdx > denyMaskWriteIdx, 'writableScratchDir file-read* allow must appear AFTER mask denyLines');
+            assert.ok(allowScratchWriteIdx > denyMaskWriteIdx, 'writableScratchDir file-write* allow must appear AFTER mask denyLines');
+            assert.ok(allowScratchMetaIdx > denyMaskWriteIdx, 'writableScratchDir ancestor file-read-metadata allow must appear AFTER mask denyLines');
+
+            const linuxMaskedScratch = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'linux',
+              env: linuxFakeEnv,
+              allowLoopbackNet: true,
+              writableScratchDir: scratchUnderMask,
+            });
+            assert.equal(linuxMaskedScratch.ok, true, linuxMaskedScratch.output);
+            const maskedBwrapArgs = JSON.parse(readFileSync(capturedGateBwrap, 'utf8'));
+            const maskTmpfsIdx = maskedBwrapArgs.findIndex(
+              (tok, idx) => tok === '--tmpfs' && maskedBwrapArgs[idx + 1] === realMaskedParent,
+            );
+            const postMaskBindIdx = findPairIdx(maskedBwrapArgs, '--bind', realScratchUnderMask);
+            assert.ok(maskTmpfsIdx !== -1, 'expected .booster parent to be masked with --tmpfs in bwrap');
+            assert.ok(postMaskBindIdx > maskTmpfsIdx, 'writableScratchDir --bind must appear AFTER --tmpfs maskArgs in bwrap');
+
+            const nulScratchDarwin = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              writableScratchDir: '/tmp/agb-nul-inject\x00evil',
+            });
+            assert.equal(nulScratchDarwin.ok, true);
+            assert.equal(
+              readFileSync(capturedGateSb, 'utf8').includes('agb-nul-inject'),
+              false,
+              'NUL-containing writableScratchDir must be omitted from Darwin SBPL profile',
+            );
+          } finally {
+            rmSync(scratchUnderMask, { recursive: true, force: true });
+          }
         } finally {
           rmSync(scratchForLoopback, { recursive: true, force: true });
         }

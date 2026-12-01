@@ -201,6 +201,32 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     assert.equal(dAfterEdit.counts.pendingHunks, 1);
     assert.equal(dAfterEdit.readyForSignOff, false);
 
+    // 4b. R43: changedPaths scopes tracked git diff with --literal-pathspecs and handles empty changedPaths=[]
+    writeFileSync(join(fx.dir, 'src', '[lit].mjs'), 'export const lit = 1;\n');
+    writeFileSync(join(fx.dir, 'src', 'l.mjs'), 'export const l = 1;\n');
+    fx.g('add', 'src/[lit].mjs', 'src/l.mjs');
+    fx.g('commit', '-m', 'add bracket literal and plain files');
+    const preBracketSha = fx.g('rev-parse', 'HEAD');
+    writeFileSync(join(fx.dir, 'src', '[lit].mjs'), 'export const lit = 2;\n');
+    writeFileSync(join(fx.dir, 'src', 'l.mjs'), 'export const l = 2;\n');
+    writeFileSync(join(fx.dir, 'src', 'caller.mjs'), 'import { add } from "./math.mjs";\nexport const run = () => add(9, 9);\n');
+    const dScopedBracket = buildAcceptanceDossier({
+      repo: fx.dir,
+      base: preBracketSha,
+      changedPaths: ['src/[lit].mjs'],
+    });
+    assert.equal(dScopedBracket.counts.filesChanged, 1, 'changedPaths must exclude unrelated dirty tracked files and match bracket path literally');
+    assert.equal(dScopedBracket.hunks.length, 1);
+    assert.equal(dScopedBracket.hunks[0].file, 'src/[lit].mjs');
+    const dScopedEmpty = buildAcceptanceDossier({
+      repo: fx.dir,
+      base: preBracketSha,
+      changedPaths: [],
+    });
+    assert.equal(dScopedEmpty.emptyDiff, true, 'empty changedPaths=[] must produce empty diff even when repo has dirty tracked files');
+    assert.equal(dScopedEmpty.hunks.length, 0);
+    fx.g('reset', '--hard', fx.candSha);
+
     // 5. Empty diff against HEAD is never readyForSignOff; rejects '-' ref, intermediate symlink in writeAcceptDossierFile, and symlinked .booster
     const emptyDossier = buildAcceptanceDossier({ repo: fx.dir, base: 'HEAD' });
     // Reset math.mjs to HEAD first to verify zero-hunk empty diff

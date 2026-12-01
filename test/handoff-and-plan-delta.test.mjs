@@ -334,6 +334,56 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       } finally {
         try { execFileSync('git', ['worktree', 'remove', '--force', hoWt], { cwd: repo, stdio: 'ignore' }); } catch {}
       }
+
+      // R43: readCandidateDiff scopes tracked git diff to changedPaths with --literal-pathspecs (excludes ignored meta edits and matches literal '[lit]')
+      mkdirSync(join(repo, '.agb_home'), { recursive: true });
+      writeFileSync(join(repo, '.agb_home', 'meta.txt'), 'base-meta\n');
+      writeFileSync(join(repo, 'src', '[lit].mjs'), 'export const b = 1;\n');
+      writeFileSync(
+        join(repo, '.adlc', 'tickets', ticketFilename('T-HO-R43')),
+        JSON.stringify(
+          {
+            id: 'T-HO-R43',
+            title: 'Update literal bracket module',
+            body: 'Update src/[lit].mjs.',
+            scope: ['src/**'],
+            rails: ['src/rail.mjs'],
+            edges: [],
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+      execFileSync('git', ['add', '-f', '.agb_home/meta.txt', 'src/[lit].mjs', '.adlc/tickets'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'add .agb_home/meta.txt and literal bracket file'], { cwd: repo });
+      const ephWt = join(repo, '.worktrees', 'ho-ephemeral-r43');
+      execFileSync('git', ['worktree', 'add', '--detach', ephWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      try {
+        writeFileSync(join(ephWt, 'src', '[lit].mjs'), 'export const b = 2;\n');
+        execFileSync('git', ['add', 'src/[lit].mjs'], { cwd: ephWt });
+        execFileSync('git', ['commit', '-m', 'update literal bracket file'], { cwd: ephWt });
+        // Ignored meta edit to tracked .agb_home/meta.txt (filtered by gate-ticket, must not leak into candidate diff)
+        writeFileSync(join(ephWt, '.agb_home', 'meta.txt'), 'LEAK_MARKER_R43\n');
+        const ephHoRes = await runTicketHandoff(repo, 'T-HO-R43', {
+          base: 'HEAD',
+          worktree: ephWt,
+          autocommit: false,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          promptOnly: true,
+          recordManifest: false,
+        });
+        assert.equal(ephHoRes.ok, true, JSON.stringify(ephHoRes));
+        assert.deepEqual(ephHoRes.changedPaths, ['src/[lit].mjs']);
+        assert.match(ephHoRes.prosecution.prompt, /\+export const b = 2;/, '--literal-pathspecs must preserve diff for src/[lit].mjs');
+        assert.doesNotMatch(ephHoRes.prosecution.prompt, /LEAK_MARKER_R43/, 'tracked meta edit outside changedPaths must not leak into prosecutor diff');
+        assert.equal(ephHoRes.dossier.counts.filesChanged, 1);
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', ephWt], { cwd: repo, stdio: 'ignore' }); } catch {}
+        rmSync(join(repo, '.worktrees'), { recursive: true, force: true });
+      }
     } finally {
       if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
       if (savedProcAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedProcAdlcBin;

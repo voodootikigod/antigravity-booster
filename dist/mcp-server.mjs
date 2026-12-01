@@ -3201,11 +3201,13 @@ function buildAcceptanceDossier({
     }
   }
   const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
-  const trackedDiffText = execFileSync5(
+  const hasScopedPaths = Array.isArray(changedPaths);
+  const trackedDiffText = hasScopedPaths && changedPaths.length === 0 ? "" : execFileSync5(
     "git",
     [
       "--no-replace-objects",
       "--no-pager",
+      ...hasScopedPaths ? ["--literal-pathspecs"] : [],
       "-c",
       `core.hooksPath=${nullHooksPath}`,
       "-c",
@@ -3221,7 +3223,8 @@ function buildAcceptanceDossier({
       "--src-prefix=a/",
       "--dst-prefix=b/",
       "--end-of-options",
-      ref
+      ref,
+      ...hasScopedPaths ? ["--", ...changedPaths] : []
     ],
     {
       cwd: canonRepo,

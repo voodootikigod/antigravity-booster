@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
 import { resolveNullHooksPath, runGateTicket } from '../lib/gate-ticket.mjs';
@@ -1246,6 +1246,113 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
         }
         rmSibNm(sibExtWt);
         execFileSync('git', ['checkout', '--', '.adlc'], { cwd: sibExtWt });
+
+        // R43: verifyCandidateWorktreeGitDir allows core.hooksPath === resolveNullHooksPath() while rejecting any custom core.hooksPath,
+        // and Stage-5 hollow-test fetches unreachable attempt-git commits into a disposable integration worktree instead of running in-place
+        const r43NullHooksPath = resolveNullHooksPath();
+        const r43WtGitDir = realpathSync(
+          resolve(sibExtWt, execFileSync('git', ['rev-parse', '--git-dir'], { cwd: sibExtWt, encoding: 'utf8' }).trim()),
+        );
+        const r43WtCfgFile = join(r43WtGitDir, 'config.worktree');
+        writeFileSync(r43WtCfgFile, `[core]\n\thooksPath = ${r43NullHooksPath}\n`, 'utf8');
+        try {
+          const nullHooksPass = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(nullHooksPass.ok, true, `core.hooksPath=${r43NullHooksPath} must be permitted: ${JSON.stringify(nullHooksPass)}`);
+
+          writeFileSync(r43WtCfgFile, '[core]\n\thooksPath = /tmp/evil-hooks\n', 'utf8');
+          const evilHooksFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(evilHooksFail.ok, false);
+          assert.match(evilHooksFail.error, /unsafe git config key 'core\.hookspath'/i);
+
+          writeFileSync(r43WtCfgFile, '[core]\n\tfsmonitor\n', 'utf8');
+          const valuelessUnsafeFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(valuelessUnsafeFail.ok, false, 'value-less boolean unsafe git config key must be rejected');
+          assert.match(valuelessUnsafeFail.error, /unsafe git config key 'core\.fsmonitor'/i);
+        } finally {
+          rmSync(r43WtCfgFile, { force: true });
+        }
+
+        const attemptGitParent = join(repo, '.worktrees', '.attempt_git');
+        mkdirSync(attemptGitParent, { recursive: true });
+        const attemptCloneDir = join(repo, '.worktrees', 'cand-r43-attempt');
+        const attemptGitDir = join(attemptGitParent, 'att-r43');
+        const r43StateDir = join(fakeGtState, 'r43-attempt-state');
+        mkdirSync(r43StateDir, { recursive: true });
+        try {
+          execFileSync('git', ['clone', '--quiet', '--separate-git-dir', attemptGitDir, repo, attemptCloneDir], { stdio: 'ignore' });
+          execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: attemptCloneDir });
+          execFileSync('git', ['config', 'user.name', 'Test'], { cwd: attemptCloneDir });
+          execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: attemptCloneDir });
+          execFileSync('git', ['checkout', '--detach', baseBeforeCommit], { cwd: attemptCloneDir, stdio: 'ignore' });
+          writeFileSync(join(attemptCloneDir, 'src', 'ok.mjs'), 'export const x = 4343;\n');
+          execFileSync('git', ['add', 'src/ok.mjs'], { cwd: attemptCloneDir });
+          execFileSync('git', ['commit', '-m', 'isolated attempt commit not in realRepo'], { cwd: attemptCloneDir });
+          const isolatedSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: attemptCloneDir, encoding: 'utf8' }).trim();
+          assert.throws(
+            () => execFileSync('git', ['cat-file', '-e', `${isolatedSha}^{commit}`], { cwd: repo, stdio: 'ignore' }),
+            'isolatedSha must not exist in realRepo before runGateTicket',
+          );
+          // Add ignored meta dirt (.agb_home) so stage5Snap.hasRawDirt === true while nonMetaEntries is empty
+          mkdirSync(join(attemptCloneDir, '.agb_home'), { recursive: true });
+          writeFileSync(join(attemptCloneDir, '.agb_home', 'marker'), '1\n');
+
+          const r43HollowRes = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: attemptCloneDir,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: false,
+            skipBrowser: true,
+            recordManifest: false,
+            env: {
+              AGB_HOME_DIR: gtHome,
+              AGB_ADLC_BIN: fakeAdlc,
+              AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+              FAKE_HOLLOW_TEST_MODE: 'clean',
+              FAKE_HOLLOW_REQUIRE_CLEAN_GIT: '1',
+              FAKE_STATE_DIR: r43StateDir,
+            },
+          });
+          assert.equal(r43HollowRes.ok, true, JSON.stringify(r43HollowRes));
+          assert.equal(r43HollowRes.stages.hollowTest.ok, true);
+          const recordedHollowCwd = readFileSync(join(r43StateDir, 'hollow-test-cwd'), 'utf8').trim();
+          assert.notEqual(
+            recordedHollowCwd,
+            realpathSync(attemptCloneDir),
+            'Stage-5 hollow-test must fetch isolated attempt commit into a disposable integration worktree rather than running in-place on dirty candidateDir',
+          );
+        } finally {
+          rmSync(attemptCloneDir, { recursive: true, force: true });
+          rmSync(attemptGitDir, { recursive: true, force: true });
+          rmSync(join(repo, '.worktrees'), { recursive: true, force: true });
+        }
 
         if (process.platform === 'linux') {
           process.env.PATH = savedPath;
