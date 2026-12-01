@@ -43792,7 +43792,8 @@ function gitExec(cwd, args) {
     {
       cwd,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+      input: "",
+      stdio: "pipe",
       env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" }
     }
   );
