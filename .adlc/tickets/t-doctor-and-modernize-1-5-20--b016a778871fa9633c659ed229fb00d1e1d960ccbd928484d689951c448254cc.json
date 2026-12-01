@@ -1,0 +1,35 @@
+{
+  "body": "1. Update lib/doctor-models.mjs checkModelCatalog to pass known slug keys from ENTERPRISE_MODEL_ALIASES and RETIRED_MODEL_MAP so Enterprise accounts and sunset-overlap windows pass when all 19 ALL_MODELS are present while still warning on missing ALL_MODELS or genuinely unknown slugs.\n2. Keep MIN_AGY_VERSION at 1.5.17 and bump RECOMMENDED_AGY_VERSION to 1.5.20 in lib/doctor.mjs with warn on 1.5.17-1.5.19; update test/fixtures/fake-agy, test/doctor.test.mjs, and evals/v13-enhancements-bench.mjs.\n3. Validate agent frontmatter model tiers (inherit, pro, flash, flash_lite) in test/fixtures/fake-agy plugin validate.\n4. Normalize (XHigh) in scripts/sync-models.mjs and regenerate skills/adversarial-review/references/models.json.\n5. Update maintainer-skills/modernize/scripts/audit.mjs Stage 1 candidateModels to the 19 post-Nov-30 slugs, sync skill mirrors, update test/modernize-skill.test.mjs to 1.5.20, and rebuild dist.\n\nAcceptance criteria:\n1. Unit tests pass. Verify: node --test test/doctor.test.mjs test/sync-models.test.mjs test/modernize-skill.test.mjs\n2. Live doctor passes. Verify: node bin/agb.mjs doctor",
+  "category": "feature",
+  "completed": true,
+  "duration": 2,
+  "edges": [
+    {
+      "to": "t-docs-refresh-1-5-20"
+    }
+  ],
+  "id": "t-doctor-and-modernize-1-5-20",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/adlc-antigravity-1.7.0.tgz",
+    "scripts/rails-guard-ci.mjs"
+  ],
+  "scope": [
+    "lib/doctor.mjs",
+    "lib/doctor-models.mjs",
+    "scripts/sync-models.mjs",
+    "skills/adversarial-review/references/models.json",
+    "maintainer-skills/modernize/scripts/audit.mjs",
+    ".claude/skills/modernize/scripts/audit.mjs",
+    ".agents/skills/modernize/scripts/audit.mjs",
+    "evals/v13-enhancements-bench.mjs",
+    "dist/agb.mjs",
+    "dist/mcp-server.mjs",
+    "test/fixtures/fake-agy",
+    "test/doctor.test.mjs",
+    "test/sync-models.test.mjs",
+    "test/modernize-skill.test.mjs"
+  ],
+  "title": "Align agb doctor, sync-models, fake-agy validator, and modernize audit with agy 1.5.20"
+}
