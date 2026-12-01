@@ -1380,6 +1380,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             env: { AGB_HOME_DIR: gtHome },
           });
           assert.equal(symCommonFail.ok, false);
+          assert.equal(symCommonFail.kind, 'scope_violation');
+          assert.match(symCommonFail.error, /symbolic link in candidate worktree gitdir rejected: commondir|commondir must be a regular file/i);
           rmSync(r44CommonDirFile, { force: true });
           writeFileSync(r44CommonDirFile, origCommondirBytes);
 
@@ -1395,6 +1397,7 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             env: { AGB_HOME_DIR: gtHome },
           });
           assert.equal(leadingHashAltFail.ok, false);
+          assert.equal(leadingHashAltFail.kind, 'scope_violation');
           assert.match(leadingHashAltFail.error, /malformed whitespace or CR/i);
 
           rmSync(r44AltFile, { force: true });
@@ -1410,6 +1413,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             env: { AGB_HOME_DIR: gtHome },
           });
           assert.equal(dirAltFail.ok, false);
+          assert.equal(dirAltFail.kind, 'scope_violation');
+          assert.match(dirAltFail.error, /objects\/info\/alternates must be a regular file/i);
           rmSync(r44AltFile, { recursive: true, force: true });
 
           // R46 (F-006): non-directory objects/info entry rejected cleanly with scope_violation
@@ -1426,6 +1431,8 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             env: { AGB_HOME_DIR: gtHome },
           });
           assert.equal(fileObjInfoFail.ok, false);
+          assert.equal(fileObjInfoFail.kind, 'scope_violation');
+          assert.match(fileObjInfoFail.error, /objects\/info must be a regular directory/i);
           rmSync(r44AltDir, { force: true });
           mkdirSync(r44AltDir, { recursive: true });
         } finally {

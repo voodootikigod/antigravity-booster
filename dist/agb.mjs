@@ -15117,56 +15117,62 @@ async function prepareBuilderContainment({
                       realTargetGitDir = resolvedTarget;
                     }
                     if (isSafeWorktreeExternalGitDir(realAllowedDir, realTargetGitDir, repo)) {
-                      const commonDirFile = join25(realTargetGitDir, "commondir");
-                      const commonDirSt = lstatSync12(commonDirFile, { throwIfNoEntry: false });
-                      const checkDirs = ["hooks", "info", "objects", join25("objects", "info")];
-                      const hasUnsafeGitDirEntry = Boolean(commonDirSt && (commonDirSt.isSymbolicLink() || !commonDirSt.isFile())) || checkDirs.some((relSub) => {
-                        const stSub = lstatSync12(join25(realTargetGitDir, relSub), { throwIfNoEntry: false });
-                        return Boolean(stSub && (stSub.isSymbolicLink() || !stSub.isDirectory()));
-                      });
-                      if (!hasUnsafeGitDirEntry) {
-                        for (const ensureSub of checkDirs) {
-                          const ensurePath = join25(realTargetGitDir, ensureSub);
-                          if (!lstatSync12(ensurePath, { throwIfNoEntry: false })) {
-                            try {
-                              mkdirSync11(ensurePath);
-                            } catch {
-                            }
-                          }
-                        }
-                        const requiredRoSubs = ["hooks", "info", join25("objects", "info")];
-                        const resolvedRoSubs = [];
-                        for (const roSubDir of requiredRoSubs) {
-                          const subPath = join25(realTargetGitDir, roSubDir);
-                          const subSt = lstatSync12(subPath, { throwIfNoEntry: false });
-                          if (subSt && !subSt.isSymbolicLink() && subSt.isDirectory()) {
-                            resolvedRoSubs.push(realpathSync7(subPath));
-                          }
-                        }
-                        if (resolvedRoSubs.length === requiredRoSubs.length) {
-                          targetGitDir = resolvedTarget;
-                          launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
-                          for (const realSub of resolvedRoSubs) {
-                            launchArgs.push("--ro-bind", realSub, realSub);
-                          }
-                          if (commonDirSt) {
-                            launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
-                          }
-                          const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
-                          const altFileSt = lstatSync12(altFile, { throwIfNoEntry: false });
-                          if (altFileSt && !altFileSt.isSymbolicLink() && altFileSt.isFile()) {
-                            const realAltFile = realpathSync7(altFile);
-                            launchArgs.push("--ro-bind", realAltFile, realAltFile);
-                            const altLines = readFileSync21(altFile, "utf8").split("\n");
-                            for (const altLine of altLines) {
-                              const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
-                              if (realAlt) {
-                                altDirs.push(realAlt);
-                                launchArgs.push("--ro-bind", realAlt, realAlt);
+                      try {
+                        const commonDirFile = join25(realTargetGitDir, "commondir");
+                        const commonDirSt = lstatSync12(commonDirFile, { throwIfNoEntry: false });
+                        const checkDirs = ["hooks", "info", "objects", join25("objects", "info")];
+                        const hasUnsafeGitDirEntry = Boolean(commonDirSt && (commonDirSt.isSymbolicLink() || !commonDirSt.isFile())) || checkDirs.some((relSub) => {
+                          const stSub = lstatSync12(join25(realTargetGitDir, relSub), { throwIfNoEntry: false });
+                          return Boolean(stSub && (stSub.isSymbolicLink() || !stSub.isDirectory()));
+                        });
+                        if (!hasUnsafeGitDirEntry) {
+                          for (const ensureSub of checkDirs) {
+                            const ensurePath = join25(realTargetGitDir, ensureSub);
+                            if (!lstatSync12(ensurePath, { throwIfNoEntry: false })) {
+                              try {
+                                mkdirSync11(ensurePath);
+                              } catch {
                               }
                             }
                           }
+                          const requiredRoSubs = ["hooks", "info", join25("objects", "info")];
+                          const resolvedRoSubs = [];
+                          for (const roSubDir of requiredRoSubs) {
+                            const subPath = join25(realTargetGitDir, roSubDir);
+                            const subSt = lstatSync12(subPath, { throwIfNoEntry: false });
+                            if (subSt && !subSt.isSymbolicLink() && subSt.isDirectory()) {
+                              resolvedRoSubs.push(realpathSync7(subPath));
+                            }
+                          }
+                          if (resolvedRoSubs.length === requiredRoSubs.length) {
+                            const stagedGitArgs = ["--bind", realTargetGitDir, realTargetGitDir];
+                            const stagedAltDirs = [];
+                            for (const realSub of resolvedRoSubs) {
+                              stagedGitArgs.push("--ro-bind", realSub, realSub);
+                            }
+                            if (commonDirSt) {
+                              stagedGitArgs.push("--ro-bind", commonDirFile, commonDirFile);
+                            }
+                            const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
+                            const altFileSt = lstatSync12(altFile, { throwIfNoEntry: false });
+                            if (altFileSt && !altFileSt.isSymbolicLink() && altFileSt.isFile()) {
+                              const realAltFile = realpathSync7(altFile);
+                              stagedGitArgs.push("--ro-bind", realAltFile, realAltFile);
+                              const altLines = readFileSync21(altFile, "utf8").split("\n");
+                              for (const altLine of altLines) {
+                                const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
+                                if (realAlt) {
+                                  stagedAltDirs.push(realAlt);
+                                  stagedGitArgs.push("--ro-bind", realAlt, realAlt);
+                                }
+                              }
+                            }
+                            targetGitDir = resolvedTarget;
+                            altDirs.push(...stagedAltDirs);
+                            launchArgs.push(...stagedGitArgs);
+                          }
                         }
+                      } catch {
                       }
                     }
                   }
@@ -15799,7 +15805,7 @@ async function runAgy({
   const isBundled = Boolean(true);
   const effectiveCallEnv = env ? { ...process.env, ...env } : process.env;
   const userHome = resolveUserHome({ env: effectiveCallEnv, bundled: isBundled });
-  const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveCallEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN;
+  const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveCallEnv.AGB_AGY_BIN;
   const agyBin = bin ?? (envAgyBin || resolveAgyBinary(userHome) || "agy");
   const effectiveTimeout = outputFormat === "stream-json" && (!timeout || timeout === "0") ? "0" : timeout;
   const pipePromptViaStdin = Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES;
@@ -43590,22 +43596,35 @@ function stageVerifiedScreenshots(realRepo, runId, candidatePaths, baseCwd, stop
     realSysTmp = realpathSync20(sysTmp);
   } catch {
   }
-  const allowedRoots = sandboxed ? [baseCwd, ...stopRoots] : [realRepo, baseCwd, ...stopRoots, sysTmp, realSysTmp];
+  let realBaseCwd = resolve37(baseCwd);
+  try {
+    realBaseCwd = realpathSync20(realBaseCwd);
+  } catch {
+  }
+  const realStopRoots = stopRoots.map((r) => {
+    try {
+      return realpathSync20(r);
+    } catch {
+      return resolve37(r);
+    }
+  });
+  const allowedRoots = sandboxed ? [baseCwd, realBaseCwd, ...stopRoots, ...realStopRoots] : [realRepo, baseCwd, realBaseCwd, ...stopRoots, ...realStopRoots, sysTmp, realSysTmp];
   const realShotsDir = realpathSync20(shotsDir);
-  const effectiveStops = [realRepo, baseCwd, ...stopRoots];
+  const effectiveStops = [realRepo, baseCwd, realBaseCwd, ...stopRoots, ...realStopRoots];
   const saved = [];
   for (let i = 0; i < candidatePaths.length; i++) {
     const raw = candidatePaths[i];
     if (typeof raw !== "string" || !raw.trim()) continue;
-    const srcPath = resolve37(baseCwd, raw.trim());
+    const srcPath = resolve37(realBaseCwd, raw.trim());
     if (!allowedRoots.some((r) => isWithinRoot(srcPath, r))) continue;
-    if ((isCaseInsensitiveProtectedSubpath(srcPath, realRepo) || isCaseInsensitiveProtectedSubpath(srcPath, baseCwd)) && !isWithinRoot(srcPath, shotsDir)) {
+    if ((isCaseInsensitiveProtectedSubpath(srcPath, realRepo) || isCaseInsensitiveProtectedSubpath(srcPath, baseCwd) || isCaseInsensitiveProtectedSubpath(srcPath, realBaseCwd)) && !isWithinRoot(srcPath, shotsDir) && !isWithinRoot(srcPath, realShotsDir)) {
       continue;
     }
     const st = assertNoSymlinkAncestors(srcPath, effectiveStops);
     if (!st || !st.isFile() || st.size <= 0 || st.size > MAX_SCREENSHOT_BYTES) continue;
     const realSrcPath = realpathSync20(srcPath);
-    if ((isCaseInsensitiveProtectedSubpath(realSrcPath, realRepo) || isCaseInsensitiveProtectedSubpath(realSrcPath, baseCwd)) && !isWithinRoot(realSrcPath, realShotsDir)) {
+    if (!allowedRoots.some((r) => isWithinRoot(realSrcPath, r))) continue;
+    if ((isCaseInsensitiveProtectedSubpath(realSrcPath, realRepo) || isCaseInsensitiveProtectedSubpath(realSrcPath, baseCwd) || isCaseInsensitiveProtectedSubpath(realSrcPath, realBaseCwd)) && !isWithinRoot(realSrcPath, realShotsDir)) {
       continue;
     }
     const ext2 = extname4(srcPath).toLowerCase();
@@ -46196,7 +46215,7 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         prompt: promptText
       };
     } else {
-      const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN;
+      const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveEnv.AGB_AGY_BIN;
       const effectiveAgyBin = agyBin ?? (envAgyBin || resolveAgyBinary(userHome) || "agy");
       const hasCustomBin = Boolean(agyBin || envAgyBin);
       const pools = new PoolSet(void 0, { repo: realRepo });
