@@ -1083,6 +1083,66 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
             assert.equal(credScratchFail.ok, false, 'writableScratchDir targeting .pypirc credential path must fail closed');
             assert.match(credScratchFail.output, /equals or encloses protected sandbox path/);
 
+            // R46 (F-004, F-005): root '/' scratch, nested credential child, and symlinked HOME credential path fail closed
+            const rootScratchFail = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              writableScratchDir: '/',
+            });
+            assert.equal(rootScratchFail.ok, false, 'filesystem root writableScratchDir must fail closed');
+            assert.match(rootScratchFail.output, /targeting filesystem root/);
+
+            const symHomeDir = join(encRepo, 'sym-home-r46');
+            mkdirSync(join(darwinEnv.AGB_HOME_DIR, '.ssh', 'nested-sub'), { recursive: true });
+            symlinkSync(darwinEnv.AGB_HOME_DIR, symHomeDir, 'dir');
+            try {
+              const nestedCredFail = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+                sandbox: true,
+                repo: encRepo,
+                plat: 'darwin',
+                env: { ...darwinEnv, AGB_HOME_DIR: symHomeDir },
+                writableScratchDir: join(darwinEnv.AGB_HOME_DIR, '.ssh', 'nested-sub'),
+              });
+              assert.equal(nestedCredFail.ok, false, 'descendant inside credential directory via symlinked HOME must fail closed');
+              assert.match(nestedCredFail.output, /equals or encloses protected sandbox path/);
+            } finally {
+              rmSync(symHomeDir, { force: true });
+            }
+
+            // R46 (F-009): real macOS sandbox-exec runtime probe (mirrors Linux bwrap runtime probe below)
+            if (process.platform === 'darwin') {
+              const { spawnSync } = await import('node:child_process');
+              const canRealSandboxExec =
+                spawnSync('sandbox-exec', ['-p', '(version 1)\n(allow default)', '/bin/sh', '-c', 'true'], {
+                  stdio: 'ignore',
+                }).status === 0;
+              if (canRealSandboxExec) {
+                const realDarwinHome = mkdtempSync(join(tmpdir(), 'agb-real-sbpl-home-'));
+                try {
+                  writeFileSync(join(maskedParentDir, 'sibling-secret.txt'), 'TOP_SECRET_BOOSTER_DATA\n');
+                  const probeOut = join(realScratchUnderMask, 'real-sbpl-probe.txt');
+                  const realDarwinNestedRes = await runMaskedWorktreeGate(
+                    'browser-check',
+                    `if cat ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} >/dev/null 2>&1; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
+                    nestedWt,
+                    {
+                      sandbox: true,
+                      repo: encRepo,
+                      plat: 'darwin',
+                      env: { PATH: process.env.PATH, HOME: realDarwinHome, AGB_HOME_DIR: realDarwinHome },
+                      writableScratchDir: scratchUnderMask,
+                    },
+                  );
+                  assert.equal(realDarwinNestedRes.ok, true, `real darwin sandbox-exec masked scratch failed: ${JSON.stringify(realDarwinNestedRes)}`);
+                  assert.equal(readFileSync(probeOut, 'utf8'), 'ok\n');
+                } finally {
+                  rmSync(realDarwinHome, { recursive: true, force: true });
+                }
+              }
+            }
+
             // R45 (F-011): real Linux bwrap runtime test verifying sibling secret in masked .booster is unreadable while nested writableScratchDir is writable
             if (process.platform === 'linux') {
               const { spawnSync } = await import('node:child_process');

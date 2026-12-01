@@ -15125,8 +15125,6 @@ async function prepareBuilderContainment({
                         return Boolean(stSub && (stSub.isSymbolicLink() || !stSub.isDirectory()));
                       });
                       if (!hasUnsafeGitDirEntry) {
-                        targetGitDir = resolvedTarget;
-                        launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
                         for (const ensureSub of checkDirs) {
                           const ensurePath = join25(realTargetGitDir, ensureSub);
                           if (!lstatSync12(ensurePath, { throwIfNoEntry: false })) {
@@ -15136,28 +15134,36 @@ async function prepareBuilderContainment({
                             }
                           }
                         }
-                        for (const roSubDir of ["hooks", "info", join25("objects", "info")]) {
+                        const requiredRoSubs = ["hooks", "info", join25("objects", "info")];
+                        const resolvedRoSubs = [];
+                        for (const roSubDir of requiredRoSubs) {
                           const subPath = join25(realTargetGitDir, roSubDir);
                           const subSt = lstatSync12(subPath, { throwIfNoEntry: false });
                           if (subSt && !subSt.isSymbolicLink() && subSt.isDirectory()) {
-                            const realSub = realpathSync7(subPath);
-                            launchArgs.push("--ro-bind", realSub, realSub);
+                            resolvedRoSubs.push(realpathSync7(subPath));
                           }
                         }
-                        if (commonDirSt) {
-                          launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
-                        }
-                        const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
-                        const altFileSt = lstatSync12(altFile, { throwIfNoEntry: false });
-                        if (altFileSt && !altFileSt.isSymbolicLink() && altFileSt.isFile()) {
-                          const realAltFile = realpathSync7(altFile);
-                          launchArgs.push("--ro-bind", realAltFile, realAltFile);
-                          const altLines = readFileSync21(altFile, "utf8").split("\n");
-                          for (const altLine of altLines) {
-                            const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
-                            if (realAlt) {
-                              altDirs.push(realAlt);
-                              launchArgs.push("--ro-bind", realAlt, realAlt);
+                        if (resolvedRoSubs.length === requiredRoSubs.length) {
+                          targetGitDir = resolvedTarget;
+                          launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
+                          for (const realSub of resolvedRoSubs) {
+                            launchArgs.push("--ro-bind", realSub, realSub);
+                          }
+                          if (commonDirSt) {
+                            launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
+                          }
+                          const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
+                          const altFileSt = lstatSync12(altFile, { throwIfNoEntry: false });
+                          if (altFileSt && !altFileSt.isSymbolicLink() && altFileSt.isFile()) {
+                            const realAltFile = realpathSync7(altFile);
+                            launchArgs.push("--ro-bind", realAltFile, realAltFile);
+                            const altLines = readFileSync21(altFile, "utf8").split("\n");
+                            for (const altLine of altLines) {
+                              const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
+                              if (realAlt) {
+                                altDirs.push(realAlt);
+                                launchArgs.push("--ro-bind", realAlt, realAlt);
+                              }
                             }
                           }
                         }
@@ -23311,22 +23317,42 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
   })() : null;
   const credRels = [".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials", ".npmrc", ".pypirc"];
   if (realScratchDir) {
-    const protectedRoots = [
-      realCwd,
-      cwdAdlcDir,
-      ...enclosingRepoRoot ? [enclosingRepoRoot] : [],
-      ...extRoDirs,
-      ...maskDirs
-    ];
-    for (const hRoot of /* @__PURE__ */ new Set([homedir11(), resolveUserHome({ env: effectiveEnv, bundled: isBundled })])) {
-      for (const credRel of credRels) {
-        protectedRoots.push(join37(hRoot, credRel));
+    if (dirname20(realScratchDir) === realScratchDir) {
+      return {
+        name,
+        cmd: cmd2,
+        ok: false,
+        output: `Refusing writableScratchDir targeting filesystem root: ${realScratchDir}`,
+        sandboxed: false
+      };
+    }
+    const bidirectionalForbidden = [realCwd, cwdAdlcDir, ...extRoDirs];
+    for (const rawHome of [homedir11(), resolveUserHome({ env: effectiveEnv, bundled: isBundled })]) {
+      if (!rawHome) continue;
+      let canonHome = resolve21(rawHome);
+      try {
+        canonHome = realpathSync13(canonHome);
+      } catch {
+      }
+      for (const hCand of /* @__PURE__ */ new Set([resolve21(rawHome), canonHome])) {
+        for (const credRel of credRels) {
+          const rawCred = resolve21(join37(hCand, credRel));
+          bidirectionalForbidden.push(rawCred);
+          try {
+            bidirectionalForbidden.push(realpathSync13(rawCred));
+          } catch {
+          }
+        }
       }
     }
-    const overlapsProtected = protectedRoots.some(
+    const enclosureForbidden = [...enclosingRepoRoot ? [enclosingRepoRoot] : [], ...maskDirs];
+    const hasBidirectionalOverlap = bidirectionalForbidden.some(
+      (p) => p && (p === realScratchDir || p.startsWith(realScratchDir + sep9) || realScratchDir.startsWith(p + sep9))
+    );
+    const hasEnclosureOverlap = enclosureForbidden.some(
       (p) => p && (p === realScratchDir || p.startsWith(realScratchDir + sep9))
     );
-    if (overlapsProtected) {
+    if (hasBidirectionalOverlap || hasEnclosureOverlap) {
       return {
         name,
         cmd: cmd2,
@@ -23367,7 +23393,7 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
           return resolve21(profileDir);
         }
       })();
-      if (realScratchDir && (realProfileDir === realScratchDir || realProfileDir.startsWith(realScratchDir + sep9))) {
+      if (realScratchDir && (realProfileDir === realScratchDir || realProfileDir.startsWith(realScratchDir + sep9) || realScratchDir.startsWith(realProfileDir + sep9))) {
         return {
           name,
           cmd: cmd2,
@@ -23454,7 +23480,7 @@ ${postDenyAllows.join("\n")}
           return resolve21(emptyRoDir);
         }
       })();
-      if (realScratchDir && (realEmptyRoDir === realScratchDir || realEmptyRoDir.startsWith(realScratchDir + sep9))) {
+      if (realScratchDir && (realEmptyRoDir === realScratchDir || realEmptyRoDir.startsWith(realScratchDir + sep9) || realScratchDir.startsWith(realEmptyRoDir + sep9))) {
         return {
           name,
           cmd: cmd2,
@@ -44145,7 +44171,16 @@ function verifyCandidateWorktreeGitDir(realRepo, candidateDir) {
   }
   const isUnderCommonWorktrees = realGitDir.startsWith(join50(realCommonGitDir, "worktrees") + path5.sep);
   const commondirFile = join50(realGitDir, "commondir");
-  const commondirSt = lstatSync31(commondirFile, { throwIfNoEntry: false });
+  let commondirSt;
+  try {
+    commondirSt = lstatSync31(commondirFile, { throwIfNoEntry: false });
+  } catch (err) {
+    return {
+      ok: false,
+      kind: "scope_violation",
+      error: `Security violation: cannot stat commondir in candidate worktree gitdir: ${err?.message ?? err}`
+    };
+  }
   if (commondirSt) {
     if (!isUnderCommonWorktrees) {
       return {
@@ -44192,8 +44227,36 @@ function verifyCandidateWorktreeGitDir(realRepo, candidateDir) {
       };
     }
   }
+  for (const objRel of ["objects", join50("objects", "info")]) {
+    let dirSt;
+    try {
+      dirSt = lstatSync31(join50(realGitDir, objRel), { throwIfNoEntry: false });
+    } catch (err) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Security violation: cannot stat ${objRel} in candidate worktree gitdir: ${err?.message ?? err}`
+      };
+    }
+    if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Security violation: candidate worktree ${objRel} must be a regular directory`
+      };
+    }
+  }
   const alternatesFile = join50(realGitDir, "objects", "info", "alternates");
-  const alternatesSt = lstatSync31(alternatesFile, { throwIfNoEntry: false });
+  let alternatesSt;
+  try {
+    alternatesSt = lstatSync31(alternatesFile, { throwIfNoEntry: false });
+  } catch (err) {
+    return {
+      ok: false,
+      kind: "scope_violation",
+      error: `Security violation: cannot stat objects/info/alternates in candidate worktree gitdir: ${err?.message ?? err}`
+    };
+  }
   if (alternatesSt) {
     if (alternatesSt.isSymbolicLink() || !alternatesSt.isFile()) {
       return {

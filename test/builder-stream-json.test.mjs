@@ -1627,6 +1627,71 @@ test('runAgy builder: seatbelt containment profile includes contained external g
       'gitdir containing symlinked objects/ must not be --bind mounted',
     );
 
+    // R46 (F-007, F-008): symlinked commondir AND non-writable objects/ (where objects/info cannot be pre-created) both fail closed without --bind
+    const poisonedCommonGitDir = join(repoDir, '.git', 'worktrees', 'agb-t3');
+    const dirT3 = join(repoDir, '.worktrees', 'agb-t3');
+    mkdirSync(dirT3, { recursive: true });
+    mkdirSync(join(poisonedCommonGitDir, 'objects'), { recursive: true });
+    writeFileSync(join(poisonedCommonGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    symlinkSync(join(rogueDir, 'HEAD'), join(poisonedCommonGitDir, 'commondir'));
+    writeFileSync(join(dirT3, '.git'), `gitdir: ${poisonedCommonGitDir}\n`);
+    let poisonedCommonArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T3 TICKET-DONE',
+      cwd: dirT3,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        poisonedCommonArgs = p.spawnargs;
+      },
+    });
+    assert.equal(
+      poisonedCommonArgs.includes(realpathSync(poisonedCommonGitDir)),
+      false,
+      'gitdir containing symlinked commondir must not be --bind mounted',
+    );
+
+    if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+      const unwritableGitDir = join(repoDir, '.git', 'worktrees', 'agb-t4');
+      const dirT4 = join(repoDir, '.worktrees', 'agb-t4');
+      mkdirSync(dirT4, { recursive: true });
+      mkdirSync(join(unwritableGitDir, 'objects'), { recursive: true });
+      writeFileSync(join(unwritableGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+      chmodSync(join(unwritableGitDir, 'objects'), 0o500);
+      writeFileSync(join(dirT4, '.git'), `gitdir: ${unwritableGitDir}\n`);
+      try {
+        let unwritableSpawnArgs = null;
+        await runAgy({
+          model: 'gemini-flash',
+          prompt: 'Ticket T4 TICKET-DONE',
+          cwd: dirT4,
+          repo: repoDir,
+          bin: FAKE_AGY,
+          outputFormat: 'stream-json',
+          role: 'builder',
+          platform: 'linux',
+          sandbox: true,
+          containment: true,
+          onSpawn: (p) => {
+            unwritableSpawnArgs = p.spawnargs;
+          },
+        });
+        assert.equal(
+          unwritableSpawnArgs.includes(realpathSync(unwritableGitDir)),
+          false,
+          'gitdir whose objects/info overlay cannot be created must fail closed without --bind',
+        );
+      } finally {
+        chmodSync(join(unwritableGitDir, 'objects'), 0o700);
+      }
+    }
+
     // R44 (F-002): runAgy without explicit bin resolves opts.env.AGB_AGY_BIN when process.env.AGB_AGY_BIN is unset
     const savedProcAgyBin = process.env.AGB_AGY_BIN;
     delete process.env.AGB_AGY_BIN;

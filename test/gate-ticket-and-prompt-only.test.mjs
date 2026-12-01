@@ -1411,6 +1411,23 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           });
           assert.equal(dirAltFail.ok, false);
           rmSync(r44AltFile, { recursive: true, force: true });
+
+          // R46 (F-006): non-directory objects/info entry rejected cleanly with scope_violation
+          rmSync(r44AltDir, { recursive: true, force: true });
+          writeFileSync(r44AltDir, 'not-a-directory\n', 'utf8');
+          const fileObjInfoFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(fileObjInfoFail.ok, false);
+          rmSync(r44AltDir, { force: true });
+          mkdirSync(r44AltDir, { recursive: true });
         } finally {
           writeFileSync(r44CommonDirFile, origCommondirBytes);
           rmSync(r44AltFile, { force: true });
