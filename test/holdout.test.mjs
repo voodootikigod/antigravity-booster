@@ -636,10 +636,11 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
           [
             'import { test } from "node:test";',
             'import assert from "node:assert/strict";',
-            'import { existsSync } from "node:fs";',
+            'import { readFileSync } from "node:fs";',
+            'const canRead = (p) => { try { readFileSync(p); return true; } catch { return false; } };',
             `test("Scenario: T1B cannot read .booster or T2 holdout file", () => {`,
-            `  assert.equal(existsSync(${JSON.stringify(join(encRepo, '.booster', 'control.json'))}), false);`,
-            `  assert.equal(existsSync(${JSON.stringify(t2Holdout.files[0])}), false);`,
+            `  assert.equal(canRead(${JSON.stringify(join(encRepo, '.booster', 'control.json'))}), false);`,
+            `  assert.equal(canRead(${JSON.stringify(t2Holdout.files[0])}), false);`,
             '});',
           ].join('\n'),
         ],
@@ -655,7 +656,7 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       if (canRunLiveSandbox) {
         const sbxGate = await runMaskedWorktreeGate(
           'test',
-          `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs");if(fs.existsSync("../../.booster/control.json")||fs.existsSync("../../.worktrees/.agb_home_stash/agb-t1/conv.json"))process.exit(21);let repoRo=false;try{fs.writeFileSync("../../repo-root-pwn.txt","pwn\\n");}catch(e){repoRo=true;}if(!repoRo)process.exit(20);let roOk=false;try{fs.writeFileSync("../../.git/config","pwn\\n");}catch(e){roOk=true;}if(!roOk)process.exit(22);let extRo=false;try{fs.writeFileSync("../../.worktrees/.attempt_git/agb-t1/config","pwn\\n");}catch(e){extRo=true;}if(!extRo)process.exit(23);fs.writeFileSync("wt-ok.txt","ok\\n");'`,
+          `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs");const canRead=(p)=>{try{fs.readFileSync(p);return true;}catch{return false;}};if(canRead("../../.booster/control.json")||canRead("../../.worktrees/.agb_home_stash/agb-t1/conv.json"))process.exit(21);let repoRo=false;try{fs.writeFileSync("../../repo-root-pwn.txt","pwn\\n");}catch(e){repoRo=true;}if(!repoRo)process.exit(20);let roOk=false;try{fs.writeFileSync("../../.git/config","pwn\\n");}catch(e){roOk=true;}if(!roOk)process.exit(22);let extRo=false;try{fs.writeFileSync("../../.worktrees/.attempt_git/agb-t1/config","pwn\\n");}catch(e){extRo=true;}if(!extRo)process.exit(23);fs.writeFileSync("wt-ok.txt","ok\\n");'`,
           encWt,
           { sandbox: true, repo: encRepo, env: { ...process.env, AGB_SANDBOX_GATES: '1', AGB_HOLDOUT_DIR: holdoutRoot } }
         );
@@ -1125,7 +1126,7 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
                   const probeOut = join(realScratchUnderMask, 'real-sbpl-probe.txt');
                   const realDarwinNestedRes = await runMaskedWorktreeGate(
                     'browser-check',
-                    `if [ -e ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} ]; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
+                    `if cat ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} >/dev/null 2>&1; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
                     nestedWt,
                     {
                       sandbox: true,

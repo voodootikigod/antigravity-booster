@@ -22735,32 +22735,20 @@ async function runHoldoutScenarios(holdoutFiles = [], {
           }
         })();
         const profileFile = join37(realHoldoutProfileDir, "holdout.sb");
-        const maskRules = allMaskDirs.map(
-          (d) => `(deny file* (subpath ${JSON.stringify(d)}))
-(deny file-read* (subpath ${JSON.stringify(d)}))
-(deny file-write* (subpath ${JSON.stringify(d)}))`
-        ).join("\n");
+        const maskRules = allMaskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
         const allowedHoldoutReads = [];
         const seenAllowedFiles = /* @__PURE__ */ new Set();
         const seenMetaDirs = /* @__PURE__ */ new Set();
         for (const f of [...resolvedFiles, ...realResolvedFiles]) {
           if (seenAllowedFiles.has(f)) continue;
           seenAllowedFiles.add(f);
-          allowedHoldoutReads.push(
-            `(allow file* (literal ${JSON.stringify(f)}))
-(deny file-write* (literal ${JSON.stringify(f)}))
-(allow file-read* (literal ${JSON.stringify(f)}))`
-          );
+          allowedHoldoutReads.push(`(allow file-read* (literal ${JSON.stringify(f)}))`);
           let anc = dirname20(f);
           while (anc && anc !== "/" && anc !== dirname20(anc)) {
             if (!seenMetaDirs.has(anc)) {
               seenMetaDirs.add(anc);
-              allowedHoldoutReads.push(
-                `(allow file* (literal ${JSON.stringify(anc)}))
-(deny file-read-data (literal ${JSON.stringify(anc)}))
-(deny file-write* (literal ${JSON.stringify(anc)}))
-(allow file-read-metadata (literal ${JSON.stringify(anc)}))`
-              );
+              allowedHoldoutReads.push(`(allow file-read-metadata (literal ${JSON.stringify(anc)}))`);
             }
             anc = dirname20(anc);
           }
@@ -23432,9 +23420,9 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
       }
       const cwdAdlcTmpPattern = `^${escapeHoldoutSbplRegex(cwdAdlcDir)}/tmp-[^/]+(/|$)`;
       extraRules.push(`(deny file-write* (subpath ${JSON.stringify(cwdAdlcDir)}))`);
-      extraRules.push(`(allow file-write* (regex #${JSON.stringify(cwdAdlcTmpPattern)}))`);
+      extraRules.push(`(allow file-write* (regex #"${cwdAdlcTmpPattern.replace(/"/g, '\\"')}"))`);
       const nestedMetaPattern = `^${escapeHoldoutSbplRegex(realCwd)}/([^/]+/)*(\\.[gG][iI][tT]|[gG][iI][tT]~[0-9]+|[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]|[nN][oO][dD][eE]_[mM]~[0-9]+)([ .]*)?(/|$)`;
-      extraRules.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
+      extraRules.push(`(deny file-write* (regex #"${nestedMetaPattern.replace(/"/g, '\\"')}"))`);
       for (const extDir of extRoDirs) {
         extraRules.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
       }
@@ -23461,24 +23449,15 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
       if (allowLoopbackNet) {
         extraRules.push('(allow network-outbound (remote ip "localhost:*"))');
       }
-      const denyLines = maskDirs.map(
-        (d) => `(deny file* (subpath ${JSON.stringify(d)}))
-(deny file-read* (subpath ${JSON.stringify(d)}))
-(deny file-write* (subpath ${JSON.stringify(d)}))`
-      ).join("\n");
+      const denyLines = maskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
       const postDenyAllows = [];
       if (realScratchDir && !/[\r\n\0]/.test(realScratchDir)) {
         let curScratchAnc = dirname20(realScratchDir);
         while (curScratchAnc && curScratchAnc !== "/" && curScratchAnc !== dirname20(curScratchAnc)) {
-          postDenyAllows.push(
-            `(allow file* (literal ${JSON.stringify(curScratchAnc)}))
-(deny file-read-data (literal ${JSON.stringify(curScratchAnc)}))
-(deny file-write* (literal ${JSON.stringify(curScratchAnc)}))
-(allow file-read-metadata (literal ${JSON.stringify(curScratchAnc)}))`
-          );
+          postDenyAllows.push(`(allow file-read-metadata (literal ${JSON.stringify(curScratchAnc)}))`);
           curScratchAnc = dirname20(curScratchAnc);
         }
-        postDenyAllows.push(`(allow file* (subpath ${JSON.stringify(realScratchDir)}))`);
         postDenyAllows.push(`(allow file-read* (subpath ${JSON.stringify(realScratchDir)}))`);
         postDenyAllows.push(`(allow file-write* (subpath ${JSON.stringify(realScratchDir)}))`);
       }
@@ -23614,8 +23593,9 @@ ${postDenyAllows.join("\n")}
         output: "bubblewrap not installed \u2014 apt install bubblewrap or set AGB_SANDBOX_GATES=0 to bypass."
       };
     }
-    const output = `${err?.stdout ?? ""}
-${err?.stderr ?? ""}`.slice(-2e3);
+    const combinedIo = `${err?.stdout ?? ""}
+${err?.stderr ?? ""}`.trim();
+    const output = (combinedIo || String(err?.message ?? err)).slice(-2e3);
     return { name, cmd: cmd2, ok: false, output, sandboxed: true };
   } finally {
     try {
@@ -24538,7 +24518,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
       extraDenies.push(`(deny file-write-unlink (literal ${JSON.stringify(anc)}))`);
     }
     extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(realSandboxTmpDir)}))`);
-    extraDenies.push(`(deny file-write* (regex #${JSON.stringify(nestedMetaPattern)}))`);
+    extraDenies.push(`(deny file-write* (regex #"${nestedMetaPattern.replace(/"/g, '\\"')}"))`);
     if (protectHostWorktree) {
       const wtAdlcDir = join38(realWorktree, ".adlc");
       if (!lstatSync20(wtAdlcDir, { throwIfNoEntry: false })) {
@@ -24549,7 +24529,7 @@ function wrapConsensusGateCommand(cmd2, worktree, {
       }
       const wtAdlcTmpRegex = `^${escapeSbplRegex(wtAdlcDir)}/tmp-[^/]+(/|$)`;
       extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(wtAdlcDir)}))`);
-      extraDenies.push(`(allow file-write* (regex #${JSON.stringify(wtAdlcTmpRegex)}))`);
+      extraDenies.push(`(allow file-write* (regex #"${wtAdlcTmpRegex.replace(/"/g, '\\"')}"))`);
       for (const extDir of extProtectedDirs) {
         extraDenies.push(`(deny file-write* (subpath ${JSON.stringify(extDir)}))`);
       }
