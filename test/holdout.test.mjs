@@ -1050,6 +1050,71 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
               false,
               'NUL-containing writableScratchDir must be omitted from Darwin SBPL profile',
             );
+
+            // R45 (F-008): writableScratchDir equal to or enclosing a masked/protected path fails closed
+            const overlapMaskFail = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'linux',
+              env: linuxFakeEnv,
+              writableScratchDir: maskedParentDir,
+            });
+            assert.equal(overlapMaskFail.ok, false, 'writableScratchDir equal to masked .booster dir must fail closed');
+            assert.equal(overlapMaskFail.sandboxed, false);
+            assert.match(overlapMaskFail.output, /equals or encloses protected sandbox path/);
+
+            const encloseRepoFail = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              writableScratchDir: encRepo,
+            });
+            assert.equal(encloseRepoFail.ok, false, 'writableScratchDir enclosing repo/mask paths must fail closed');
+            assert.match(encloseRepoFail.output, /equals or encloses protected sandbox path/);
+
+            const credScratchFail = await runMaskedWorktreeGate('browser-check', 'true', nestedWt, {
+              sandbox: true,
+              repo: encRepo,
+              plat: 'darwin',
+              env: darwinEnv,
+              writableScratchDir: join(darwinEnv.AGB_HOME_DIR, '.pypirc'),
+            });
+            assert.equal(credScratchFail.ok, false, 'writableScratchDir targeting .pypirc credential path must fail closed');
+            assert.match(credScratchFail.output, /equals or encloses protected sandbox path/);
+
+            // R45 (F-011): real Linux bwrap runtime test verifying sibling secret in masked .booster is unreadable while nested writableScratchDir is writable
+            if (process.platform === 'linux') {
+              const { spawnSync } = await import('node:child_process');
+              const canRealBwrap =
+                spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'true'], {
+                  stdio: 'ignore',
+                }).status === 0;
+              if (canRealBwrap) {
+                const realBwrapHome = mkdtempSync(join(tmpdir(), 'agb-real-bwrap-home-'));
+                try {
+                  const siblingSecret = join(maskedParentDir, 'sibling-secret.txt');
+                  writeFileSync(siblingSecret, 'TOP_SECRET_BOOSTER_DATA\n');
+                  const probeOut = join(realScratchUnderMask, 'real-bwrap-probe.txt');
+                  const realBwrapNestedRes = await runMaskedWorktreeGate(
+                    'browser-check',
+                    `if [ -e ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} ]; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
+                    nestedWt,
+                    {
+                      sandbox: true,
+                      repo: encRepo,
+                      plat: 'linux',
+                      env: { PATH: process.env.PATH, HOME: realBwrapHome, AGB_HOME_DIR: realBwrapHome },
+                      writableScratchDir: scratchUnderMask,
+                    },
+                  );
+                  assert.equal(realBwrapNestedRes.ok, true, `real bwrap masked scratch failed: ${JSON.stringify(realBwrapNestedRes)}`);
+                  assert.equal(readFileSync(probeOut, 'utf8'), 'ok\n');
+                } finally {
+                  rmSync(realBwrapHome, { recursive: true, force: true });
+                }
+              }
+            }
           } finally {
             rmSync(scratchUnderMask, { recursive: true, force: true });
           }

@@ -1349,6 +1349,68 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           });
           assert.equal(rogueAltFail.ok, false);
           assert.match(rogueAltFail.error, /unauthorized objects\/info\/alternates target/i);
+
+          // R45 (F-001, F-003, F-004): leading-space commondir, symlinked commondir, directory alternates, and leading-space '#evil' / CR alternates fail closed without crashing
+          writeFileSync(r44CommonDirFile, ` ${origCommondirBytes.toString('utf8')}`, 'utf8');
+          const leadingSpaceCommonFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(leadingSpaceCommonFail.ok, false);
+          assert.match(leadingSpaceCommonFail.error, /malformed whitespace or control characters in candidate worktree commondir/i);
+
+          rmSync(r44CommonDirFile, { force: true });
+          const extCommonFile = join(rogueCommon, 'commondir-target');
+          writeFileSync(extCommonFile, origCommondirBytes);
+          symlinkSync(extCommonFile, r44CommonDirFile);
+          const symCommonFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(symCommonFail.ok, false);
+          rmSync(r44CommonDirFile, { force: true });
+          writeFileSync(r44CommonDirFile, origCommondirBytes);
+
+          writeFileSync(r44AltFile, ` #${rogueCommon}\n`, 'utf8');
+          const leadingHashAltFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(leadingHashAltFail.ok, false);
+          assert.match(leadingHashAltFail.error, /malformed whitespace or CR/i);
+
+          rmSync(r44AltFile, { force: true });
+          mkdirSync(r44AltFile, { recursive: true });
+          const dirAltFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(dirAltFail.ok, false);
+          rmSync(r44AltFile, { recursive: true, force: true });
         } finally {
           writeFileSync(r44CommonDirFile, origCommondirBytes);
           rmSync(r44AltFile, { force: true });

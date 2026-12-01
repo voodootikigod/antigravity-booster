@@ -295,8 +295,12 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
       try {
         process.env.TMPDIR = isolatedSysTmp;
         mkdirSync(join(bgWt, '.adlc'), { recursive: true });
+        mkdirSync(join(bgWt, '.ADLC'), { recursive: true });
+        mkdirSync(join(bgWt, '.BOOSTER'), { recursive: true });
         writeFileSync(join(bgWt, 'wt-rel.png'), ONE_PIXEL_PNG);
         writeFileSync(join(bgWt, '.adlc', 'adlc-secret.png'), ONE_PIXEL_PNG);
+        writeFileSync(join(bgWt, '.ADLC', 'upper-adlc.png'), ONE_PIXEL_PNG);
+        writeFileSync(join(bgWt, '.BOOSTER', 'upper-booster.png'), ONE_PIXEL_PNG);
         const outsideLeakShot = join(nonTmpOutsideParent, 'outside-leak.png');
         writeFileSync(outsideLeakShot, ONE_PIXEL_PNG);
 
@@ -307,7 +311,7 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
             browserGate: {
               url: localUrl,
               routes: ['/'],
-              checkCmd: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({ screenshots: ["wt-rel.png", ".adlc/adlc-secret.png", ${JSON.stringify(outsideLeakShot)}] }))'`,
+              checkCmd: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({ screenshots: ["wt-rel.png", ".adlc/adlc-secret.png", ".ADLC/upper-adlc.png", ".BOOSTER/upper-booster.png", ${JSON.stringify(outsideLeakShot)}] }))'`,
             },
           },
           {

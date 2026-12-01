@@ -3145,11 +3145,14 @@ function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
     const st = lstatSync4(fullFile);
     if (st.isSymbolicLink()) {
       const rawLinkTarget = readlinkSync(fullFile);
-      const lexicalTarget = resolve5(dirname4(fullFile), rawLinkTarget);
-      let effectiveTarget = lexicalTarget;
+      if (rawLinkTarget.includes("\n") || rawLinkTarget.includes("\r")) {
+        throw new Error(`Refusing symbolic link target containing newline characters: ${fullFile}`);
+      }
+      let effectiveTarget;
       try {
         effectiveTarget = realpathSync2(fullFile);
       } catch {
+        throw new Error(`Refusing broken or unreadable symbolic link: ${fullFile}`);
       }
       if (effectiveTarget !== canonRepo && !effectiveTarget.startsWith(canonRepo + sep2)) {
         throw new Error(`Refusing symbolic link escaping repository: ${fullFile}`);

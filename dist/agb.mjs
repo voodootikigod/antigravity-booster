@@ -15117,52 +15117,48 @@ async function prepareBuilderContainment({
                       realTargetGitDir = resolvedTarget;
                     }
                     if (isSafeWorktreeExternalGitDir(realAllowedDir, realTargetGitDir, repo)) {
-                      targetGitDir = resolvedTarget;
-                      launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
-                      for (const roSubDir of ["hooks", "info", join25("objects", "info")]) {
-                        const subPath = join25(realTargetGitDir, roSubDir);
-                        if (!existsSync23(subPath)) {
-                          try {
-                            mkdirSync11(subPath, { recursive: true });
-                          } catch {
-                          }
-                        }
-                        if (existsSync23(subPath)) {
-                          let realSub;
-                          try {
-                            realSub = realpathSync7(subPath);
-                          } catch {
-                            realSub = subPath;
-                          }
-                          launchArgs.push("--ro-bind", realSub, realSub);
-                          if (realSub !== subPath) {
-                            launchArgs.push("--ro-bind", realSub, subPath);
-                          }
-                        }
-                      }
                       const commonDirFile = join25(realTargetGitDir, "commondir");
                       const commonDirSt = lstatSync12(commonDirFile, { throwIfNoEntry: false });
-                      if (commonDirSt && !commonDirSt.isSymbolicLink() && commonDirSt.isFile()) {
-                        launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
-                      }
-                      const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
-                      if (existsSync23(altFile)) {
-                        let realAltFile;
-                        try {
-                          realAltFile = realpathSync7(altFile);
-                        } catch {
-                          realAltFile = altFile;
+                      const checkDirs = ["hooks", "info", "objects", join25("objects", "info")];
+                      const hasUnsafeGitDirEntry = Boolean(commonDirSt && (commonDirSt.isSymbolicLink() || !commonDirSt.isFile())) || checkDirs.some((relSub) => {
+                        const stSub = lstatSync12(join25(realTargetGitDir, relSub), { throwIfNoEntry: false });
+                        return Boolean(stSub && (stSub.isSymbolicLink() || !stSub.isDirectory()));
+                      });
+                      if (!hasUnsafeGitDirEntry) {
+                        targetGitDir = resolvedTarget;
+                        launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
+                        for (const ensureSub of checkDirs) {
+                          const ensurePath = join25(realTargetGitDir, ensureSub);
+                          if (!lstatSync12(ensurePath, { throwIfNoEntry: false })) {
+                            try {
+                              mkdirSync11(ensurePath);
+                            } catch {
+                            }
+                          }
                         }
-                        launchArgs.push("--ro-bind", realAltFile, realAltFile);
-                        if (realAltFile !== altFile) {
-                          launchArgs.push("--ro-bind", realAltFile, altFile);
+                        for (const roSubDir of ["hooks", "info", join25("objects", "info")]) {
+                          const subPath = join25(realTargetGitDir, roSubDir);
+                          const subSt = lstatSync12(subPath, { throwIfNoEntry: false });
+                          if (subSt && !subSt.isSymbolicLink() && subSt.isDirectory()) {
+                            const realSub = realpathSync7(subPath);
+                            launchArgs.push("--ro-bind", realSub, realSub);
+                          }
                         }
-                        const altLines = readFileSync21(altFile, "utf8").split("\n");
-                        for (const altLine of altLines) {
-                          const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
-                          if (realAlt) {
-                            altDirs.push(realAlt);
-                            launchArgs.push("--ro-bind", realAlt, realAlt);
+                        if (commonDirSt) {
+                          launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
+                        }
+                        const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
+                        const altFileSt = lstatSync12(altFile, { throwIfNoEntry: false });
+                        if (altFileSt && !altFileSt.isSymbolicLink() && altFileSt.isFile()) {
+                          const realAltFile = realpathSync7(altFile);
+                          launchArgs.push("--ro-bind", realAltFile, realAltFile);
+                          const altLines = readFileSync21(altFile, "utf8").split("\n");
+                          for (const altLine of altLines) {
+                            const realAlt = resolveSafeGitAlternatesDir(realAllowedDir, realTargetGitDir, altLine, repo);
+                            if (realAlt) {
+                              altDirs.push(realAlt);
+                              launchArgs.push("--ro-bind", realAlt, realAlt);
+                            }
                           }
                         }
                       }
@@ -15553,9 +15549,9 @@ async function prepareBuilderContainment({
                     const escapedTarget = realTargetGitDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
                     for (const roSubDir of ["hooks", "info"]) {
                       const subPath = join25(realTargetGitDir, roSubDir);
-                      if (!existsSync23(subPath)) {
+                      if (!lstatSync12(subPath, { throwIfNoEntry: false })) {
                         try {
-                          mkdirSync11(subPath, { recursive: true });
+                          mkdirSync11(subPath);
                         } catch {
                         }
                       }
@@ -23313,6 +23309,33 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
       return resolve21(writableScratchDir);
     }
   })() : null;
+  const credRels = [".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials", ".npmrc", ".pypirc"];
+  if (realScratchDir) {
+    const protectedRoots = [
+      realCwd,
+      cwdAdlcDir,
+      ...enclosingRepoRoot ? [enclosingRepoRoot] : [],
+      ...extRoDirs,
+      ...maskDirs
+    ];
+    for (const hRoot of /* @__PURE__ */ new Set([homedir11(), resolveUserHome({ env: effectiveEnv, bundled: isBundled })])) {
+      for (const credRel of credRels) {
+        protectedRoots.push(join37(hRoot, credRel));
+      }
+    }
+    const overlapsProtected = protectedRoots.some(
+      (p) => p && (p === realScratchDir || p.startsWith(realScratchDir + sep9))
+    );
+    if (overlapsProtected) {
+      return {
+        name,
+        cmd: cmd2,
+        ok: false,
+        output: `Refusing writableScratchDir that equals or encloses protected sandbox path: ${realScratchDir}`,
+        sandboxed: false
+      };
+    }
+  }
   let bin = "/bin/sh";
   let args = ["-c", cmd2];
   try {
@@ -23344,6 +23367,15 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
           return resolve21(profileDir);
         }
       })();
+      if (realScratchDir && (realProfileDir === realScratchDir || realProfileDir.startsWith(realScratchDir + sep9))) {
+        return {
+          name,
+          cmd: cmd2,
+          ok: false,
+          output: `Refusing writableScratchDir that equals or encloses sandbox profile directory: ${realScratchDir}`,
+          sandboxed: false
+        };
+      }
       const profileFile = join37(realProfileDir, "gate.sb");
       const extraRules = [];
       if (enclosingRepoRoot) {
@@ -23422,6 +23454,15 @@ ${postDenyAllows.join("\n")}
           return resolve21(emptyRoDir);
         }
       })();
+      if (realScratchDir && (realEmptyRoDir === realScratchDir || realEmptyRoDir.startsWith(realScratchDir + sep9))) {
+        return {
+          name,
+          cmd: cmd2,
+          ok: false,
+          output: `Refusing writableScratchDir that equals or encloses sandbox mount directory: ${realScratchDir}`,
+          sandboxed: false
+        };
+      }
       const baseArgs = linuxBwrapArgs(cwd, cmd2, emptyRoDir);
       const dashIdx = baseArgs.lastIndexOf("--");
       let preDash = baseArgs.slice(0, dashIdx);
@@ -23454,7 +23495,7 @@ ${postDenyAllows.join("\n")}
       }
       if (allowLoopbackNet) {
         for (const hRoot of /* @__PURE__ */ new Set([homedir11(), resolveUserHome({ env: effectiveEnv, bundled: isBundled })])) {
-          for (const credRel of [".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials", ".npmrc", ".pypirc"]) {
+          for (const credRel of credRels) {
             const credPath = join37(hRoot, credRel);
             const cst = lstatOrNull4(credPath);
             if (!cst) continue;
@@ -43496,6 +43537,13 @@ function isWithinRoot(targetPath, rootPath) {
   const normRoot = resolve37(rootPath);
   return targetPath === normRoot || targetPath.startsWith(normRoot + sep13);
 }
+function isCaseInsensitiveProtectedSubpath(candidatePath, rootDir) {
+  const lowerRoot = resolve37(rootDir).toLowerCase();
+  const lowerCand = resolve37(candidatePath).toLowerCase();
+  if (!lowerCand.startsWith(lowerRoot + sep13)) return false;
+  const firstSeg = lowerCand.slice(lowerRoot.length + sep13.length).split(sep13)[0];
+  return firstSeg === ".adlc" || firstSeg === ".booster";
+}
 function stageVerifiedScreenshots(realRepo, runId, candidatePaths, baseCwd, stopRoots, { sandboxed }) {
   if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return [];
   const boosterDir = join49(realRepo, ".booster");
@@ -43517,12 +43565,7 @@ function stageVerifiedScreenshots(realRepo, runId, candidatePaths, baseCwd, stop
   } catch {
   }
   const allowedRoots = sandboxed ? [baseCwd, ...stopRoots] : [realRepo, baseCwd, ...stopRoots, sysTmp, realSysTmp];
-  const forbiddenRoots = [
-    join49(realRepo, ".adlc"),
-    join49(baseCwd, ".adlc"),
-    join49(realRepo, ".booster"),
-    join49(baseCwd, ".booster")
-  ];
+  const realShotsDir = realpathSync20(shotsDir);
   const effectiveStops = [realRepo, baseCwd, ...stopRoots];
   const saved = [];
   for (let i = 0; i < candidatePaths.length; i++) {
@@ -43530,11 +43573,15 @@ function stageVerifiedScreenshots(realRepo, runId, candidatePaths, baseCwd, stop
     if (typeof raw !== "string" || !raw.trim()) continue;
     const srcPath = resolve37(baseCwd, raw.trim());
     if (!allowedRoots.some((r) => isWithinRoot(srcPath, r))) continue;
-    if (forbiddenRoots.some((r) => isWithinRoot(srcPath, r)) && !isWithinRoot(srcPath, shotsDir)) {
+    if ((isCaseInsensitiveProtectedSubpath(srcPath, realRepo) || isCaseInsensitiveProtectedSubpath(srcPath, baseCwd)) && !isWithinRoot(srcPath, shotsDir)) {
       continue;
     }
     const st = assertNoSymlinkAncestors(srcPath, effectiveStops);
     if (!st || !st.isFile() || st.size <= 0 || st.size > MAX_SCREENSHOT_BYTES) continue;
+    const realSrcPath = realpathSync20(srcPath);
+    if ((isCaseInsensitiveProtectedSubpath(realSrcPath, realRepo) || isCaseInsensitiveProtectedSubpath(realSrcPath, baseCwd)) && !isWithinRoot(realSrcPath, realShotsDir)) {
+      continue;
+    }
     const ext2 = extname4(srcPath).toLowerCase();
     if (!ALLOWED_SCREENSHOT_EXTS.has(ext2)) continue;
     const safeBase = basename15(srcPath).replace(/[^A-Za-z0-9._-]/g, "_");
@@ -44107,12 +44154,35 @@ function verifyCandidateWorktreeGitDir(realRepo, candidateDir) {
         error: "Security violation: unauthorized commondir in standalone attempt gitdir"
       };
     }
-    let resolvedCommonTarget;
+    if (commondirSt.isSymbolicLink() || !commondirSt.isFile()) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: "Security violation: candidate worktree commondir must be a regular file"
+      };
+    }
+    let rawCommondir;
     try {
-      const rawCommondir = readFileSync41(commondirFile, "utf8").trim();
-      resolvedCommonTarget = rawCommondir ? realpathSync21(resolve38(realGitDir, rawCommondir)) : "";
+      rawCommondir = readFileSync41(commondirFile, "utf8");
+    } catch (err) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Security violation: unreadable commondir in candidate worktree gitdir: ${err?.message ?? err}`
+      };
+    }
+    const strippedCommondir = rawCommondir.replace(/[\r\n]+$/, "");
+    if (!strippedCommondir || strippedCommondir !== strippedCommondir.trim() || strippedCommondir.includes("\r") || strippedCommondir.includes("\n")) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: "Security violation: malformed whitespace or control characters in candidate worktree commondir"
+      };
+    }
+    let resolvedCommonTarget = "";
+    try {
+      resolvedCommonTarget = realpathSync21(resolve38(realGitDir, strippedCommondir));
     } catch {
-      resolvedCommonTarget = "";
     }
     if (resolvedCommonTarget !== realCommonGitDir) {
       return {
@@ -44125,25 +44195,49 @@ function verifyCandidateWorktreeGitDir(realRepo, candidateDir) {
   const alternatesFile = join50(realGitDir, "objects", "info", "alternates");
   const alternatesSt = lstatSync31(alternatesFile, { throwIfNoEntry: false });
   if (alternatesSt) {
+    if (alternatesSt.isSymbolicLink() || !alternatesSt.isFile()) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: "Security violation: candidate worktree objects/info/alternates must be a regular file"
+      };
+    }
+    let rawAlternates;
+    try {
+      rawAlternates = readFileSync41(alternatesFile, "utf8");
+    } catch (err) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: `Security violation: unreadable objects/info/alternates in candidate worktree gitdir: ${err?.message ?? err}`
+      };
+    }
     let realCommonObjectsDir = "";
     try {
       realCommonObjectsDir = realpathSync21(join50(realCommonGitDir, "objects"));
     } catch {
     }
-    const altLines = readFileSync41(alternatesFile, "utf8").split(/\r?\n/);
-    for (const rawAltLine of altLines) {
-      const trimmedAlt = rawAltLine.trim();
-      if (!trimmedAlt || trimmedAlt.startsWith("#")) continue;
+    const altLines = rawAlternates.split("\n");
+    for (const rawLine of altLines) {
+      const line = process.platform === "win32" && rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line === "" || line.startsWith("#")) continue;
+      if (line.includes("\r") || line !== line.trim()) {
+        return {
+          ok: false,
+          kind: "scope_violation",
+          error: "Security violation: malformed whitespace or CR in candidate worktree objects/info/alternates"
+        };
+      }
       let resolvedAltTarget = "";
       try {
-        resolvedAltTarget = realpathSync21(resolve38(join50(realGitDir, "objects"), trimmedAlt));
+        resolvedAltTarget = realpathSync21(resolve38(join50(realGitDir, "objects"), line));
       } catch {
       }
       if (!realCommonObjectsDir || resolvedAltTarget !== realCommonObjectsDir) {
         return {
           ok: false,
           kind: "scope_violation",
-          error: `Security violation: unauthorized objects/info/alternates target in candidate worktree gitdir: ${trimmedAlt}`
+          error: `Security violation: unauthorized objects/info/alternates target in candidate worktree gitdir: ${line}`
         };
       }
     }
@@ -45433,11 +45527,14 @@ function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
     const st = lstatSync32(fullFile);
     if (st.isSymbolicLink()) {
       const rawLinkTarget = readlinkSync6(fullFile);
-      const lexicalTarget = resolve39(dirname32(fullFile), rawLinkTarget);
-      let effectiveTarget = lexicalTarget;
+      if (rawLinkTarget.includes("\n") || rawLinkTarget.includes("\r")) {
+        throw new Error(`Refusing symbolic link target containing newline characters: ${fullFile}`);
+      }
+      let effectiveTarget;
       try {
         effectiveTarget = realpathSync22(fullFile);
       } catch {
+        throw new Error(`Refusing broken or unreadable symbolic link: ${fullFile}`);
       }
       if (effectiveTarget !== canonRepo && !effectiveTarget.startsWith(canonRepo + sep14)) {
         throw new Error(`Refusing symbolic link escaping repository: ${fullFile}`);

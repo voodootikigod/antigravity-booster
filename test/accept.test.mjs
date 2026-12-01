@@ -227,7 +227,7 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     assert.equal(dScopedEmpty.hunks.length, 0);
     fx.g('reset', '--hard', fx.candSha);
 
-    // 4c. R44 (F-008): formatUntrackedCandidateDiff renders contained untracked 120000 symlinks, rejects escaping symlinks, and emits synthetic hunks for >4 MiB untracked files
+    // 4c. R44/R45 (F-005, F-006, F-008, F-010): formatUntrackedCandidateDiff renders contained untracked 120000 symlinks, rejects newline/dangling/escaping symlinks, and enforces exact 4194304-byte boundary
     const { formatUntrackedCandidateDiff } = await import('../lib/accept.mjs');
     const { truncateSync } = await import('node:fs');
     symlinkSync('math.mjs', join(fx.dir, 'src', 'untracked-inrepo-link.mjs'));
@@ -235,7 +235,7 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     writeFileSync(hugeUntracked, '');
     truncateSync(hugeUntracked, 4 * 1024 * 1024 + 1);
     const exactCapUntracked = join(fx.dir, 'src', 'exact-cap.txt');
-    writeFileSync(exactCapUntracked, 'a\n');
+    writeFileSync(exactCapUntracked, `${'a'.repeat(4 * 1024 * 1024 - 1)}\n`);
     const untrackedDiffR44 = formatUntrackedCandidateDiff(fx.dir, [
       'src/untracked-inrepo-link.mjs',
       'src/huge-untracked.bin',
@@ -244,7 +244,11 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     assert.match(untrackedDiffR44, /diff --git a\/src\/untracked-inrepo-link\.mjs b\/src\/untracked-inrepo-link\.mjs\nnew file mode 120000/);
     assert.match(untrackedDiffR44, /\+math\.mjs/);
     assert.match(untrackedDiffR44, /diff --git a\/src\/huge-untracked\.bin b\/src\/huge-untracked\.bin[\s\S]*exceeds 4194304-byte cap/);
-    assert.match(untrackedDiffR44, /diff --git a\/src\/exact-cap\.txt b\/src\/exact-cap\.txt[\s\S]*\+a/);
+    assert.ok(
+      untrackedDiffR44.includes('diff --git a/src/exact-cap.txt b/src/exact-cap.txt') &&
+        !untrackedDiffR44.includes('src/exact-cap.txt\nnew file mode 100644\n--- /dev/null\n+++ b/src/exact-cap.txt\n@@ -0,0 +1 @@\n+[untracked file omitted'),
+      'exact 4194304-byte file must be rendered inline rather than omitted',
+    );
 
     const r44Outside = mkdtempSync(join(tmpdir(), 'agb-accept-r44-out-'));
     try {
@@ -254,7 +258,19 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
         () => formatUntrackedCandidateDiff(fx.dir, ['src/escaping-link.txt']),
         /Refusing symbolic link escaping repository/,
       );
+      symlinkSync('nonexistent-target.mjs', join(fx.dir, 'src', 'dangling-link.mjs'));
+      assert.throws(
+        () => formatUntrackedCandidateDiff(fx.dir, ['src/dangling-link.mjs']),
+        /Refusing broken or unreadable symbolic link/,
+      );
+      symlinkSync('math.mjs\n@@ -0,0 +1 @@\n+FORGED', join(fx.dir, 'src', 'newline-link.mjs'));
+      assert.throws(
+        () => formatUntrackedCandidateDiff(fx.dir, ['src/newline-link.mjs']),
+        /Refusing symbolic link target containing newline characters/,
+      );
     } finally {
+      rmSync(join(fx.dir, 'src', 'newline-link.mjs'), { force: true });
+      rmSync(join(fx.dir, 'src', 'dangling-link.mjs'), { force: true });
       rmSync(join(fx.dir, 'src', 'escaping-link.txt'), { force: true });
       rmSync(join(fx.dir, 'src', 'untracked-inrepo-link.mjs'), { force: true });
       rmSync(hugeUntracked, { force: true });

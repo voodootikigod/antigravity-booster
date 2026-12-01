@@ -1596,6 +1596,37 @@ test('runAgy builder: seatbelt containment profile includes contained external g
       assert.ok(roIdx > bindGitIdx, `Linux bwrap must --ro-bind ${roTarget} after --bind ${realLinkedGit}`);
     }
 
+    // R45 (F-009): symlinked objects/ or symlinked commondir inside external gitdir must not mkdir outside repo or bind gitdir
+    const poisonedGitDir = join(repoDir, '.git', 'worktrees', 'agb-t2');
+    const dirT2 = join(repoDir, '.worktrees', 'agb-t2');
+    mkdirSync(dirT2, { recursive: true });
+    mkdirSync(poisonedGitDir, { recursive: true });
+    writeFileSync(join(poisonedGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    symlinkSync(rogueDir, join(poisonedGitDir, 'objects'), 'dir');
+    writeFileSync(join(dirT2, '.git'), `gitdir: ${poisonedGitDir}\n`);
+    let poisonedSpawnArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T2 TICKET-DONE',
+      cwd: dirT2,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        poisonedSpawnArgs = p.spawnargs;
+      },
+    });
+    assert.equal(existsSync(join(rogueDir, 'info')), false, 'symlinked objects/ must never cause mkdirSync(rogueDir/info)');
+    assert.equal(
+      poisonedSpawnArgs.includes(realpathSync(poisonedGitDir)),
+      false,
+      'gitdir containing symlinked objects/ must not be --bind mounted',
+    );
+
     // R44 (F-002): runAgy without explicit bin resolves opts.env.AGB_AGY_BIN when process.env.AGB_AGY_BIN is unset
     const savedProcAgyBin = process.env.AGB_AGY_BIN;
     delete process.env.AGB_AGY_BIN;
