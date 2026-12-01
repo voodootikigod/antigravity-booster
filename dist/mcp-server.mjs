@@ -1796,6 +1796,7 @@ import {
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync4,
+  readlinkSync,
   realpathSync as realpathSync2,
   renameSync as renameSync3,
   rmSync as rmSync3,
@@ -3137,11 +3138,50 @@ function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
   const chunks = [];
   for (const relPath of candidatePaths) {
     if (!untrackedSet.has(relPath)) continue;
-    const fullFile = resolveContainedRepoFile(canonRepo, relPath);
-    if (!fullFile) continue;
-    const st = assertNotSymlink(fullFile);
-    if (!st || !st.isFile() || st.size > 4 * 1024 * 1024) continue;
+    const fullFile = join5(canonRepo, relPath);
+    if (realpathSync2(dirname4(fullFile)) !== dirname4(fullFile)) {
+      throw new Error(`Security violation: symbolic link not allowed in path: ${fullFile}`);
+    }
+    const st = lstatSync4(fullFile);
+    if (st.isSymbolicLink()) {
+      const rawLinkTarget = readlinkSync(fullFile);
+      const lexicalTarget = resolve5(dirname4(fullFile), rawLinkTarget);
+      let effectiveTarget = lexicalTarget;
+      try {
+        effectiveTarget = realpathSync2(fullFile);
+      } catch {
+      }
+      if (effectiveTarget !== canonRepo && !effectiveTarget.startsWith(canonRepo + sep2)) {
+        throw new Error(`Refusing symbolic link escaping repository: ${fullFile}`);
+      }
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          "new file mode 120000",
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+${rawLinkTarget}`,
+          "\\ No newline at end of file"
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
+    if (!st.isFile()) continue;
     const modeStr = st.mode & 73 ? "100755" : "100644";
+    if (st.size > 4 * 1024 * 1024) {
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          `new file mode ${modeStr}`,
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+[untracked file omitted inline: size ${st.size} bytes exceeds 4194304-byte cap]`
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
     const buf = readFileSync4(fullFile);
     if (buf.includes(0)) {
       chunks.push(

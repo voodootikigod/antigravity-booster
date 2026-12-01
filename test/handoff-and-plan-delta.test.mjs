@@ -264,6 +264,45 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
       assert.equal(hollowHoRes.gateResult.stages.hollowTest?.killed, 2);
       assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /All 2 injected mutant\(s\) were killed/);
 
+      // R44 (F-003): explicit agyBin with unset envAgyBin sets hasCustomBin=true (allowStatusCache=false), bypassing statusline cache
+      const { getStatusLineQuotaFile, writeStatusLineQuotaCache } = await import('../lib/pools.mjs');
+      const futureIso = new Date(Date.now() + 3600_000).toISOString();
+      writeStatusLineQuotaCache({
+        gemini: {
+          fiveHourRemainingPercent: 90,
+          weeklyRemainingPercent: 90,
+          fiveHourResetTime: futureIso,
+          weeklyResetTime: futureIso,
+        },
+        claude_gpt: {
+          fiveHourRemainingPercent: 90,
+          weeklyRemainingPercent: 90,
+          fiveHourResetTime: futureIso,
+          weeklyResetTime: futureIso,
+        },
+      });
+      try {
+        const customBinBypassCacheRes = await runTicketHandoff(repo, 'T-HO-1', {
+          base: hoBaseBeforeCommit,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          requireProsecutor: true,
+          agyBin: '/nonexistent/agb-r44-custom-bin',
+          recordManifest: false,
+          env: { AGB_HOME_DIR: partialHome },
+        });
+        assert.equal(customBinBypassCacheRes.ok, false);
+        assert.equal(
+          customBinBypassCacheRes.stage,
+          'prosecute_unavailable',
+          'explicit agyBin must disable statusline quota cache even when envAgyBin is unset',
+        );
+      } finally {
+        rmSync(getStatusLineQuotaFile(), { force: true });
+      }
+
       // CORR-R42-02: untracked-only in-scope new file succeeds in runTicketHandoff (live prosecute + dossier hunks)
       writeFileSync(
         join(repo, '.adlc', 'tickets', ticketFilename('T-HO-NEW')),

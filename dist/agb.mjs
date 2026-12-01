@@ -15119,7 +15119,7 @@ async function prepareBuilderContainment({
                     if (isSafeWorktreeExternalGitDir(realAllowedDir, realTargetGitDir, repo)) {
                       targetGitDir = resolvedTarget;
                       launchArgs.push("--bind", realTargetGitDir, realTargetGitDir);
-                      for (const roSubDir of ["hooks", "info"]) {
+                      for (const roSubDir of ["hooks", "info", join25("objects", "info")]) {
                         const subPath = join25(realTargetGitDir, roSubDir);
                         if (!existsSync23(subPath)) {
                           try {
@@ -15140,18 +15140,10 @@ async function prepareBuilderContainment({
                           }
                         }
                       }
-                      const objInfoDir = join25(realTargetGitDir, "objects", "info");
-                      if (existsSync23(objInfoDir)) {
-                        let realObjInfo;
-                        try {
-                          realObjInfo = realpathSync7(objInfoDir);
-                        } catch {
-                          realObjInfo = objInfoDir;
-                        }
-                        launchArgs.push("--ro-bind", realObjInfo, realObjInfo);
-                        if (realObjInfo !== objInfoDir) {
-                          launchArgs.push("--ro-bind", realObjInfo, objInfoDir);
-                        }
+                      const commonDirFile = join25(realTargetGitDir, "commondir");
+                      const commonDirSt = lstatSync12(commonDirFile, { throwIfNoEntry: false });
+                      if (commonDirSt && !commonDirSt.isSymbolicLink() && commonDirSt.isFile()) {
+                        launchArgs.push("--ro-bind", commonDirFile, commonDirFile);
                       }
                       const altFile = join25(realTargetGitDir, "objects", "info", "alternates");
                       if (existsSync23(altFile)) {
@@ -15805,7 +15797,8 @@ async function runAgy({
   const isBundled = Boolean(true);
   const effectiveCallEnv = env ? { ...process.env, ...env } : process.env;
   const userHome = resolveUserHome({ env: effectiveCallEnv, bundled: isBundled });
-  const agyBin = bin ?? (isBundled ? null : effectiveCallEnv.AGB_AGY_BIN) ?? process.env.AGB_AGY_BIN ?? (resolveAgyBinary(userHome) || "agy");
+  const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveCallEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN;
+  const agyBin = bin ?? (envAgyBin || resolveAgyBinary(userHome) || "agy");
   const effectiveTimeout = outputFormat === "stream-json" && (!timeout || timeout === "0") ? "0" : timeout;
   const pipePromptViaStdin = Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES;
   const args = pipePromptViaStdin ? ["--input-format", "text", "--print-timeout", effectiveTimeout, "--model", resolvedModel] : ["--print", prompt, "--print-timeout", effectiveTimeout, "--model", resolvedModel];
@@ -33274,7 +33267,7 @@ import {
   rmSync as rmSync26,
   readdirSync as readdirSync27,
   lstatSync as lstatSync35,
-  readlinkSync as readlinkSync7,
+  readlinkSync as readlinkSync8,
   symlinkSync as symlinkSync6,
   unlinkSync as unlinkSync11,
   renameSync as renameSync20,
@@ -33397,7 +33390,7 @@ function scanSkillSymlinks(skillsDir) {
   if (!existsSync52(skillsDir)) return [];
   const links = [];
   for (const e of readdirSync27(skillsDir, { withFileTypes: true })) {
-    if (e.isSymbolicLink()) links.push({ name: e.name, target: readlinkSync7(join57(skillsDir, e.name)) });
+    if (e.isSymbolicLink()) links.push({ name: e.name, target: readlinkSync8(join57(skillsDir, e.name)) });
   }
   return links.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -33565,7 +33558,7 @@ function step6Finalize(ctx, state) {
   for (const { name, target } of state.recordedSymlinks ?? []) {
     const at = join57(p.skills, name);
     try {
-      if (lstatSync35(at).isSymbolicLink() && readlinkSync7(at) === target) unlinkSync11(at);
+      if (lstatSync35(at).isSymbolicLink() && readlinkSync8(at) === target) unlinkSync11(at);
     } catch {
     }
   }
@@ -44103,6 +44096,58 @@ function verifyCandidateWorktreeGitDir(realRepo, candidateDir) {
       }
     }
   }
+  const isUnderCommonWorktrees = realGitDir.startsWith(join50(realCommonGitDir, "worktrees") + path5.sep);
+  const commondirFile = join50(realGitDir, "commondir");
+  const commondirSt = lstatSync31(commondirFile, { throwIfNoEntry: false });
+  if (commondirSt) {
+    if (!isUnderCommonWorktrees) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: "Security violation: unauthorized commondir in standalone attempt gitdir"
+      };
+    }
+    let resolvedCommonTarget;
+    try {
+      const rawCommondir = readFileSync41(commondirFile, "utf8").trim();
+      resolvedCommonTarget = rawCommondir ? realpathSync21(resolve38(realGitDir, rawCommondir)) : "";
+    } catch {
+      resolvedCommonTarget = "";
+    }
+    if (resolvedCommonTarget !== realCommonGitDir) {
+      return {
+        ok: false,
+        kind: "scope_violation",
+        error: "Security violation: candidate worktree commondir redirected outside repository common gitdir"
+      };
+    }
+  }
+  const alternatesFile = join50(realGitDir, "objects", "info", "alternates");
+  const alternatesSt = lstatSync31(alternatesFile, { throwIfNoEntry: false });
+  if (alternatesSt) {
+    let realCommonObjectsDir = "";
+    try {
+      realCommonObjectsDir = realpathSync21(join50(realCommonGitDir, "objects"));
+    } catch {
+    }
+    const altLines = readFileSync41(alternatesFile, "utf8").split(/\r?\n/);
+    for (const rawAltLine of altLines) {
+      const trimmedAlt = rawAltLine.trim();
+      if (!trimmedAlt || trimmedAlt.startsWith("#")) continue;
+      let resolvedAltTarget = "";
+      try {
+        resolvedAltTarget = realpathSync21(resolve38(join50(realGitDir, "objects"), trimmedAlt));
+      } catch {
+      }
+      if (!realCommonObjectsDir || resolvedAltTarget !== realCommonObjectsDir) {
+        return {
+          ok: false,
+          kind: "scope_violation",
+          error: `Security violation: unauthorized objects/info/alternates target in candidate worktree gitdir: ${trimmedAlt}`
+        };
+      }
+    }
+  }
   for (const cfgName of ["config", "config.worktree"]) {
     const cfgPath = join50(realGitDir, cfgName);
     const cfgSt = lstatSync31(cfgPath, { throwIfNoEntry: false });
@@ -44944,6 +44989,7 @@ import {
   lstatSync as lstatSync32,
   mkdirSync as mkdirSync28,
   readFileSync as readFileSync42,
+  readlinkSync as readlinkSync6,
   realpathSync as realpathSync22,
   renameSync as renameSync17,
   rmSync as rmSync23,
@@ -45380,11 +45426,50 @@ function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
   const chunks = [];
   for (const relPath of candidatePaths) {
     if (!untrackedSet.has(relPath)) continue;
-    const fullFile = resolveContainedRepoFile(canonRepo, relPath);
-    if (!fullFile) continue;
-    const st = assertNotSymlink5(fullFile);
-    if (!st || !st.isFile() || st.size > 4 * 1024 * 1024) continue;
+    const fullFile = join51(canonRepo, relPath);
+    if (realpathSync22(dirname32(fullFile)) !== dirname32(fullFile)) {
+      throw new Error(`Security violation: symbolic link not allowed in path: ${fullFile}`);
+    }
+    const st = lstatSync32(fullFile);
+    if (st.isSymbolicLink()) {
+      const rawLinkTarget = readlinkSync6(fullFile);
+      const lexicalTarget = resolve39(dirname32(fullFile), rawLinkTarget);
+      let effectiveTarget = lexicalTarget;
+      try {
+        effectiveTarget = realpathSync22(fullFile);
+      } catch {
+      }
+      if (effectiveTarget !== canonRepo && !effectiveTarget.startsWith(canonRepo + sep14)) {
+        throw new Error(`Refusing symbolic link escaping repository: ${fullFile}`);
+      }
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          "new file mode 120000",
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+${rawLinkTarget}`,
+          "\\ No newline at end of file"
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
+    if (!st.isFile()) continue;
     const modeStr = st.mode & 73 ? "100755" : "100644";
+    if (st.size > 4 * 1024 * 1024) {
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          `new file mode ${modeStr}`,
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+[untracked file omitted inline: size ${st.size} bytes exceeds 4194304-byte cap]`
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
     const buf = readFileSync42(fullFile);
     if (buf.includes(0)) {
       chunks.push(
@@ -45951,10 +46036,9 @@ async function runTicketHandoff(repo, ticketId, opts = {}) {
         prompt: promptText
       };
     } else {
-      const effectiveAgyBin = agyBin ?? (isBundled ? null : effectiveEnv.AGB_AGY_BIN) ?? process.env.AGB_AGY_BIN ?? (resolveAgyBinary(userHome) || "agy");
-      const hasCustomBin = Boolean(
-        agyBin || !isBundled && effectiveEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN
-      );
+      const envAgyBin = isBundled ? process.env.AGB_AGY_BIN : effectiveEnv.AGB_AGY_BIN || process.env.AGB_AGY_BIN;
+      const effectiveAgyBin = agyBin ?? (envAgyBin || resolveAgyBinary(userHome) || "agy");
+      const hasCustomBin = Boolean(agyBin || envAgyBin);
       const pools = new PoolSet(void 0, { repo: realRepo });
       const quotaRes = await pools.refreshQuota(effectiveAgyBin, {
         allowStatusCache: !hasCustomBin,
@@ -46097,7 +46181,7 @@ init_adlc_bridge();
 init_doctor2();
 init_cli_statusline();
 init_plugin_paths();
-import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync26, lstatSync as lstatSync34, readlinkSync as readlinkSync6, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync24, readFileSync as readFileSync44, appendFileSync as appendFileSync2 } from "node:fs";
+import { existsSync as existsSync49, mkdirSync as mkdirSync30, readdirSync as readdirSync26, lstatSync as lstatSync34, readlinkSync as readlinkSync7, symlinkSync as symlinkSync5, copyFileSync as copyFileSync7, rmSync as rmSync24, readFileSync as readFileSync44, appendFileSync as appendFileSync2 } from "node:fs";
 import { join as join53, resolve as resolve42, dirname as dirname34, basename as basename17 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 import { homedir as homedir16 } from "node:os";
@@ -46284,7 +46368,7 @@ function pruneBoosterSkillSymlinks(skillsDir, skillsSrc) {
     const st = lstatSync34(dst, { throwIfNoEntry: false });
     if (!st || !st.isSymbolicLink()) continue;
     try {
-      const target = resolve42(dirname34(dst), readlinkSync6(dst));
+      const target = resolve42(dirname34(dst), readlinkSync7(dst));
       const normalizedTarget = target.replace(/\\/g, "/");
       if (target === resolve42(join53(skillsSrc, entry.name)) || normalizedTarget.includes("/antigravity-booster/skills/")) {
         rmSync24(dst, { recursive: true, force: true });
@@ -46354,7 +46438,7 @@ function bootstrap(options = {}) {
       const retiredStat = lstatSync34(retiredDst, { throwIfNoEntry: false });
       if (retiredStat && retiredStat.isSymbolicLink()) {
         try {
-          const target = resolve42(dirname34(retiredDst), readlinkSync6(retiredDst));
+          const target = resolve42(dirname34(retiredDst), readlinkSync7(retiredDst));
           const normalizedTarget = target.replace(/\\/g, "/");
           if (target === resolve42(join53(skillsSrc, retired)) || !existsSync49(retiredDst) && normalizedTarget.endsWith(`/antigravity-booster/skills/${retired}`)) {
             rmSync24(retiredDst, { recursive: true, force: true });
@@ -46376,7 +46460,7 @@ function bootstrap(options = {}) {
         } else if (isSymlink) {
           let targetMatches = false;
           try {
-            targetMatches = resolve42(dirname34(dst), readlinkSync6(dst)) === resolve42(src) && existsSync49(dst);
+            targetMatches = resolve42(dirname34(dst), readlinkSync7(dst)) === resolve42(src) && existsSync49(dst);
           } catch {
             targetMatches = false;
           }

@@ -1299,6 +1299,62 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
           rmSync(r43WtCfgFile, { force: true });
         }
 
+        // R44 (F-007): verifyCandidateWorktreeGitDir validates commondir and objects/info/alternates
+        const r44CommonDirFile = join(r43WtGitDir, 'commondir');
+        const origCommondirBytes = readFileSync(r44CommonDirFile);
+        const r44AltDir = join(r43WtGitDir, 'objects', 'info');
+        const r44AltFile = join(r44AltDir, 'alternates');
+        const rogueCommon = mkdtempSync(join(tmpdir(), 'agb-gt-rogue-common-'));
+        try {
+          writeFileSync(r44CommonDirFile, `${rogueCommon}\n`, 'utf8');
+          const badCommonFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(badCommonFail.ok, false);
+          assert.match(badCommonFail.error, /commondir redirected outside repository common gitdir/i);
+          writeFileSync(r44CommonDirFile, origCommondirBytes);
+
+          mkdirSync(r44AltDir, { recursive: true });
+          const validCommonObjects = realpathSync(join(repo, '.git', 'objects'));
+          writeFileSync(r44AltFile, `# comment\n${validCommonObjects}\n`, 'utf8');
+          const validAltPass = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(validAltPass.ok, true, `canonical alternates must pass: ${JSON.stringify(validAltPass)}`);
+
+          writeFileSync(r44AltFile, `${rogueCommon}\n`, 'utf8');
+          const rogueAltFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: sibExtWt,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(rogueAltFail.ok, false);
+          assert.match(rogueAltFail.error, /unauthorized objects\/info\/alternates target/i);
+        } finally {
+          writeFileSync(r44CommonDirFile, origCommondirBytes);
+          rmSync(r44AltFile, { force: true });
+          rmSync(rogueCommon, { recursive: true, force: true });
+        }
+
         const attemptGitParent = join(repo, '.worktrees', '.attempt_git');
         mkdirSync(attemptGitParent, { recursive: true });
         const attemptCloneDir = join(repo, '.worktrees', 'cand-r43-attempt');
@@ -1348,6 +1404,20 @@ test('runGateTicket: enforces ticket ID, base ref, empty diff, scope confinement
             realpathSync(attemptCloneDir),
             'Stage-5 hollow-test must fetch isolated attempt commit into a disposable integration worktree rather than running in-place on dirty candidateDir',
           );
+
+          writeFileSync(join(attemptGitDir, 'commondir'), '../..\n', 'utf8');
+          const attemptCommonFail = await runGateTicket(repo, 'T-GT-1', {
+            base: baseBeforeCommit,
+            worktree: attemptCloneDir,
+            testCmd: 'true',
+            sandbox: false,
+            skipHollow: true,
+            skipBrowser: true,
+            recordManifest: false,
+            env: { AGB_HOME_DIR: gtHome },
+          });
+          assert.equal(attemptCommonFail.ok, false);
+          assert.match(attemptCommonFail.error, /unauthorized commondir in standalone attempt gitdir/i);
         } finally {
           rmSync(attemptCloneDir, { recursive: true, force: true });
           rmSync(attemptGitDir, { recursive: true, force: true });

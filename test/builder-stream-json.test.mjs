@@ -1550,6 +1550,66 @@ test('runAgy builder: seatbelt containment profile includes contained external g
       },
     });
     assert.equal(badCapturedArgs[2].includes(realRogueDir), false, 'profile must reject out-of-repo gitdir');
+
+    // R44 (F-006): Linux bwrap parity — creates missing objects/info and mounts hooks, info, objects/info, and existing commondir read-only
+    const bwrapLinkedGitDir = join(repoDir, '.git', 'worktrees', 'agb-t1');
+    mkdirSync(join(bwrapLinkedGitDir, 'objects'), { recursive: true });
+    writeFileSync(join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(bwrapLinkedGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(bwrapLinkedGitDir, 'commondir'), '../..\n');
+    assert.equal(existsSync(join(bwrapLinkedGitDir, 'objects', 'info')), false, 'precondition: objects/info initially absent');
+    writeFileSync(join(dir, '.git'), `gitdir: ${bwrapLinkedGitDir}\n`);
+
+    process.env.AGB_MOCK_CONTAINMENT_MECHANISM = 'bwrap_pid';
+    let linuxGitSpawnArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T1 TICKET-DONE',
+      cwd: dir,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        linuxGitSpawnArgs = p.spawnargs;
+      },
+    });
+    assert.ok(linuxGitSpawnArgs, 'expected Linux bwrap spawn');
+    const realLinkedGit = realpathSync(bwrapLinkedGitDir);
+    const bindGitIdx = linuxGitSpawnArgs.findIndex(
+      (a, idx) => a === '--bind' && linuxGitSpawnArgs[idx + 1] === realLinkedGit && linuxGitSpawnArgs[idx + 2] === realLinkedGit,
+    );
+    assert.ok(bindGitIdx >= 0, 'expected --bind for external gitdir');
+    assert.equal(existsSync(join(realLinkedGit, 'objects', 'info')), true, 'missing objects/info must be pre-created for --ro-bind');
+    for (const roTarget of [
+      realpathSync(join(realLinkedGit, 'hooks')),
+      realpathSync(join(realLinkedGit, 'info')),
+      realpathSync(join(realLinkedGit, 'objects', 'info')),
+      join(realLinkedGit, 'commondir'),
+    ]) {
+      const roIdx = linuxGitSpawnArgs.findIndex(
+        (a, idx) => a === '--ro-bind' && linuxGitSpawnArgs[idx + 1] === roTarget && linuxGitSpawnArgs[idx + 2] === roTarget,
+      );
+      assert.ok(roIdx > bindGitIdx, `Linux bwrap must --ro-bind ${roTarget} after --bind ${realLinkedGit}`);
+    }
+
+    // R44 (F-002): runAgy without explicit bin resolves opts.env.AGB_AGY_BIN when process.env.AGB_AGY_BIN is unset
+    const savedProcAgyBin = process.env.AGB_AGY_BIN;
+    delete process.env.AGB_AGY_BIN;
+    try {
+      const envOnlyRes = await runAgy({
+        model: 'gemini-flash',
+        prompt: 'hello',
+        role: 'prosecutor',
+        env: { AGB_AGY_BIN: FAKE_AGY },
+      });
+      assert.equal(envOnlyRes.ok, true, `expected opts.env.AGB_AGY_BIN to resolve when process.env.AGB_AGY_BIN is unset: ${JSON.stringify(envOnlyRes)}`);
+    } finally {
+      if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
+    }
   } finally {
     if (savedMech === undefined) delete process.env.AGB_MOCK_CONTAINMENT_MECHANISM;
     else process.env.AGB_MOCK_CONTAINMENT_MECHANISM = savedMech;
