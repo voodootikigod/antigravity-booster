@@ -3102,6 +3102,11 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
 }
 function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
   if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return "";
+  try {
+    canonRepo = realpathSync2(resolve5(canonRepo));
+  } catch {
+    canonRepo = resolve5(canonRepo);
+  }
   const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
   let untrackedSet;
   try {

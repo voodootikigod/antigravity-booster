@@ -109,7 +109,7 @@ test('sanitizedGitEnv: worktrees, setupAttemptGitDatabase, and reconcileIntegrat
           env: { PATH: process.env.PATH },
         }).trim();
         assert.equal(baseSha, expectedSha, 'setupAttemptGitDatabase must resolve repo main, not decoy GIT_DIR');
-        assert.ok(gitDir.startsWith(join(repo, '.worktrees', '.attempt_git')));
+        assert.ok(gitDir.startsWith(join(realpathSync(repo), '.worktrees', '.attempt_git')));
 
         // scheduler.mjs reconcileIntegrationJournal()
         const rec = await reconcileIntegrationJournal(repo, 'main');

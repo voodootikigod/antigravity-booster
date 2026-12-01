@@ -3878,7 +3878,7 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
     );
     writeFileSync(
       join(fakeSbxBin, 'sandbox-exec'),
-      '#!/bin/sh\nif [ "$1" = "-f" ]; then shift 2; fi\nexec "$@"\n',
+      '#!/bin/sh\nif [ "$1" = "-f" ] || [ "$1" = "-p" ]; then shift 2; fi\nexec "$@"\n',
       { mode: 0o755 }
     );
 

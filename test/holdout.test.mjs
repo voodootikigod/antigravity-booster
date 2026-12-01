@@ -1125,7 +1125,7 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
                   const probeOut = join(realScratchUnderMask, 'real-sbpl-probe.txt');
                   const realDarwinNestedRes = await runMaskedWorktreeGate(
                     'browser-check',
-                    `if cat ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} >/dev/null 2>&1; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
+                    `if [ -e ${JSON.stringify(join(realMaskedParent, 'sibling-secret.txt'))} ]; then exit 41; fi; printf "ok\\n" > ${JSON.stringify(probeOut)}`,
                     nestedWt,
                     {
                       sandbox: true,

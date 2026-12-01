@@ -22735,20 +22735,32 @@ async function runHoldoutScenarios(holdoutFiles = [], {
           }
         })();
         const profileFile = join37(realHoldoutProfileDir, "holdout.sb");
-        const maskRules = allMaskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
-(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
+        const maskRules = allMaskDirs.map(
+          (d) => `(deny file* (subpath ${JSON.stringify(d)}))
+(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`
+        ).join("\n");
         const allowedHoldoutReads = [];
         const seenAllowedFiles = /* @__PURE__ */ new Set();
         const seenMetaDirs = /* @__PURE__ */ new Set();
         for (const f of [...resolvedFiles, ...realResolvedFiles]) {
           if (seenAllowedFiles.has(f)) continue;
           seenAllowedFiles.add(f);
-          allowedHoldoutReads.push(`(allow file-read* (literal ${JSON.stringify(f)}))`);
+          allowedHoldoutReads.push(
+            `(allow file* (literal ${JSON.stringify(f)}))
+(deny file-write* (literal ${JSON.stringify(f)}))
+(allow file-read* (literal ${JSON.stringify(f)}))`
+          );
           let anc = dirname20(f);
           while (anc && anc !== "/" && anc !== dirname20(anc)) {
             if (!seenMetaDirs.has(anc)) {
               seenMetaDirs.add(anc);
-              allowedHoldoutReads.push(`(allow file-read-metadata (literal ${JSON.stringify(anc)}))`);
+              allowedHoldoutReads.push(
+                `(allow file* (literal ${JSON.stringify(anc)}))
+(deny file-read-data (literal ${JSON.stringify(anc)}))
+(deny file-write* (literal ${JSON.stringify(anc)}))
+(allow file-read-metadata (literal ${JSON.stringify(anc)}))`
+              );
             }
             anc = dirname20(anc);
           }
@@ -23449,15 +23461,24 @@ async function runMaskedWorktreeGate(name, cmd2, cwd, {
       if (allowLoopbackNet) {
         extraRules.push('(allow network-outbound (remote ip "localhost:*"))');
       }
-      const denyLines = maskDirs.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))
-(deny file-write* (subpath ${JSON.stringify(d)}))`).join("\n");
+      const denyLines = maskDirs.map(
+        (d) => `(deny file* (subpath ${JSON.stringify(d)}))
+(deny file-read* (subpath ${JSON.stringify(d)}))
+(deny file-write* (subpath ${JSON.stringify(d)}))`
+      ).join("\n");
       const postDenyAllows = [];
       if (realScratchDir && !/[\r\n\0]/.test(realScratchDir)) {
         let curScratchAnc = dirname20(realScratchDir);
         while (curScratchAnc && curScratchAnc !== "/" && curScratchAnc !== dirname20(curScratchAnc)) {
-          postDenyAllows.push(`(allow file-read-metadata (literal ${JSON.stringify(curScratchAnc)}))`);
+          postDenyAllows.push(
+            `(allow file* (literal ${JSON.stringify(curScratchAnc)}))
+(deny file-read-data (literal ${JSON.stringify(curScratchAnc)}))
+(deny file-write* (literal ${JSON.stringify(curScratchAnc)}))
+(allow file-read-metadata (literal ${JSON.stringify(curScratchAnc)}))`
+          );
           curScratchAnc = dirname20(curScratchAnc);
         }
+        postDenyAllows.push(`(allow file* (subpath ${JSON.stringify(realScratchDir)}))`);
         postDenyAllows.push(`(allow file-read* (subpath ${JSON.stringify(realScratchDir)}))`);
         postDenyAllows.push(`(allow file-write* (subpath ${JSON.stringify(realScratchDir)}))`);
       }
@@ -45566,6 +45587,11 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
 }
 function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
   if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return "";
+  try {
+    canonRepo = realpathSync22(resolve39(canonRepo));
+  } catch {
+    canonRepo = resolve39(canonRepo);
+  }
   const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
   let untrackedSet;
   try {
