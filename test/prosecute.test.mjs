@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { prosecute, prepareProsecutionPrecheck, runHollowTest, blockingFindings } from '../lib/prosecute.mjs';
 import { DecisionEngine } from '../lib/decision-engine.mjs';
+import { forceRemoveTree } from '../lib/worktrees.mjs';
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
 const FAKE_ADLC = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
@@ -78,6 +80,141 @@ test('runHollowTest: no testCmd short-circuits without invoking adlc at all', as
   const r = await runHollowTest({ worktree: '/tmp' });
   assert.equal(r.ok, false);
   assert.match(r.error, /no gate test command configured/);
+});
+
+test('runHollowTest: purges spoofed root node_modules in ephemeral agb-* worktree and restores mutated tracked files + inflight records in finally', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'agb-ht-cleanup-'));
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  mkdirSync(join(repoRoot, '.adlc'), { recursive: true });
+  const adlcDir = mkdtempSync(join(repoRoot, '.adlc', 'tmp-pros-ht-'));
+  try {
+    const wt = join(parent, '.worktrees', 'agb-t1');
+    const gitDb = join(parent, '.worktrees', '.attempt_git', 'agb-t1');
+    mkdirSync(wt, { recursive: true });
+    execFileSync('git', ['init', '--template=', '-b', 'candidate', wt], { stdio: 'ignore' });
+    rmSync(join(wt, '.git'), { recursive: true, force: true });
+    execFileSync('git', ['init', '--bare', '--template=', '-b', 'candidate', gitDb], { stdio: 'ignore' });
+    execFileSync('git', ['--git-dir', gitDb, 'config', 'core.bare', 'false'], { stdio: 'ignore' });
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitDb}\n`);
+    writeFileSync(join(wt, 'tracked.mjs'), 'export const v = 1;\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: wt, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '--no-verify', '-m', 'init'], { cwd: wt, stdio: 'ignore' });
+
+    // Plant pre-run spoofed root node_modules (.agb-materialized) + inflight + atomic temp + dirty tracked file + staged rogue + escaping symlink
+    mkdirSync(join(wt, 'node_modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wt, 'node_modules', '.agb-materialized'), 'spoof');
+    writeFileSync(join(wt, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    writeFileSync(join(gitDb, 'adlc-hollow-test-inflight.json'), '{"version":2}\n');
+    writeFileSync(join(gitDb, 'adlc-hollow-test-inflight.json.tmp-999-0123456789abcdef'), 'tmp');
+    writeFileSync(join(wt, 'tracked.mjs.tmp-999-0123456789abcdef'), 'mutant');
+    writeFileSync(join(wt, 'tracked.mjs'), 'export const v = 999;\n');
+    writeFileSync(join(wt, 'pre-staged-rogue.js'), 'pre\n');
+    execFileSync('git', ['add', 'pre-staged-rogue.js'], { cwd: wt, stdio: 'ignore' });
+    symlinkSync('/etc/passwd', join(wt, 'escape-link'));
+
+    const preMarker = join(parent, 'pre-clean-check.txt');
+    const customHtAdlc = join(adlcDir, 'fake-adlc-ht.mjs');
+    writeFileSync(
+      join(adlcDir, 'package.json'),
+      JSON.stringify({ name: '@adlc/cli', version: '1.13.0', bin: { adlc: './fake-adlc-ht.mjs' } }),
+    );
+    writeFileSync(
+      customHtAdlc,
+      [
+        '#!/usr/bin/env node',
+        'import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
+        'import { execFileSync, spawnSync } from "node:child_process";',
+        `const gitDb = ${JSON.stringify(gitDb)};`,
+        `const preMarker = ${JSON.stringify(preMarker)};`,
+        `const fakeAdlc = ${JSON.stringify(FAKE_ADLC)};`,
+        'if (process.argv[2] === "hollow-test") {',
+        '  const dirtyPre =',
+        '    existsSync("node_modules") ||',
+        '    existsSync(gitDb + "/adlc-hollow-test-inflight.json") ||',
+        '    existsSync(gitDb + "/adlc-hollow-test-inflight.json.tmp-999-0123456789abcdef") ||',
+        '    existsSync("tracked.mjs.tmp-999-0123456789abcdef") ||',
+        '    Boolean(lstatSync("escape-link", { throwIfNoEntry: false })) ||',
+        '    existsSync("pre-staged-rogue.js") ||',
+        '    readFileSync("tracked.mjs", "utf8") !== "export const v = 1;\\n";',
+        '  writeFileSync(preMarker, dirtyPre ? "pre-clean-failed\\n" : "pre-clean-ok\\n");',
+        '  mkdirSync("node_modules", { recursive: true });',
+        '  writeFileSync("node_modules/.agb-materialized", "mid-spoof");',
+        '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json", "{\\"version\\":2}\\n");',
+        '  writeFileSync(gitDb + "/adlc-hollow-test-inflight.json.tmp-555-fedcba9876543210", "tmp");',
+        '  writeFileSync("tracked.mjs.tmp-555-fedcba9876543210", "mutant");',
+        '  writeFileSync("tracked.mjs", "export const v = 777;\\n");',
+        '  writeFileSync("mid-staged-rogue.js", "mid-rogue\\n");',
+        '  execFileSync("git", ["add", "mid-staged-rogue.js"], { stdio: "ignore" });',
+        '  if (process.platform !== "win32") symlinkSync("/etc/passwd", "escape-post-link");',
+        '  process.stderr.write("simulated crash\\n");',
+        '  process.exit(1);',
+        '}',
+        'const res = spawnSync(fakeAdlc, process.argv.slice(2), { stdio: "inherit" });',
+        'process.exit(res.status ?? 1);',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+
+    await withFakes({ AGB_ADLC_BIN: customHtAdlc }, async () => {
+      const r = await runHollowTest({ worktree: wt, testCmd: 'npm test', adlcBin: customHtAdlc });
+      assert.equal(r.ok, false);
+    });
+
+    assert.equal(readFileSync(preMarker, 'utf8'), 'pre-clean-ok\n', 'pre-run cleanup must purge spoofed node_modules, inflight, staged rogue, and escaping symlinks BEFORE spawning adlc');
+    assert.equal(existsSync(join(wt, 'node_modules')), false, 'mid-run spoofed .agb-materialized node_modules must be purged in finally');
+    assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json')), false, 'mid-run inflight json must be cleared in finally');
+    assert.equal(existsSync(join(gitDb, 'adlc-hollow-test-inflight.json.tmp-555-fedcba9876543210')), false, 'mid-run inflight tmp must be cleared in finally');
+    assert.equal(existsSync(join(wt, 'tracked.mjs.tmp-555-fedcba9876543210')), false, 'mid-run atomic mutant tmp must be cleared in finally');
+    assert.equal(existsSync(join(wt, 'mid-staged-rogue.js')), false, 'mid-run staged rogue file must be unstaged and cleaned in finally');
+    assert.equal(lstatSync(join(wt, 'escape-post-link'), { throwIfNoEntry: false }), undefined, 'mid-run escaping symlink must be unlinked in finally');
+    assert.equal(readFileSync(join(wt, 'tracked.mjs'), 'utf8'), 'export const v = 1;\n', 'mid-run mutated tracked file must be restored to HEAD in finally');
+
+    // Non-ephemeral standalone checkouts must preserve uncommitted edits, conflict inflight records, submodules, and subproject node_modules
+    const standalone = join(parent, 'standalone-checkout');
+    mkdirSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(join(standalone, 'vendor', 'sub', '.git'), { recursive: true });
+    execFileSync('git', ['init', '--template=', '-b', 'main', standalone], { stdio: 'ignore' });
+    writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = 1;\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', 'add', 'tracked.mjs'], { cwd: standalone, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '--no-verify', '-m', 'init'], { cwd: standalone, stdio: 'ignore' });
+    writeFileSync(join(standalone, 'tracked.mjs'), 'export const v = "uncommitted-user-edit";\n');
+    writeFileSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json'), '{"version":2,"conflict":true}\n');
+    writeFileSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+    writeFileSync(join(standalone, 'vendor', 'sub', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r2 = await runHollowTest({ worktree: standalone, testCmd: 'npm test' });
+      assert.equal(r2.ok, false);
+    });
+    assert.equal(readFileSync(join(standalone, 'tracked.mjs'), 'utf8'), 'export const v = "uncommitted-user-edit";\n');
+    assert.equal(existsSync(join(standalone, '.git', 'adlc-hollow-test-inflight.json')), true);
+    assert.equal(existsSync(join(standalone, 'packages', 'web', 'node_modules', 'pkg', 'index.js')), true);
+    assert.equal(existsSync(join(standalone, 'vendor', 'sub', '.git', 'HEAD')), true, 'standalone git submodule must survive');
+
+    // Host-created agb-integration-* worktrees (e.g. agb rescue) must preserve host-materialized node_modules
+    const integWt = join(parent, '.worktrees', 'agb-integration-12345678');
+    mkdirSync(join(integWt, 'node_modules', 'typescript'), { recursive: true });
+    execFileSync('git', ['init', '--template=', '-b', 'main', integWt], { stdio: 'ignore' });
+    writeFileSync(join(integWt, 'node_modules', '.agb-materialized'), '');
+    writeFileSync(join(integWt, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r3 = await runHollowTest({ worktree: integWt, testCmd: 'npm test' });
+      assert.equal(r3.ok, false);
+    });
+    assert.equal(existsSync(join(integWt, 'node_modules', '.agb-materialized')), true, 'integration worktree materialized node_modules must survive');
+
+    // Non-directory root node_modules file in integration worktree degrades cleanly (no ENOTDIR throw) and is purged
+    forceRemoveTree(join(integWt, 'node_modules'));
+    writeFileSync(join(integWt, 'node_modules'), 'regular-file-not-dir\n');
+    await withFakes({ FAKE_HOLLOW_TEST_MODE: 'fail' }, async () => {
+      const r4 = await runHollowTest({ worktree: integWt, testCmd: 'npm test' });
+      assert.equal(r4.ok, false);
+    });
+    assert.equal(existsSync(join(integWt, 'node_modules')), false, 'regular-file node_modules purged without ENOTDIR throw');
+  } finally {
+    forceRemoveTree(parent);
+    forceRemoveTree(adlcDir);
+  }
 });
 
 // --- prosecute(): evidence gate ---
@@ -390,7 +527,8 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
   const binDir = mkdtempSync(join(tmpdir(), 'agb-prosecute-bin-'));
   const emptyBinDir = mkdtempSync(join(tmpdir(), 'agb-prosecute-empty-'));
   const isolatedTmp = mkdtempSync(join(tmpdir(), 'agb-prosecute-ht-tmp-'));
-  const tmpEnv = { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp };
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'agb-prosecute-ht-home-'));
+  const tmpEnv = { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp, AGB_HOME_DIR: isolatedHome };
   try {
     // 1. Missing worktree fails closed when sandboxing is enabled
     await withFakes({ ...tmpEnv, AGB_SANDBOX_GATES: undefined, FAKE_HOLLOW_TEST_MODE: 'clean' }, async () => {
@@ -442,17 +580,70 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
 
       const htLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
       assert.match(htLog, /^test-cmd='?bwrap'? .*--unshare-net.*npm test.* base=main/);
-      assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
+      assert.match(htLog, /\|\| exit 126/, 'sanitizePostRunWorktree post-trial purge must wrap hollow-test command');
+      const expectedRoBase = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+      assert.ok(htLog.includes(expectedRoBase), 'sandbox control dir must be created inside isolated .adlc/readonly-runtime');
+      assert.equal(htLog.includes(join(isolatedTmp, 'agb-prosecute-ht-sbx-')), false, 'sandbox control dir must never live inside shared TMPDIR');
     }
 
-    const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-prosecute-ht-sbx-'));
+    // Unexpected operational throw (e.g. non-directory AGB_HOME_DIR during createReadonlyRuntimeScratch) degrades to { ok: false, error }
+    const badHomeFile = join(isolatedTmp, 'not-a-dir');
+    writeFileSync(badHomeFile, 'file\n');
+    await withFakes({ AGB_HOME_DIR: badHomeFile, AGB_SANDBOX_GATES: undefined }, async () => {
+      const degraded = await runHollowTest({ worktree, testCmd: 'npm test' });
+      assert.equal(degraded.ok, false);
+      assert.ok(degraded.error);
+    });
+
+    const roRtDir = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime');
+    const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-prosecute-ht-sbx-')) : [];
     assert.deepEqual(leakedSbxDirs, [], 'sandbox temp dirs must be cleaned up');
+
+    // Partial opts.env passed to prepareProsecutionPrecheck forwards to runHollowTest AND runAdlcTool without mutating process.env
+    const precheckEnvHome = join(isolatedTmp, 'precheck-env-home');
+    mkdirSync(precheckEnvHome, { recursive: true });
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      const outerPathForPrecheck =
+        process.platform === 'linux' ? `${binDir}:${process.env.PATH}` : process.env.PATH;
+      await withFakes(
+        {
+          ...tmpEnv,
+          AGB_SANDBOX_GATES: undefined,
+          AGB_ADLC_BIN: undefined,
+          PATH: outerPathForPrecheck,
+          FAKE_HOLLOW_TEST_MODE: 'clean',
+          FAKE_STATE_DIR: state,
+        },
+        async () => {
+          writeFileSync(join(state, 'hollow-test-invocations'), '');
+          const pre = await prepareProsecutionPrecheck({
+            ticket: { id: 'T-PRE-ENV', title: 'env fwd', scope: ['a.js'] },
+            diff: 'diff --git a/a.js b/a.js\n+1\n',
+            worktree,
+            testCmd: 'npm test',
+            env: {
+              AGB_HOME_DIR: precheckEnvHome,
+              AGB_ADLC_BIN: FAKE_ADLC,
+              AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            },
+          });
+          assert.equal(pre.hollowTest?.ok, true, pre.hollowTest?.error);
+        },
+      );
+      const preHtLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+      const expectedPreRo = join(realpathSync(precheckEnvHome), '.adlc', 'readonly-runtime', 'agb-prosecute-ht-sbx-');
+      assert.ok(
+        preHtLog.includes(expectedPreRo),
+        `prepareProsecutionPrecheck -> runHollowTest must honor partial opts.env.AGB_HOME_DIR (${expectedPreRo}), got: ${preHtLog}`,
+      );
+    }
   } finally {
     rmSync(worktree, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(emptyBinDir, { recursive: true, force: true });
     rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedHome, { recursive: true, force: true });
   }
 });
 
@@ -799,6 +990,45 @@ test('prepareProsecutionPrecheck: computes blastRadius, contextPack, forwards ro
         });
         assert.equal(noCgPrecheck.blastRadius.source, 'static-ast');
         assert.equal(noCgPrecheck.contextPack.source, 'static-ast');
+
+        // CORR-R42-04: purgeRootNodeModules: false forwards through prepareProsecutionPrecheck -> runHollowTest so materialized worktree node_modules survives mutation runs
+        const { materializeWorktreeNodeModules, removeMaterializedNodeModules } = await import('../lib/worktrees.mjs');
+        mkdirSync(join(rootRepo, 'node_modules', 'pkg'), { recursive: true });
+        writeFileSync(join(rootRepo, 'node_modules', 'pkg', 'index.js'), 'export default 1;\n');
+        const matWt = join(rootRepo, '.worktrees', 'agb-t-pre-mat');
+        mkdirSync(matWt, { recursive: true });
+        execFileSync('git', ['init', '-q'], { cwd: matWt });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: matWt });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: matWt });
+        execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: matWt });
+        writeFileSync(join(matWt, 'a.mjs'), 'export const a = 1;\n');
+        execFileSync('git', ['add', 'a.mjs'], { cwd: matWt });
+        execFileSync('git', ['commit', '-qm', 'init'], { cwd: matWt });
+        assert.equal(materializeWorktreeNodeModules(matWt, join(rootRepo, 'node_modules')), true);
+        await withFakes(
+          {
+            AGB_ADLC_BIN: FAKE_ADLC,
+            AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+            AGB_SANDBOX_GATES: '0',
+            FAKE_HOLLOW_TEST_MODE: 'clean',
+            FAKE_HOLLOW_REQUIRE_FILES: 'node_modules/pkg/index.js',
+            FAKE_STATE_DIR: stateDir,
+          },
+          async () => {
+            const matPrecheck = await prepareProsecutionPrecheck({
+              ticket: { id: 'T-MAT', body: 'spec', scope: ['a.mjs'] },
+              diff: leafDiff,
+              worktree: matWt,
+              rootRepo,
+              testCmd: 'npm test',
+              changedFiles: ['a.mjs'],
+              codegraph: false,
+              purgeRootNodeModules: false,
+            });
+            assert.equal(matPrecheck.hollowTest.ok, true, JSON.stringify(matPrecheck.hollowTest));
+          },
+        );
+        removeMaterializedNodeModules(matWt);
       },
     );
   } finally {
@@ -1175,6 +1405,20 @@ test('prosecute: blocks empty and oversized diffs and propagates prosecutionMode
       assert.equal(errRes.model, 'gemini-4-carbon-high');
       assert.equal(errRes.prosecutionMode, 'same-family-fallback');
       assert.deepEqual(errRes.findings, []);
+    });
+
+    // Symlinked <AGB_HOME_DIR>/.adlc/readonly-runtime degrades cleanly to { verdict: 'error' } without throwing even when worktree/rootRepo are omitted
+    const symHome = join(dir, 'sym-home');
+    mkdirSync(join(symHome, '.adlc'), { recursive: true });
+    symlinkSync(dir, join(symHome, '.adlc', 'readonly-runtime'), 'dir');
+    await withFakes({ AGB_AGY_BIN: badAgy, AGB_HOME_DIR: symHome }, async () => {
+      const noRepoSymRes = await prosecute({
+        ticket: { id: 'T-SYM-RO', body: 'spec', scope: ['lib/a.mjs'] },
+        diff: 'diff --git a/lib/a.mjs b/lib/a.mjs\n+export const z = 2;\n',
+        model: 'gemini-4-carbon-high',
+      });
+      assert.equal(noRepoSymRes.verdict, 'error');
+      assert.deepEqual(noRepoSymRes.findings, []);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

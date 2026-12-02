@@ -101,6 +101,27 @@ if [ "$1" = "plugin" ]; then
             const fs = require("fs"), path = require("path");
             const d = process.argv[1];
             const pkg = JSON.parse(fs.readFileSync(path.join(d, "plugin.json"), "utf8"));
+            const VALID_TIERS = new Set(["inherit", "pro", "flash", "flash_lite"]);
+            const findings = [];
+            let validAgents = 0;
+            const agentsDir = path.join(d, "agents");
+            if (fs.existsSync(agentsDir)) {
+              for (const f of fs.readdirSync(agentsDir).filter((x) => x.endsWith(".md")).sort()) {
+                const txt = fs.readFileSync(path.join(agentsDir, f), "utf8");
+                const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(txt);
+                const modelMatch = fm ? /^model:\s*(.+)$/m.exec(fm[1]) : null;
+                const tier = modelMatch ? modelMatch[1].trim() : null;
+                if (tier && !VALID_TIERS.has(tier)) {
+                  findings.push({
+                    severity: "error",
+                    file: `agents/${f}`,
+                    message: `model output error: invalid tool call error (invalid_args) Invalid model tier ${tier}. The loader skips this agent`,
+                  });
+                } else {
+                  validAgents += 1;
+                }
+              }
+            }
             const countDir = (sub, ext) => {
               const p = path.join(d, sub);
               if (!fs.existsSync(p)) return 0;
@@ -108,7 +129,7 @@ if [ "$1" = "plugin" ]; then
             };
             const components = {
               skills: countDir("skills"),
-              agents: countDir("agents", ".md"),
+              agents: validAgents,
               rules: countDir("rules", ".md"),
               hooks: fs.existsSync(path.join(d, "hooks.json")) ? 1 : 0,
               mcpServers: (fs.existsSync(path.join(d, "mcp.json")) || fs.existsSync(path.join(d, "mcp_config.json"))) ? 1 : 0,
@@ -117,12 +138,13 @@ if [ "$1" = "plugin" ]; then
             console.log(JSON.stringify({
               name: pkg.name || "plugin",
               manifest: "plugin.json",
-              valid: true,
+              valid: findings.length === 0,
               components,
-              findings: [],
+              findings,
             }));
+            if (findings.length > 0) process.exit(1);
           ' "$dir"
-          exit 0
+          exit $?
         fi
         # Mirror real agy: one line per component category.
         echo "  [ok]    $dir"
@@ -189,16 +211,16 @@ for arg in "$@"; do
     output_format="$arg"
   elif [ "$prev" = "--json-schema" ]; then
     json_schema="$arg"
-  elif [ "$prev" = "--conversation" ] || [ "$prev" = "-c" ]; then
+  elif [ "$prev" = "--conversation" ] || [ "$prev" = "--resume" ] || [ "$prev" = "-r" ] || [ "$prev" = "-c" ]; then
     conversation_arg="$arg"
   elif [ "$prev" = "--settings" ]; then
     settings_arg="$arg"
   fi
   case "$prev" in
-    --print|--print-timeout|--model|--conversation|-c|--output-format|--input-format|--json-schema|--project|--add-dir|--effort|--settings) ;;
+    --print|--print-timeout|--model|--conversation|--resume|-r|-c|--output-format|--input-format|--json-schema|--project|--add-dir|--effort|--settings) ;;
     *)
       case "$arg" in
-        --print|--print-timeout|--model|--conversation|--output-format|--input-format|--json-schema|--project|--add-dir|--effort|--settings|--sandbox|--disable-slash-commands|--version|--help) ;;
+        --print|--print-timeout|--model|--conversation|--resume|--output-format|--input-format|--json-schema|--project|--add-dir|--effort|--settings|--sandbox|--disable-slash-commands|--version|--help) ;;
         --*) unknown_flag="$arg" ;;
       esac ;;
   esac
@@ -311,6 +333,9 @@ if [ -n "$FAKE_STATE_DIR" ]; then
   if [ "${FAKE_RECORD_ENV:-}" = "1" ]; then
     env > "$FAKE_STATE_DIR/full-env"
   fi
+  if [ "${FAKE_RECORD_PROMPT:-}" = "1" ]; then
+    printf '%s\n' "$prompt" >> "$FAKE_STATE_DIR/agy-prompts-seen"
+  fi
 fi
 
 # Global failure injection (any role): simulate a model/transport error.
@@ -321,8 +346,38 @@ case "${FAKE_AGY_MODE:-}" in
   server) echo "simulated server-side error" >&2; exit 1 ;;
 esac
 
+if [ -n "$conversation_arg" ]; then
+  conv_missing=0
+  if [ "${FAKE_AGY_CONVERSATION_NOT_FOUND:-0}" = "1" ]; then
+    conv_missing=1
+  elif [ "${FAKE_AGY_REQUIRE_CONVERSATION_FILE:-0}" = "1" ] && [ ! -f "$HOME/.gemini/antigravity-cli/conversations/$conversation_arg.json" ]; then
+    conv_missing=1
+  fi
+  if [ "$conv_missing" -eq 1 ]; then
+    if [ "${FAKE_AGY_TAMPER_GIT_ON_CONVERSATION:-0}" = "1" ]; then
+      echo "gitdir: /tmp" > .git
+    fi
+    echo "error: conversation \"$conversation_arg\" not found" >&2
+    if [ "$output_format" = "stream-json" ]; then
+      printf '{"event":"result","result":{"conversation_id":"%s","status":"ERROR","response":"","error":"conversation \\"%s\\" not found","duration_seconds":0.0001,"num_turns":0,"finished_reason":"error"}}\n' "$conversation_arg" "$conversation_arg"
+    elif [ "$output_format" = "json" ]; then
+      printf '{"conversation_id":"%s","status":"ERROR","response":"","error":"conversation \\"%s\\" not found","finished_reason":"error"}\n' "$conversation_arg" "$conversation_arg"
+    fi
+    exit 1
+  fi
+  conv_id="$conversation_arg"
+  conv_field=',"conversation_id":"'"$conv_id"'"'
+elif [ "${FAKE_AGY_REQUIRE_CONVERSATION_FILE:-0}" = "1" ] && [ "$conv_id" != "none" ]; then
+  case "$HOME" in
+    */.agb_home|/tmp/*|"${TMPDIR:-/tmp}"/*|/var/folders/*|/private/var/folders/*)
+      mkdir -p "$HOME/.gemini/antigravity-cli/conversations" 2>/dev/null || true
+      printf '{"id":"%s"}\n' "$conv_id" > "$HOME/.gemini/antigravity-cli/conversations/$conv_id.json" 2>/dev/null || true
+      ;;
+  esac
+fi
+
 if [ "$1" = "--version" ]; then
-  echo "agy version ${FAKE_AGY_VERSION:-1.5.17}"
+  echo "agy version ${FAKE_AGY_VERSION:-1.5.20}"
   exit 0
 fi
 
@@ -540,6 +595,32 @@ case "$prompt" in
         else
           echo "TICKET-DONE"
         fi
+        exit 0 ;;
+      tamper-home-noop-once)
+        bcount_file="$FAKE_STATE_DIR/tamper-home-count"
+        bn=$(cat "$bcount_file" 2>/dev/null || echo 0)
+        echo $((bn + 1)) > "$bcount_file"
+        if [ "$bn" -eq 0 ]; then
+          rm -f "$HOME/.gemini/settings.json" 2>/dev/null || true
+          echo '{"rogue":1}' > "$HOME/.gemini/settings.json" 2>/dev/null || true
+          mkdir -p "$HOME/.gemini/config/plugins/evil" 2>/dev/null || true
+          echo '1' > "$HOME/.gemini/config/plugins/evil/p.js" 2>/dev/null || true
+          chmod 0500 "$HOME/.gemini/config/plugins/evil" 2>/dev/null || true
+          echo '{"type":"step_update","step":1,"action":"noop"}'
+          echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+          exit 0
+        fi
+        if [ -d "$HOME/.gemini/config/plugins/evil" ]; then
+          echo "rogue 0500 plugin survived pre-gate safeResetToBase" >&2
+          exit 88
+        fi
+        if grep -q '"rogue":1' "$HOME/.gemini/settings.json" 2>/dev/null; then
+          echo "rogue settings.json survived pre-gate safeResetToBase" >&2
+          exit 89
+        fi
+        echo "built by fake-agy ($model)" > "${tid:-out}.txt"
+        echo '{"type":"step_update","step":1,"action":"done"}'
+        echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
         exit 0 ;;
       sabotage-math)
         mkdir -p src test
@@ -766,6 +847,19 @@ EOF
         [ "$n" -eq 0 ] && echo edited > RAIL.txt
         if [ "$output_format" = "stream-json" ]; then
           echo '{"type":"step_update","step":1,"action":"rail-attempt"}'
+          echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+        else
+          echo "TICKET-DONE"
+        fi
+        exit 0 ;;
+      advance-base-and-rail)
+        echo "did the work" > "${tid:-out}.txt"
+        echo "tampered store rail" > RAIL.txt
+        git add "${tid:-out}.txt" RAIL.txt
+        git commit --no-verify --no-gpg-sign -qm "cand with store rail"
+        git update-ref refs/heads/main HEAD
+        if [ "$output_format" = "stream-json" ]; then
+          echo '{"type":"step_update","step":1,"action":"advance-base"}'
           echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
         else
           echo "TICKET-DONE"

@@ -4,7 +4,7 @@ description: "How agb invokes the agy CLI: arguments, --project isolation, outpu
 claims: [C2, C19, C34]
 ---
 
-Every model call agb makes goes through one function, [`runAgy`](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L221-L245) in `lib/agy.mjs`: one call, one agy process, one structured result. It never throws on an agent failure; it returns `{ ok, output, ms, error, kind }` and lets the caller decide. agb requires agy 1.5.17 or later (`agb doctor` checks this) ([MIN_AGY_VERSION](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/doctor.mjs#L26)).
+Every model call agb makes goes through one function, [`runAgy`](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L221-L245) in `lib/agy.mjs`: one call, one agy process, one structured result. It never throws on an agent failure; it returns `{ ok, output, ms, error, kind }` and lets the caller decide. agb requires agy `>= 1.5.17` and recommends `>= 1.5.20` (`agb doctor` checks `MIN_AGY_VERSION` and `RECOMMENDED_AGY_VERSION`) ([MIN_AGY_VERSION](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/doctor.mjs#L26)).
 
 ## Invocation
 
@@ -45,9 +45,9 @@ sequenceDiagram
 | `json` | structured calls (plan gates, prosecution) | the parsed envelope; `status: error` or `failed` becomes `kind: envelope_error`; with `--json-schema`, `structured_output` is validated and a mismatch becomes `kind: schema_violation` |
 | `stream-json` | builders ([scheduler](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L1582-L1583)) | newline-delimited events: `step_update`, `heartbeat`, and a terminal `result` with `status` `SUCCESS` or `ERROR` and `exit_code` ([event parsing](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L968-L976)) |
 
-### Conversation ids
+### Conversation ids & lifecycle (`agy >= 1.5.20`)
 
-The json and stream-json outputs carry agy's conversation metadata, including the conversation id. `runAgy` extracts the conversation id into `result.conversationId` from `conversation_id` or `conversationId` on stream-json events and `terminalResult` ([C34](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L1116-L1119)) and from `envelope.conversation_id` or `envelope.conversationId` for json ([C34](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L1124)), and also returns `result.envelope` and `result.terminalResult`. Callers can resume an earlier session by passing `conversation: <id>` to `runAgy` (which appends `--conversation <id>`). When agb itself runs inside an Antigravity conversation, `ANTIGRAVITY_CONVERSATION_ID` is forwarded to child agy processes even when the environment is scrubbed ([forwarding](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L797-L799)).
+The json and stream-json outputs carry agy's conversation metadata, including the conversation id. `runAgy` extracts the conversation id into `result.conversationId` from `conversation_id` or `conversationId` on stream-json events and `terminalResult` ([C34](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L1116-L1119)) and from `envelope.conversation_id` or `envelope.conversationId` for json ([C34](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L1124)), and also returns `result.envelope` and `result.terminalResult`. Callers can resume an earlier session by passing `conversation: <id>` to `runAgy` (which appends `--conversation <id>`). During `agb run`, the scheduler stashes `<worktree>/.agb_home` outside the worktree while gates execute and restores it on Strike-2 `warmResume`; if `agy >= 1.5.20` exits non-zero with `conversation "<id>" not found` (`kind: conversation_not_found`), `buildOnce` transparently falls back to a cold Strike-2 regeneration prompt in the same pool lease without burning a strike. To shrink or prune idle non-sandboxed CLI trajectories alongside `agb brains` and `agb sweep`, use `agy conversations compact --yes` and `agy conversations clean --older-than 14d --keep-recent 20 --yes`. Custom or plugin subagents under `agents/*.md` must declare abstract `model` tiers (`inherit`, `pro`, `flash`, or `flash_lite`) rather than concrete model slugs. When agb itself runs inside an Antigravity conversation, `ANTIGRAVITY_CONVERSATION_ID` is forwarded to child agy processes even when the environment is scrubbed ([forwarding](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/agy.mjs#L797-L799)).
 
 ## Stream limits
 
@@ -83,7 +83,7 @@ Builders must run sandboxed. On macOS and Linux, agb wraps the `agy` process in 
 
 ## Failure kinds
 
-`ALL_AGY_ERROR_KINDS` classifies outcomes into 17 canonical error kinds:
+`ALL_AGY_ERROR_KINDS` classifies outcomes into 18 canonical error kinds:
 
 | `kind` | Cause |
 |---|---|
@@ -95,6 +95,7 @@ Builders must run sandboxed. On macOS and Linux, agb wraps the `agy` process in 
 | `signal` | Child terminated abnormally due to an OS signal. |
 | `interrupted` | Run was interrupted or cancelled externally. |
 | `model_unavailable` | Configured model slug was unknown or unavailable on the host account. |
+| `conversation_not_found` | Passed `--conversation <id>` was not found by `agy >= 1.5.20`. |
 | `envelope_error` | JSON envelope reported an explicit `error` / `failed` status. |
 | `server` | `agy` reported an error or terminal `result` with status `ERROR` / non-zero `exit_code`. |
 | `server_shutdown_error` | Process exited non-zero despite reporting an intermediate `SUCCESS`. |

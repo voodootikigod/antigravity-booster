@@ -66,7 +66,7 @@ function tierCandidates(tier = "mid", poolHint, options) {
     return fam === poolHint;
   });
 }
-var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, PROSECUTORS, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, ROLE_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, RISK_TIERED_PROSECUTOR_CANDIDATES;
+var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, RISK_TIERED_PROSECUTOR_CANDIDATES;
 var init_models = __esm({
   "lib/models.mjs"() {
     MODELS = {
@@ -180,11 +180,6 @@ var init_models = __esm({
         "claude-opus-5-5-high"
       ])
     };
-    PROSECUTORS = {
-      gemini: "claude-sonnet-5-5-high",
-      claude: "gemini-4-neon-high",
-      "gpt-oss": "gemini-4-neon-high"
-    };
     CODE_ARL_LENSES = Object.freeze([
       "correctness_redteam",
       "security",
@@ -211,17 +206,6 @@ var init_models = __esm({
       dag_topology: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" },
       arbiter: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" }
     });
-    ROLE_MODELS = {
-      coldstart: "gemini-4-hydrogen-low",
-      premortem: "gemini-4-neon-high",
-      parallaxReader: "gemini-4-hydrogen-medium",
-      parallaxJudge: "gemini-4-neon-high",
-      brainConvert: "gemini-4-neon-high",
-      brainRepair: "gemini-4-neon-high",
-      arbiter: "gemini-4-neon-high",
-      probeDefault: "Gemini 4 Hydrogen (Low)",
-      reviewFleetAlternates: ["gemini-4-hydrogen-high", "gemini-4-neon-high"]
-    };
     runtimeState = {
       disableOrchestrator: false,
       disabledModels: null
@@ -258,6 +242,32 @@ var init_plugin_paths = __esm({
 // lib/digest.mjs
 var init_digest = __esm({
   "lib/digest.mjs"() {
+  }
+});
+
+// lib/run-integrity.mjs
+function sanitizedGitEnv(baseEnv = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (!/^git_/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+var init_run_integrity = __esm({
+  "lib/run-integrity.mjs"() {
+    init_digest();
+    init_plugin_paths();
+  }
+});
+
+// lib/worktrees.mjs
+var NULL_HOOKS_PATH, MAX_CONV_FILE_BYTES, MAX_CONV_TOTAL_BYTES;
+var init_worktrees = __esm({
+  "lib/worktrees.mjs"() {
+    init_run_integrity();
+    NULL_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+    MAX_CONV_FILE_BYTES = 16 * 1024 * 1024;
+    MAX_CONV_TOTAL_BYTES = 64 * 1024 * 1024;
   }
 });
 
@@ -812,11 +822,16 @@ var init_adlc_bridge = __esm({
 // lib/doctor-models.mjs
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-var execFileAsync;
+var KNOWN_COMPAT_MODEL_SLUGS, execFileAsync;
 var init_doctor_models = __esm({
   "lib/doctor-models.mjs"() {
     init_plugin_paths();
     init_models();
+    KNOWN_COMPAT_MODEL_SLUGS = Object.freeze(
+      [...Object.keys(ENTERPRISE_MODEL_ALIASES), ...Object.keys(RETIRED_MODEL_MAP)].filter(
+        (k) => !k.includes(" ")
+      )
+    );
     execFileAsync = promisify(execFile);
   }
 });
@@ -846,30 +861,6 @@ var init_doctor_settings = __esm({
   }
 });
 
-// lib/run-integrity.mjs
-function sanitizedGitEnv(baseEnv = process.env) {
-  const out = {};
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (!/^git_/i.test(k)) out[k] = v;
-  }
-  return out;
-}
-var init_run_integrity = __esm({
-  "lib/run-integrity.mjs"() {
-    init_digest();
-    init_plugin_paths();
-  }
-});
-
-// lib/worktrees.mjs
-var NULL_HOOKS_PATH;
-var init_worktrees = __esm({
-  "lib/worktrees.mjs"() {
-    init_run_integrity();
-    NULL_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
-  }
-});
-
 // lib/decision-engine.mjs
 var PROVIDERS, DECISION_PROVIDERS;
 var init_decision_engine = __esm({
@@ -894,7 +885,7 @@ var init_decision_engine = __esm({
 // lib/doctor.mjs
 import { execFile as execFile2, execFileSync as execFileSync2, execSync, spawnSync } from "child_process";
 import { promisify as promisify2 } from "util";
-var execFileAsync2, SELFTEST_RAIL, SELFTEST_REASON, CLOUD_ENVIRONMENT_JSON, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
+var execFileAsync2, SELFTEST_RAIL, SELFTEST_REASON, CLOUD_ENVIRONMENT_JSON, AUTOMATION_TEMPLATES;
 var init_doctor2 = __esm({
   "lib/doctor.mjs"() {
     init_adlc_bridge();
@@ -904,7 +895,6 @@ var init_doctor2 = __esm({
     init_semver();
     init_doctor_models();
     init_doctor_settings();
-    init_models();
     init_worktrees();
     init_decision_engine();
     execFileAsync2 = promisify2(execFile2);
@@ -917,30 +907,6 @@ var init_doctor2 = __esm({
       null,
       2
     ) + "\n";
-    CLOUD_PROSECUTOR_AGENT_MD = `---
-name: prosecutor
-description: Cross-model refutation prosecutor evaluating candidate diffs against ticket scope and frozen rails.
-tools: [grep_search, find_by_name, view_file, list_dir]
-subagent: true
-mainAgent: false
-commandExecutionPolicy: sandbox
-model: ${PROSECUTORS.gemini}
----
-
-You are a skeptical ADLC prosecutor. Refute unverified claims of completion by auditing candidate diffs against declared ticket scope, frozen rails, edge cases, and hollow test assertions.
-`;
-    CLOUD_SPEC_LINTER_AGENT_MD = `---
-name: spec-linter
-description: ADLC P1 specification auditor verifying executable acceptance criteria and disjoint ticket scopes.
-tools: [grep_search, find_by_name, view_file, list_dir]
-subagent: true
-mainAgent: false
-commandExecutionPolicy: sandbox
-model: ${ROLE_MODELS.premortem}
----
-
-You are an ADLC specification auditor. Verify that every ticket declares disjoint scopes, explicit dependency edges, standing rails, and deterministic backticked verification commands.
-`;
     AUTOMATION_TEMPLATES = Object.freeze([
       [
         "agb-quota-resume.json",
@@ -1033,6 +999,7 @@ var MAX_STREAM_LINE_BYTES, MAX_STREAM_TOTAL_BYTES, MAX_CONSECUTIVE_GARBAGE_BYTES
 var init_agy = __esm({
   "lib/agy.mjs"() {
     init_plugin_paths();
+    init_worktrees();
     init_doctor2();
     init_pools();
     init_models();
@@ -1054,6 +1021,7 @@ var init_agy = __esm({
       "signal",
       "interrupted",
       "model_unavailable",
+      "conversation_not_found",
       "envelope_error",
       "server",
       "server_shutdown_error",
@@ -1828,12 +1796,13 @@ import {
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync4,
+  readlinkSync,
   realpathSync as realpathSync2,
   renameSync as renameSync3,
   rmSync as rmSync3,
   writeFileSync as writeFileSync3
 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join5, relative as relative3, resolve as resolve5, sep as sep2 } from "node:path";
+import { dirname as dirname4, extname as extname2, isAbsolute as isAbsolute3, join as join5, relative as relative3, resolve as resolve5, sep as sep2 } from "node:path";
 
 // lib/context-slice.mjs
 import { existsSync as existsSync3, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3 } from "node:fs";
@@ -2149,6 +2118,8 @@ function validatePlan(plan, { strictGates = true } = {}) {
     if (ids.has(t.id)) errors.push(`duplicate ticket id: ${t.id}`);
     if (!TICKET_ID_RE.test(t.id)) {
       errors.push(`${t.id}: ticket id must match ${TICKET_ID_RE} \u2014 it is used as a worktree directory name and a git branch name`);
+    } else if (/^integration(?:$|-)/i.test(t.id)) {
+      errors.push(`${t.id}: ticket id prefix 'integration' is reserved for host integration worktrees`);
     }
     const key = t.id.toLowerCase();
     const clash = normalized.get(key);
@@ -3090,14 +3061,19 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
     const rawShots = Array.isArray(parsed.screenshots) ? parsed.screenshots : [];
     const screenshots = rawShots.slice(0, 8).map((shot) => {
       const relPath = typeof shot?.path === "string" ? shot.path : "";
+      const normRel = relPath.replace(/\\/g, "/");
       let dataUri = null;
-      if (relPath && !isAbsolute3(relPath) && !relPath.includes("..")) {
+      if (normRel.startsWith(".booster/logs/") && !normRel.split("/").some((seg) => seg === "." || seg === "..")) {
         try {
-          const fullShot = resolve5(canonRepo, relPath);
-          const shotSt = assertNotSymlink(fullShot);
-          const mime = SCREENSHOT_MIMES[String(shot?.ext || "").toLowerCase()];
-          if (shotSt && shotSt.isFile() && shotSt.size > 0 && shotSt.size <= MAX_INLINE_PREVIEW_BYTES && mime) {
-            dataUri = `data:${mime};base64,${readFileSync4(fullShot).toString("base64")}`;
+          const fullShot = resolveContainedRepoFile(canonRepo, normRel);
+          if (fullShot) {
+            const shotSt = assertNotSymlink(fullShot);
+            const actualExt = extname2(fullShot).toLowerCase();
+            const declaredExt = shot?.ext ? String(shot.ext).toLowerCase() : actualExt;
+            const mime = declaredExt === actualExt ? SCREENSHOT_MIMES[actualExt] : void 0;
+            if (shotSt && shotSt.isFile() && shotSt.size > 0 && shotSt.size <= MAX_INLINE_PREVIEW_BYTES && mime) {
+              dataUri = `data:${mime};base64,${readFileSync4(fullShot).toString("base64")}`;
+            }
           }
         } catch {
         }
@@ -3124,36 +3100,190 @@ function readBrowserEvidenceSummary(canonRepo, boosterDir, exists) {
     return null;
   }
 }
+function formatUntrackedCandidateDiff(canonRepo, candidatePaths = []) {
+  if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return "";
+  try {
+    canonRepo = realpathSync2(resolve5(canonRepo));
+  } catch {
+    canonRepo = resolve5(canonRepo);
+  }
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+  let untrackedSet;
+  try {
+    const out = execFileSync5(
+      "git",
+      [
+        "--no-replace-objects",
+        "--no-pager",
+        "-c",
+        `core.hooksPath=${nullHooksPath}`,
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "diff.external=",
+        "-c",
+        "submodule.recurse=no",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z"
+      ],
+      {
+        cwd: canonRepo,
+        encoding: "utf8",
+        env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
+        maxBuffer: 16 * 1024 * 1024
+      }
+    );
+    untrackedSet = new Set(out.split("\0").filter(Boolean));
+  } catch {
+    return "";
+  }
+  if (untrackedSet.size === 0) return "";
+  const chunks = [];
+  for (const relPath of candidatePaths) {
+    if (!untrackedSet.has(relPath)) continue;
+    const fullFile = join5(canonRepo, relPath);
+    if (realpathSync2(dirname4(fullFile)) !== dirname4(fullFile)) {
+      throw new Error(`Security violation: symbolic link not allowed in path: ${fullFile}`);
+    }
+    const st = lstatSync4(fullFile);
+    if (st.isSymbolicLink()) {
+      const rawLinkTarget = readlinkSync(fullFile);
+      if (rawLinkTarget.includes("\n") || rawLinkTarget.includes("\r")) {
+        throw new Error(`Refusing symbolic link target containing newline characters: ${fullFile}`);
+      }
+      let effectiveTarget;
+      try {
+        effectiveTarget = realpathSync2(fullFile);
+      } catch {
+        throw new Error(`Refusing broken or unreadable symbolic link: ${fullFile}`);
+      }
+      if (effectiveTarget !== canonRepo && !effectiveTarget.startsWith(canonRepo + sep2)) {
+        throw new Error(`Refusing symbolic link escaping repository: ${fullFile}`);
+      }
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          "new file mode 120000",
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+${rawLinkTarget}`,
+          "\\ No newline at end of file"
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
+    if (!st.isFile()) continue;
+    const modeStr = st.mode & 73 ? "100755" : "100644";
+    if (st.size > 4 * 1024 * 1024) {
+      chunks.push(
+        [
+          `diff --git a/${relPath} b/${relPath}`,
+          `new file mode ${modeStr}`,
+          "--- /dev/null",
+          `+++ b/${relPath}`,
+          "@@ -0,0 +1 @@",
+          `+[untracked file omitted inline: size ${st.size} bytes exceeds 4194304-byte cap]`
+        ].join("\n") + "\n"
+      );
+      continue;
+    }
+    const buf = readFileSync4(fullFile);
+    if (buf.includes(0)) {
+      chunks.push(
+        `diff --git a/${relPath} b/${relPath}
+new file mode ${modeStr}
+Binary files /dev/null and b/${relPath} differ
+`
+      );
+      continue;
+    }
+    const text = buf.toString("utf8");
+    if (text.length === 0) {
+      chunks.push(`diff --git a/${relPath} b/${relPath}
+new file mode ${modeStr}
+index 0000000..e69de29
+`);
+      continue;
+    }
+    const hasTrailingNewline = text.endsWith("\n");
+    const rawBody = hasTrailingNewline ? text.slice(0, -1) : text;
+    const lines = rawBody.split("\n");
+    const diffLines = [
+      `diff --git a/${relPath} b/${relPath}`,
+      `new file mode ${modeStr}`,
+      "--- /dev/null",
+      `+++ b/${relPath}`,
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((l) => `+${l}`)
+    ];
+    if (!hasTrailingNewline) {
+      diffLines.push("\\ No newline at end of file");
+    }
+    chunks.push(`${diffLines.join("\n")}
+`);
+  }
+  return chunks.join("");
+}
 function buildAcceptanceDossier({
   repo = process.cwd(),
+  controlRepo = null,
   base = "HEAD",
-  verdictsOverride = null
+  verdictsOverride = null,
+  changedPaths = null
 } = {}) {
   const ref = String(base ?? "HEAD").trim() || "HEAD";
   if (ref.startsWith("-")) {
     throw new Error(`Invalid git base ref: ${ref}`);
   }
-  const { canonRepo, boosterDir, exists } = resolveSafeBoosterDir(repo);
-  const diffText = execFileSync5(
+  const { canonRepo: controlCanonRepo, boosterDir, exists } = resolveSafeBoosterDir(controlRepo ?? repo);
+  let canonRepo = controlCanonRepo;
+  if (controlRepo) {
+    const rawCandidate = resolve5(repo);
+    try {
+      canonRepo = realpathSync2(rawCandidate);
+    } catch {
+      canonRepo = rawCandidate;
+    }
+  }
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+  const hasScopedPaths = Array.isArray(changedPaths);
+  const trackedDiffText = hasScopedPaths && changedPaths.length === 0 ? "" : execFileSync5(
     "git",
     [
+      "--no-replace-objects",
       "--no-pager",
+      ...hasScopedPaths ? ["--literal-pathspecs"] : [],
+      "-c",
+      `core.hooksPath=${nullHooksPath}`,
+      "-c",
+      "core.fsmonitor=",
+      "-c",
+      "diff.external=",
+      "-c",
+      "submodule.recurse=no",
       "diff",
       "--no-ext-diff",
+      "--no-textconv",
       "--no-color",
       "--src-prefix=a/",
       "--dst-prefix=b/",
       "--end-of-options",
-      ref
+      ref,
+      ...hasScopedPaths ? ["--", ...changedPaths] : []
     ],
     {
       cwd: canonRepo,
       encoding: "utf8",
-      env: sanitizedGitEnv(),
+      env: { ...sanitizedGitEnv(), GIT_NO_REPLACE_OBJECTS: "yes" },
       maxBuffer: 32 * 1024 * 1024
     }
   );
-  const savedVerdicts = verdictsOverride && typeof verdictsOverride === "object" ? verdictsOverride : loadAcceptVerdicts(canonRepo);
+  const untrackedDiffText = Array.isArray(changedPaths) ? formatUntrackedCandidateDiff(canonRepo, changedPaths) : "";
+  const diffText = untrackedDiffText ? `${trackedDiffText}${trackedDiffText && !trackedDiffText.endsWith("\n") ? "\n" : ""}${untrackedDiffText}` : trackedDiffText;
+  const savedVerdicts = verdictsOverride && typeof verdictsOverride === "object" ? verdictsOverride : loadAcceptVerdicts(controlCanonRepo);
   const rawHunks = parseUnifiedDiffHunks(diffText);
   const filesSet = /* @__PURE__ */ new Set();
   let acceptedHunks = 0;
@@ -3202,9 +3332,9 @@ ${touchedExportHints.join("\n")}
     scope: [...filesSet],
     maxBytes: 12288
   });
-  const gateManifest = readGateManifestSummary(canonRepo);
+  const gateManifest = readGateManifestSummary(controlCanonRepo);
   const lastReport = readReportSummary(boosterDir, exists);
-  const browserEvidence = readBrowserEvidenceSummary(canonRepo, boosterDir, exists);
+  const browserEvidence = readBrowserEvidenceSummary(controlCanonRepo, boosterDir, exists);
   const counts = {
     filesChanged: filesSet.size,
     totalHunks: hunks.length,

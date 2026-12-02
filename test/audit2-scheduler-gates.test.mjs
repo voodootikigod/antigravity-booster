@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync,
+  mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync, existsSync, realpathSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,7 +109,7 @@ test('sanitizedGitEnv: worktrees, setupAttemptGitDatabase, and reconcileIntegrat
           env: { PATH: process.env.PATH },
         }).trim();
         assert.equal(baseSha, expectedSha, 'setupAttemptGitDatabase must resolve repo main, not decoy GIT_DIR');
-        assert.ok(gitDir.startsWith(join(repo, '.worktrees', '.attempt_git')));
+        assert.ok(gitDir.startsWith(join(realpathSync(repo), '.worktrees', '.attempt_git')));
 
         // scheduler.mjs reconcileIntegrationJournal()
         const rec = await reconcileIntegrationJournal(repo, 'main');
@@ -235,6 +235,7 @@ test('scheduler: Pass 2 wraps hollow-test --test-cmd inside OS sandbox so adlc c
   const state = mkdtempSync(join(tmpdir(), 'agb-audit2-ht-state-'));
   const binDir = mkdtempSync(join(tmpdir(), 'agb-audit2-ht-bin-'));
   const isolatedTmp = mkdtempSync(join(tmpdir(), 'agb-audit2-ht-tmp-'));
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'agb-audit2-ht-home-'));
   const bwrapLog = join(state, 'bwrap.log');
   try {
     makeLoggingFakeBwrap(binDir, bwrapLog);
@@ -243,6 +244,7 @@ test('scheduler: Pass 2 wraps hollow-test --test-cmd inside OS sandbox so adlc c
         AGB_AGY_BIN: FAKE_AGY,
         AGB_ADLC_BIN: FAKE_ADLC,
         AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+        AGB_HOME_DIR: isolatedHome,
         FAKE_BUILDER_MODE: 'mod-test',
         FAKE_STATE_DIR: state,
         AGB_SANDBOX_GATES: undefined,
@@ -259,18 +261,22 @@ test('scheduler: Pass 2 wraps hollow-test --test-cmd inside OS sandbox so adlc c
     );
 
     assert.deepEqual(report.merged, ['T1']);
-    // Ensure hollow-test received the sandbox-wrapped test command (adlc itself stays outside bwrap so gitDir inflight record works)
+    // Ensure hollow-test received the sandbox-wrapped test command with control dir inside isolated .adlc/readonly-runtime
     const htLog = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+    const expectedRoPrefix = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime', 'agb-ht-sbx-');
     assert.match(htLog, /^test-cmd='?bwrap'? .*--unshare-net.*node test\/sample\.test\.js.* base=/);
-    assert.ok(htLog.includes(isolatedTmp), 'sandbox temp dir must be created inside isolated TMPDIR');
+    assert.ok(htLog.includes(expectedRoPrefix), 'sandbox control dir must be created inside isolated .adlc/readonly-runtime');
+    assert.equal(htLog.includes(join(isolatedTmp, 'agb-ht-sbx-')), false, 'sandbox control dir must never live inside TMPDIR');
 
-    const leakedSbxDirs = readdirSync(isolatedTmp).filter((n) => n.startsWith('agb-ht-sbx-'));
+    const roRtDir = join(realpathSync(isolatedHome), '.adlc', 'readonly-runtime');
+    const leakedSbxDirs = existsSync(roRtDir) ? readdirSync(roRtDir).filter((n) => n.startsWith('agb-ht-sbx-')) : [];
     assert.deepEqual(leakedSbxDirs, []);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedHome, { recursive: true, force: true });
   }
 });
 

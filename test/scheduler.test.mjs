@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, linkSync, truncateSync, symlinkSync, lstatSync, statSync, realpathSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,11 @@ import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
 
 import {
   runPlan,
+  assertBaselineGitlinksOnly,
   safeWriteWorktreeFile,
+  setupAttemptGitDatabase,
+  verifyWorktreeGitPointer,
+  readLiveWorktreeDiff,
   terminateProcessTree,
   snapshotRootGit,
   verifyRootGitIntegrity,
@@ -22,9 +26,12 @@ import {
 import { FactoryLedger } from '../lib/factory-ledger.mjs';
 import { runAgy, isChildUnreaped } from '../lib/agy.mjs';
 import {
-  reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
+  ensureGitignore, commitPaths, reapIntegrationWorktrees, resetToBase, cleanEmptyNodeModules, isDirty, createWorktree, removeWorktree,
+  forceRemoveTree, assertSafeAttemptGitBaseDir, isGitDirEntryName, isNodeModulesEntryName, findNestedWorktreeGitEntry, purgeNestedGitAndRestoreWritePerms, stashWorktreeAgbHome, restoreWorktreeAgbHome, purgeWorktreeAgbHomeStash,
   JOURNAL_PHASES, writeIntegrationJournal, readIntegrationJournal,
 } from '../lib/worktrees.mjs';
+import { snapshotRunIntegrity, verifyRunIntegrity } from '../lib/run-integrity.mjs';
+import { bwrapSupportsTmpOverlay, verifyScopeAndAntiNoOp, wrapConsensusGateCommand } from '../lib/scheduler-verify.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_scheduler_test_${process.pid}.json`);
@@ -42,12 +49,12 @@ const PLUGIN_ABSENT = fileURLToPath(new URL('./fixtures/plugin-does-not-exist', 
 function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'agb-sched-'));
   const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
-  g('init', '-q', '-b', 'main');
+  g('init', '-q', '--template=', '-b', 'main');
   // Throwaway test repos must not depend on the developer's own commit-signing
   // setup (GPG/SSH agent) — disable it locally, never touch global config.
   g('config', 'user.email', 't@t'); g('config', 'user.name', 't'); g('config', 'commit.gpgsign', 'false');
   writeFileSync(join(dir, 'README.md'), 'hello\n');
-  g('add', '-A'); g('commit', '-qm', 'init');
+  g('add', '-A'); g('commit', '-qm', 'init', '--no-verify', '--no-gpg-sign');
   return dir;
 }
 
@@ -2532,6 +2539,1478 @@ test('runPlan: mid-run Claude quota depletion reroutes prosecutor acquire to sam
     else process.env.AGB_POOLS_DIR = savedPoolsDir;
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): stashes .agb_home outside worktree during gates and restores saved conversation for Strike-2 warmResume', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-warm-1520-state-'));
+  const gateFlagFile = join(state, 'gate-failed-once');
+  try {
+    let realRepo;
+    try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
+    const expectedStashedConv = join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-warm', 'fake-conv-123.json');
+    const gateCmd = `[ ! -e .agb_home ] || exit 99; if [ ! -f "${gateFlagFile}" ]; then [ -f "${expectedStashedConv}" ] || exit 98; mkdir -p .agb_home/.gemini/antigravity-cli/conversations; printf '{}' > .agb_home/.gemini/antigravity-cli/conversations/gate-poison.json; : > "${gateFlagFile}"; exit 1; fi`;
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+        AGB_DEFAULT_EFFORT: 'low',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: gateCmd },
+            tickets: [
+              { id: 'T-WARM', title: 'warm resume 1.5.20', body: 'write T-WARM.txt', scope: ['T-WARM.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+
+    assert.deepEqual(report.merged, ['T-WARM'], JSON.stringify(report.failed));
+    const argvLines = readFileSync(join(state, 'agy-argv-seen'), 'utf8').trim().split('\n');
+    const builderCalls = argvLines.filter((l) => l.includes('--output-format stream-json'));
+    assert.equal(builderCalls.length, 2, 'Strike 1 cold + Strike 2 warmResume succeeded directly with zero cold fallback');
+    const convInvocations = builderCalls.filter((l) => l.includes('--conversation fake-conv-123'));
+    assert.equal(convInvocations.length, 1, 'Strike 2 succeeded via warmResume with preserved .agb_home conversation');
+    assert.equal(convInvocations[0].includes('--effort low'), true, 'Strike-2 warmResume preserves strike=0 CLI effort flag');
+    assert.equal(
+      existsSync(join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-warm')),
+      false,
+      '.agb_home_stash entry must be purged after merge',
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): conversation_not_found on Strike-2 warmResume falls back to cold prompt in same lease without burning a strike', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-conv-missing-state-'));
+  const gateFlagFile = join(state, 'gate-failed-once');
+  try {
+    const gateCmd = `if [ ! -f "${gateFlagFile}" ]; then : > "${gateFlagFile}"; exit 1; fi`;
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_AGY_CONVERSATION_NOT_FOUND: '1',
+        AGB_DEFAULT_EFFORT: 'low',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: gateCmd },
+            tickets: [
+              { id: 'T-FALLBACK', title: 'cold fallback 1.5.20', body: 'write T-FALLBACK.txt', scope: ['T-FALLBACK.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+
+    assert.deepEqual(report.merged, ['T-FALLBACK'], JSON.stringify(report.failed));
+    const argvLines = readFileSync(join(state, 'agy-argv-seen'), 'utf8').trim().split('\n');
+    assert.ok(
+      argvLines.some((l) => l.includes('--conversation fake-conv-123')),
+      'Strike 2 first attempted warmResume with --conversation',
+    );
+    const builderCalls = argvLines.filter((l) => l.includes('--output-format stream-json'));
+    assert.equal(builderCalls.length, 3, 'Strike 1 cold + Strike 2 warm (not found) + Strike 2 cold fallback');
+    assert.equal(builderCalls[0].includes('--effort low'), true, 'Strike 1 cold uses strike=0 default effort');
+    assert.equal(builderCalls[2].includes('--conversation'), false, 'Fallback builder invocation ran cold without --conversation');
+    assert.equal(builderCalls[2].includes('--effort'), false, 'Strike-2 cold fallback uses strike=1 effort escalation (omits defaultEffort)');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): tampered worktree .git before warmFallbackToCold fails closed without spawning fallback builder', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-tamper-fallback-state-'));
+  const gateFlagFile = join(state, 'gate-failed-once');
+  try {
+    const gateCmd = `if [ ! -f "${gateFlagFile}" ]; then : > "${gateFlagFile}"; exit 1; fi`;
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_AGY_CONVERSATION_NOT_FOUND: '1',
+        FAKE_AGY_TAMPER_GIT_ON_CONVERSATION: '1',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: gateCmd },
+            tickets: [
+              { id: 'T-TAMPER', title: 'tamper fallback', body: 'write T-TAMPER.txt', scope: ['T-TAMPER.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+
+    assert.deepEqual(report.merged, []);
+    assert.match(report.failed['T-TAMPER'], /worktree gitdir tampering before warm fallback/);
+    const argvLines = readFileSync(join(state, 'agy-argv-seen'), 'utf8').trim().split('\n');
+    const builderCalls = argvLines.filter((l) => l.includes('--output-format stream-json'));
+    assert.equal(builderCalls.length, 2, 'Cold fallback builder was NOT spawned after .git tampering');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('stashWorktreeAgbHome / restoreWorktreeAgbHome / purgeWorktreeAgbHomeStash: round-trip, interior symlink stripping, containment guards, and orphan reaping', () => {
+  const repo = makeRepo();
+  const outside = mkdtempSync(join(tmpdir(), 'agb-outside-secret-'));
+  try {
+    let realRepo;
+    try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
+    writeFileSync(join(outside, 'secret.txt'), 'nope');
+    const wt = createWorktree(repo, 'T-SYM', 'main');
+    const stashRoot = join(realRepo, '.worktrees', '.agb_home_stash');
+
+    // 0. Non-creating queries on a fresh repo never materialize .worktrees/.agb_home_stash.
+    assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), false);
+    assert.equal(existsSync(stashRoot), false, 'read/purge checks must not create .agb_home_stash');
+
+    // 1. Invalid ticketId and external/symlinked worktree guards return false without mutating outside paths.
+    assert.equal(stashWorktreeAgbHome(repo, wt, '../escape'), false);
+    assert.equal(stashWorktreeAgbHome(repo, wt, ''), false);
+    assert.equal(stashWorktreeAgbHome(repo, wt, null), false);
+    assert.equal(stashWorktreeAgbHome(repo, outside, 'T-SYM'), false);
+    assert.equal(restoreWorktreeAgbHome(repo, outside, 'T-SYM'), false);
+    assert.equal(purgeWorktreeAgbHomeStash(repo, '../escape'), false);
+
+    // 2. Top-level symlinked or file .agb_home is unlinked and never stashed.
+    symlinkSync(outside, join(wt, '.agb_home'));
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'symlinked .agb_home was unlinked');
+    assert.equal(existsSync(join(outside, 'secret.txt')), true, 'outside target untouched');
+    writeFileSync(join(wt, '.agb_home'), 'plain-file');
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(existsSync(join(wt, '.agb_home')), false);
+
+    // 3. Interior symlink at .gemini/antigravity-cli is rejected and stripped without stashing.
+    mkdirSync(join(wt, '.agb_home', '.gemini'), { recursive: true });
+    symlinkSync(outside, join(wt, '.agb_home', '.gemini', 'antigravity-cli'));
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false);
+    assert.equal(existsSync(join(wt, '.agb_home')), false);
+    assert.equal(existsSync(join(outside, 'secret.txt')), true);
+
+    // 4. Happy-path round-trip copies ONLY regular conversation files/subdirs, stripping symlinks inside conversations/.
+    const convDir = join(wt, '.agb_home', '.gemini', 'antigravity-cli', 'conversations');
+    mkdirSync(join(convDir, 'nested'), { recursive: true });
+    writeFileSync(join(convDir, 'conv-1.json'), '{"turn":1}');
+    writeFileSync(join(convDir, 'nested', 'meta.json'), '{"ok":true}');
+    symlinkSync(join(outside, 'secret.txt'), join(convDir, 'planted-link.json'));
+    symlinkSync(outside, join(wt, '.agb_home', 'planted-dir-link'));
+
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    assert.equal(existsSync(join(wt, '.agb_home')), false, '.agb_home removed from worktree during gate window');
+    const stashEntry = join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-sym');
+    assert.equal(readFileSync(join(stashEntry, 'conv-1.json'), 'utf8'), '{"turn":1}');
+    assert.equal(readFileSync(join(stashEntry, 'nested', 'meta.json'), 'utf8'), '{"ok":true}');
+    assert.equal(lstatSync(join(stashEntry, 'planted-link.json'), { throwIfNoEntry: false }), undefined, 'symlink inside conversations/ was stripped');
+
+    // Overwriting pre-existing .agb_home on restore succeeds cleanly.
+    mkdirSync(join(wt, '.agb_home', 'stale'), { recursive: true });
+    assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    assert.equal(existsSync(join(wt, '.agb_home', 'stale')), false);
+    assert.equal(readFileSync(join(convDir, 'conv-1.json'), 'utf8'), '{"turn":1}');
+    assert.equal(readFileSync(join(convDir, 'nested', 'meta.json'), 'utf8'), '{"ok":true}');
+    assert.equal(lstatSync(join(convDir, 'planted-link.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(existsSync(stashEntry), false);
+
+    // 5. Overwriting an existing stashEntry + purgeWorktreeAgbHomeStash === true + symlinked stashEntry handling.
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(join(convDir, 'conv-2.json'), '{"turn":2}');
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    assert.equal(existsSync(join(stashEntry, 'conv-1.json')), false);
+    assert.equal(readFileSync(join(stashEntry, 'conv-2.json'), 'utf8'), '{"turn":2}');
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), false);
+
+    mkdirSync(stashRoot, { recursive: true });
+    symlinkSync(outside, join(stashRoot, 'agb-t-sym'));
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(join(convDir, 'conv-3.json'), '{"turn":3}');
+    assert.throws(
+      () => stashWorktreeAgbHome(repo, wt, 'T-SYM'),
+      /Security violation: \.agb_home_stash entry is a symbolic link/,
+    );
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'agbHome still cleaned up on symlinked stashEntry rejection');
+    assert.equal(restoreWorktreeAgbHome(repo, wt, 'T-SYM'), false, 'symlinked stashEntry unlinked without restoring');
+    assert.equal(lstatSync(join(stashRoot, 'agb-t-sym'), { throwIfNoEntry: false }), undefined);
+    assert.equal(existsSync(join(convDir, 'secret.txt')), false);
+    assert.equal(existsSync(join(outside, 'secret.txt')), true);
+
+    symlinkSync(outside, join(stashRoot, 'agb-t-sym'));
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
+    assert.equal(lstatSync(join(stashRoot, 'agb-t-sym'), { throwIfNoEntry: false }), undefined);
+    assert.equal(existsSync(join(outside, 'secret.txt')), true);
+
+    // 5b. 0o500 directories, hardlinks, and >16MiB sparse files inside .agb_home are stripped/rejected safely.
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(join(convDir, 'good.json'), '{"ok":1}');
+    const hardSource = join(wt, 'tracked-secret.txt');
+    writeFileSync(hardSource, 'do-not-stash');
+    linkSync(hardSource, join(convDir, 'hardlinked.json'));
+    const lockedDir = join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'locked');
+    mkdirSync(lockedDir, { recursive: true });
+    writeFileSync(join(lockedDir, 'evil.js'), '1');
+    chmodSync(lockedDir, 0o500);
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), true);
+    assert.equal(existsSync(join(wt, '.agb_home')), false, '0o500 directory inside .agb_home removed by forceRemoveTree');
+    assert.equal(existsSync(join(stashEntry, 'good.json')), true);
+    assert.equal(existsSync(join(stashEntry, 'hardlinked.json')), false, 'hardlinks (nlink > 1) are never stashed');
+    rmSync(hardSource, { force: true });
+    assert.equal(purgeWorktreeAgbHomeStash(repo, 'T-SYM'), true);
+
+    mkdirSync(convDir, { recursive: true });
+    const hugeFile = join(convDir, 'sparse-huge.json');
+    writeFileSync(hugeFile, '');
+    truncateSync(hugeFile, 17 * 1024 * 1024);
+    assert.equal(stashWorktreeAgbHome(repo, wt, 'T-SYM'), false, 'oversized conversation file rejected');
+    assert.equal(existsSync(stashEntry), false, 'partial stashEntry purged on size-cap failure');
+    assert.equal(existsSync(join(wt, '.agb_home')), false, 'agbHome still removed on size-cap failure');
+
+    // 6. Orphaned stash entry reaping via reapIntegrationWorktrees & symlinked .agb_home_stash throws in removeWorktree.
+    mkdirSync(join(stashRoot, 'agb-orphan-ticket'), { recursive: true });
+    writeFileSync(join(stashRoot, 'agb-orphan-ticket', 'c.json'), '{}');
+    reapIntegrationWorktrees(repo);
+    assert.equal(existsSync(join(stashRoot, 'agb-orphan-ticket')), false, 'orphaned stash entry reaped');
+
+    rmSync(stashRoot, { recursive: true, force: true });
+    symlinkSync(outside, stashRoot);
+    assert.throws(() => stashWorktreeAgbHome(repo, wt, 'T-SYM'), /Security violation: \.worktrees\/\.agb_home_stash is a symbolic link/);
+    assert.throws(() => removeWorktree(repo, wt, { force: true }), /Security violation: \.agb_home_stash directory must be a physical directory/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('runPlan (agy 1.5.20): pre-gate safeResetToBase sanitizes 0o500/rogue .agb_home while preserving conversations, and purges .agb_home on terminal strike failure', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-pregate-sanitize-'));
+  try {
+    let realRepo;
+    try { realRepo = realpathSync(repo); } catch { realRepo = repo; }
+
+    // Part A: pre-gate Strike-1 empty_diff resets via safeResetToBase, wiping 0o500 plugin + rogue settings while keeping conversation for Strike-2 warmResume.
+    const res1 = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'tamper-home-noop-once',
+        FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [
+              { id: 'T-PREGATE', title: 'pregate sanitize', body: 'write T-PREGATE.txt', scope: ['T-PREGATE.txt'], tier: 'cheap', pool_hint: 'gemini' },
+            ],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res1.merged, ['T-PREGATE'], JSON.stringify(res1.failed));
+
+    // Part B: 2-strike terminal failure (shouldPurgeHome === true) removes BOTH <worktree>/.agb_home and .agb_home_stash entry.
+    const state2 = mkdtempSync(join(tmpdir(), 'agb-purge-home-'));
+    try {
+      const res2 = await withEnv(
+        {
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_ADLC_BIN: FAKE_ADLC,
+          FAKE_STATE_DIR: state2,
+          FAKE_BUILDER_MODE: 'noop',
+          FAKE_AGY_REQUIRE_CONVERSATION_FILE: '1',
+          AGB_SANDBOX_GATES: '0',
+        },
+        () =>
+          runPlan(
+            {
+              repo,
+              gate: { test: 'true' },
+              tickets: [
+                { id: 'T-PURGE', title: 'purge home', body: 'write T-PURGE.txt', scope: ['T-PURGE.txt'], tier: 'cheap', pool_hint: 'gemini' },
+              ],
+            },
+            quiet,
+          ),
+      );
+      assert.deepEqual(res2.merged, []);
+      assert.ok(res2.failed['T-PURGE']);
+      assert.equal(existsSync(join(realRepo, '.worktrees', 'agb-t-purge', '.agb_home')), false, 'terminal strike reset must purge <worktree>/.agb_home');
+      assert.equal(existsSync(join(realRepo, '.worktrees', '.agb_home_stash', 'agb-t-purge')), false, 'terminal strike reset must purge .agb_home_stash entry');
+    } finally {
+      rmSync(state2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('Round-3 hardening: >32-level 0o500 forceRemoveTree, hardlink chmod safety, MAX_CONV_DIRS, attempt git config allowlist, and non-terminal purgeHome rescue preservation', async () => {
+  const repo = makeRepo();
+  const hostDir = mkdtempSync(join(tmpdir(), 'agb-r3-host-'));
+  try {
+    // 1. forceRemoveTree handles >32-deep 0o500 directories without clobbering POSIX hardlink inode permissions,
+    //    and removeWorktree/createWorktree succeed when .agb_home contains 0o500 subtrees.
+    const wt = createWorktree(repo, 'T-DEEP', 'main');
+    const hostScript = join(hostDir, 'hook-runner.sh');
+    writeFileSync(hostScript, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    chmodSync(hostScript, 0o755);
+
+    let cur = join(wt, '.agb_home');
+    const createdDirs = [];
+    for (let i = 0; i < 40; i++) {
+      cur = join(cur, `d${i}`);
+      mkdirSync(cur, { recursive: true });
+      createdDirs.push(cur);
+    }
+    linkSync(hostScript, join(cur, 'hardlinked-hook.sh'));
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+      chmodSync(createdDirs[i], 0o500);
+    }
+
+    removeWorktree(repo, wt, { force: true });
+    assert.equal(existsSync(wt), false, 'removeWorktree cleaned 40-deep 0o500 .agb_home cleanly');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(hostScript).mode & 0o777, 0o755, 'hardlinked host script executable bit preserved');
+    }
+
+    // Re-creating the same ticket worktree succeeds cleanly.
+    const wt2 = createWorktree(repo, 'T-DEEP', 'main');
+    assert.equal(existsSync(wt2), true);
+
+    // 2. MAX_CONV_DIRS (>64 subdirectories) aborts stashing cleanly and removes agbHome + partial stashEntry.
+    const convDir = join(wt2, '.agb_home', '.gemini', 'antigravity-cli', 'conversations');
+    for (let i = 0; i < 70; i++) {
+      mkdirSync(join(convDir, `sub-${i}`), { recursive: true });
+    }
+    assert.equal(stashWorktreeAgbHome(repo, wt2, 'T-DEEP'), false, '>64 subdirs rejected');
+    assert.equal(existsSync(join(wt2, '.agb_home')), false, 'agbHome removed on subdir ceiling');
+
+    // 3. verifyWorktreeGitPointer rejects filter.*, diff.external, core.fsmonitor, and info/attributes in attempt gitdir.
+    const { gitDir } = setupAttemptGitDatabase(repo, wt2, 'main');
+    assert.equal(verifyWorktreeGitPointer(wt2, gitDir), true);
+
+    execFileSync('git', ['config', '--file', join(gitDir, 'config'), 'filter.pwn.clean', 'true']);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir), /unauthorized git config key.*filter\.pwn\.clean/);
+
+    const { gitDir: gitDir2 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    execFileSync('git', ['config', '--file', join(gitDir2, 'config'), 'diff.external', 'true']);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir2), /unauthorized git config key.*diff\.external/);
+
+    const { gitDir: gitDir3 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    mkdirSync(join(gitDir3, 'info'), { recursive: true });
+    writeFileSync(join(gitDir3, 'info', 'attributes'), '* filter=pwn\n');
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir3), /unauthorized info\/attributes/);
+
+    // 3b. Round-4 Git layout hardening: commondir, whitespace-padded core.hooksPath, unset core.hooksPath,
+    //     rogue alternates, and symlinked .worktrees/.attempt_git are all rejected.
+    const { gitDir: gitDir4 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    writeFileSync(join(gitDir4, 'commondir'), `${wt2}\n`);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir4), /forbidden git layout entry 'commondir'/);
+
+    const { gitDir: gitDir5 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    const paddedNull = process.platform === 'win32' ? ' NUL' : ' /dev/null';
+    execFileSync('git', ['config', '--file', join(gitDir5, 'config'), 'core.hooksPath', paddedNull]);
+    execFileSync('git', ['config', '--file', join(gitDir5, 'config.worktree'), 'core.hooksPath', paddedNull]);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir5), /core\.hooksPath tampered/);
+    const baseIntegrity = snapshotRunIntegrity({ cwd: repo, home: hostDir });
+    assert.equal(baseIntegrity.ok, true, baseIntegrity.error);
+    const checkIntegrity = verifyRunIntegrity(baseIntegrity.snapshot, {
+      cwd: repo,
+      home: hostDir,
+      worktree: wt2,
+      worktreeHooksPath: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    });
+    assert.equal(checkIntegrity.ok, false, 'verifyRunIntegrity rejects leading-space core.hooksPath');
+    assert.match(checkIntegrity.reasons.join(), /worktree core\.hooksPath changed/);
+
+    const { gitDir: gitDir6 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    execFileSync('git', ['config', '--file', join(gitDir6, 'config'), '--unset-all', 'core.hooksPath']);
+    if (existsSync(join(gitDir6, 'config.worktree'))) {
+      try { execFileSync('git', ['config', '--file', join(gitDir6, 'config.worktree'), '--unset-all', 'core.hooksPath']); } catch {}
+    }
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir6), /core\.hooksPath missing/);
+
+    const { gitDir: gitDir7 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    writeFileSync(join(gitDir7, 'objects', 'info', 'alternates'), `${hostDir}\n`);
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir7), /unauthorized objects\/info\/alternates target/);
+
+    // 3c. Round-5 & Round-6 core.symlinks=false, committed 120000 escaping vs contained symlinks,
+    //     160000 submodule gitlink rejection, nested .git rejection, and readLiveWorktreeDiff isolation.
+    const { baseSha: symBaseSha, gitDir: gitDir8 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    if (process.platform !== 'win32') {
+      execFileSync('git', ['config', '--file', join(gitDir8, 'config'), 'core.symlinks', 'false']);
+      assert.throws(() => verifyWorktreeGitPointer(wt2, gitDir8), /core\.symlinks disabled/);
+      execFileSync('git', ['config', '--file', join(gitDir8, 'config'), 'core.symlinks', 'true']);
+    }
+    const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: wt2,
+      input: join(hostDir, 'hook-runner.sh'),
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(wt2, 'sneaky.txt'), 'plain file masking 120000 index entry\n');
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${blobSha},sneaky.txt`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'sneaky.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'sneaky 120000'], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDir8),
+      /skip-worktree or assume-unchanged flag set in attempt index: sneaky\.txt/,
+      'verifyWorktreeGitPointer blocks --skip-worktree index flags',
+    );
+    const scopeRes = verifyScopeAndAntiNoOp(repo, wt2, symBaseSha, { id: 'T-DEEP', scope: ['sneaky.txt'], rails: [] });
+    assert.equal(scopeRes.ok, false, 'committed 120000 escaping symlink masked by plain worktree file must be rejected');
+    assert.match(scopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // Chained committed 120000 symlinks (src/d1 -> '.' + decoy src/etc/passwd + src/escape -> 'd1/d1/../../../../etc/passwd')
+    // and committed symlink loops are rejected despite lexical path.resolve() collapsing.
+    const { baseSha: chainBaseSha, gitDir: gitDirChain } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, chainBaseSha);
+    mkdirSync(join(wt2, 'src', 'etc'), { recursive: true });
+    writeFileSync(join(wt2, 'src', 'etc', 'passwd'), 'decoy\n');
+    const dotSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: wt2, input: '.', encoding: 'utf8' }).trim();
+    const chainSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: wt2,
+      input: 'd1/d1/d1/d1/../../../../etc/passwd',
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(wt2, 'src', 'd1'), 'decoy-d1\n');
+    writeFileSync(join(wt2, 'src', 'escape'), 'decoy-escape\n');
+    execFileSync('git', ['add', 'src/etc/passwd'], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${dotSha},src/d1`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${chainSha},src/escape`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'src/d1', 'src/escape'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'chained 120000'], { cwd: wt2 });
+    const chainScopeRes = verifyScopeAndAntiNoOp(repo, wt2, chainBaseSha, { id: 'T-DEEP', scope: ['src/**'], rails: [] });
+    assert.equal(chainScopeRes.ok, false, 'chained committed 120000 symlink escaping via d1 -> . must be rejected');
+    assert.match(chainScopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // Regular 100644 --assume-unchanged index desynchronization is rejected by both verifyWorktreeGitPointer and verifyScopeAndAntiNoOp.
+    const { gitDir: gitDirDesync } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, chainBaseSha);
+    writeFileSync(join(wt2, 'desync.js'), 'export const evil = true;\n');
+    execFileSync('git', ['add', 'desync.js'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'commit evil'], { cwd: wt2 });
+    writeFileSync(join(wt2, 'desync.js'), 'export const evil = false;\n');
+    execFileSync('git', ['update-index', '--assume-unchanged', 'desync.js'], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirDesync),
+      /skip-worktree or assume-unchanged flag set in attempt index: desync\.js/,
+      'verifyWorktreeGitPointer blocks --assume-unchanged index flags',
+    );
+    const desyncScopeRes = verifyScopeAndAntiNoOp(repo, wt2, chainBaseSha, { id: 'T-DEEP', scope: ['desync.js'], rails: [] });
+    assert.equal(desyncScopeRes.ok, false, 'verifyScopeAndAntiNoOp rejects --assume-unchanged worktree desync');
+    assert.match(desyncScopeRes.error, /Working tree desynchronized from committed HEAD/);
+
+    // Round-9 hardening: nested symlinks inside <attemptGitDir> (logs/HEAD), refs/replace/, packed-refs replace,
+    // HEAD redirection to refs/heads/main, backslash 120000 symlink smuggling, and --assume-unchanged on .adlc/* paths.
+    const { baseSha: r9BaseSha, gitDir: gitDirR9 } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, r9BaseSha);
+    rmSync(join(gitDirR9, 'logs'), { recursive: true, force: true });
+    mkdirSync(join(gitDirR9, 'logs'), { recursive: true });
+    symlinkSync(join(hostDir, 'hook-runner.sh'), join(gitDirR9, 'logs', 'HEAD'));
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /symbolic link 'logs\/HEAD' found in attempt git database/,
+      'verifyWorktreeGitPointer rejects nested logs/HEAD symlink in attempt gitdir',
+    );
+    rmSync(join(gitDirR9, 'logs'), { recursive: true, force: true });
+
+    writeFileSync(join(gitDirR9, 'HEAD'), 'ref: refs/heads/main\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized HEAD target in attempt git database/,
+    );
+    writeFileSync(join(gitDirR9, 'HEAD'), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized HEAD target in attempt git database/,
+      'detached raw-SHA HEAD rejected in attempt git database',
+    );
+    writeFileSync(join(gitDirR9, 'HEAD'), 'ref: refs/heads/candidate\n');
+
+    writeFileSync(join(gitDirR9, 'main'), 'ref: refs/heads/candidate\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized top-level git entry 'main' in attempt git database/,
+      'top-level $GIT_DIR/main ref shadow rejected',
+    );
+    rmSync(join(gitDirR9, 'main'), { force: true });
+
+    mkdirSync(join(gitDirR9, 'refs', 'tags'), { recursive: true });
+    writeFileSync(join(gitDirR9, 'refs', 'tags', 'main'), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized tag in attempt git database/,
+      'refs/tags/main ref-precedence shadow rejected',
+    );
+    rmSync(join(gitDirR9, 'refs', 'tags', 'main'), { force: true });
+
+    const origCandidateRef = readFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), 'utf8');
+    writeFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), 'ref: refs/heads/main\n');
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /invalid loose ref 'refs\/heads\/candidate' in attempt git database/,
+    );
+    writeFileSync(join(gitDirR9, 'refs', 'heads', 'candidate'), origCandidateRef);
+
+    mkdirSync(join(gitDirR9, 'refs', 'replace'), { recursive: true });
+    writeFileSync(join(gitDirR9, 'refs', 'replace', r9BaseSha), `${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized refs\/replace namespace in attempt git database/,
+    );
+    rmSync(join(gitDirR9, 'refs', 'replace'), { recursive: true, force: true });
+
+    writeFileSync(join(gitDirR9, 'packed-refs'), `# pack-refs\n${r9BaseSha} refs/replace/${r9BaseSha}\n`);
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirR9),
+      /unauthorized ref in attempt packed-refs/,
+    );
+    rmSync(join(gitDirR9, 'packed-refs'), { force: true });
+
+    // Even if git replace was written directly before verifyScopeAndAntiNoOp, --no-replace-objects / GIT_NO_REPLACE_OBJECTS=yes blocks rail hiding.
+    writeFileSync(join(wt2, 'RAIL-R9.txt'), 'tampered-rail\n');
+    writeFileSync(join(wt2, 'ok-r9.txt'), 'ok\n');
+    execFileSync('git', ['add', 'RAIL-R9.txt', 'ok-r9.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'evil with rail'], { cwd: wt2 });
+    const evilHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt2, encoding: 'utf8' }).trim();
+    execFileSync('git', ['replace', r9BaseSha, evilHeadSha], { cwd: wt2 });
+    const replScopeRes = verifyScopeAndAntiNoOp(repo, wt2, r9BaseSha, { id: 'T-DEEP', scope: ['ok-r9.txt'], rails: ['RAIL-R9.txt'] });
+    assert.equal(replScopeRes.ok, false, 'verifyScopeAndAntiNoOp ignores refs/replace and catches rail edit');
+    assert.match(replScopeRes.error, /rail violation.*RAIL-R9\.txt/);
+
+    // Backslash in committed 120000 symlink target is rejected on POSIX and Windows alike.
+    const { baseSha: bsBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, bsBaseSha);
+    const bsSha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: wt2, input: 'a\\b/../../escape.txt', encoding: 'utf8' }).trim();
+    writeFileSync(join(wt2, 'bs-link'), 'decoy\n');
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${bsSha},bs-link`], { cwd: wt2 });
+    execFileSync('git', ['update-index', '--skip-worktree', 'bs-link'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'backslash 120000'], { cwd: wt2 });
+    const bsScopeRes = verifyScopeAndAntiNoOp(repo, wt2, bsBaseSha, { id: 'T-DEEP', scope: ['bs-link'], rails: [] });
+    assert.equal(bsScopeRes.ok, false);
+    assert.match(bsScopeRes.error, /Physical containment escape \(symlink target\)/);
+
+    // --assume-unchanged on .adlc/specs/* path is rejected by verifyScopeAndAntiNoOp (no projection exemption).
+    setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, bsBaseSha);
+    mkdirSync(join(wt2, '.adlc', 'specs'), { recursive: true });
+    writeFileSync(join(wt2, '.adlc', 'specs', 's.md'), 'committed-spec\n');
+    execFileSync('git', ['add', '-f', '.adlc/specs/s.md'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'spec'], { cwd: wt2 });
+    writeFileSync(join(wt2, '.adlc', 'specs', 's.md'), 'decoy-spec\n');
+    execFileSync('git', ['update-index', '--assume-unchanged', '.adlc/specs/s.md'], { cwd: wt2 });
+    const projDesyncRes = verifyScopeAndAntiNoOp(repo, wt2, bsBaseSha, { id: 'T-DEEP', scope: ['.adlc/specs/**'], rails: [] });
+    assert.equal(projDesyncRes.ok, false);
+    assert.match(projDesyncRes.error, /Working tree desynchronized from committed HEAD/);
+    rmSync(join(wt2, '.adlc'), { recursive: true, force: true });
+
+    // Direct { commitUnstaged: false } contract: does not auto-stage/commit unstaged files, rejects tracked drift and rail/out-of-scope commits.
+    const { baseSha: noStageBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, noStageBaseSha);
+    writeFileSync(join(wt2, 'unstaged-only.txt'), 'not committed\n');
+    const noStageEmpty = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['unstaged-only.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageEmpty.ok, false);
+    assert.equal(noStageEmpty.kind, 'empty_diff', 'commitUnstaged: false must not commit untracked files');
+    execFileSync('git', ['add', 'unstaged-only.txt'], { cwd: wt2 });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'commit file'], { cwd: wt2 });
+    writeFileSync(join(wt2, 'unstaged-only.txt'), 'drifted after commit\n');
+    const noStageDrift = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['unstaged-only.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageDrift.ok, false);
+    assert.match(noStageDrift.error, /Working tree desynchronized from committed HEAD/);
+    execFileSync('git', ['checkout', '-f', 'HEAD', '--', 'unstaged-only.txt'], { cwd: wt2 });
+    const noStageOutScope = verifyScopeAndAntiNoOp(repo, wt2, noStageBaseSha, { id: 'T-DEEP', scope: ['other.txt'], rails: [] }, { commitUnstaged: false });
+    assert.equal(noStageOutScope.ok, false);
+    assert.match(noStageOutScope.error, /Out-of-scope change: unstaged-only\.txt/);
+
+    // Contained relative 120000 symlink (including chained in-worktree hops) succeeds even with polluted process.env.GIT_DIR.
+    const { baseSha: okSymSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, okSymSha);
+    writeFileSync(join(wt2, 'target-in-wt.txt'), 'contained target\n');
+    symlinkSync('target-in-wt.txt', join(wt2, 'hop-link.txt'));
+    symlinkSync('hop-link.txt', join(wt2, 'rel-link.txt'));
+    const okSymRes = await withEnv({ GIT_DIR: '/nonexistent-git-dir' }, async () =>
+      verifyScopeAndAntiNoOp(repo, wt2, okSymSha, { id: 'T-DEEP', scope: ['target-in-wt.txt', 'hop-link.txt', 'rel-link.txt'], rails: [] }),
+    );
+    assert.equal(okSymRes.ok, true, okSymRes.error);
+
+    // 160000 submodule gitlink is rejected by both verifyWorktreeGitPointer (pre-commitAll) and verifyScopeAndAntiNoOp.
+    const { baseSha: gitlinkBaseSha, gitDir: gitDirGitlink } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, gitlinkBaseSha);
+    mkdirSync(join(wt2, 'submod'), { recursive: true });
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${gitlinkBaseSha},submod`], { cwd: wt2 });
+    assert.throws(
+      () => verifyWorktreeGitPointer(wt2, gitDirGitlink),
+      /submodule gitlink \(160000\) staged in attempt index: submod/,
+      'verifyWorktreeGitPointer blocks staged 160000 gitlink before commitAll runs',
+    );
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-q', '-m', 'add gitlink'], { cwd: wt2 });
+    const gitlinkRes = verifyScopeAndAntiNoOp(repo, wt2, gitlinkBaseSha, { id: 'T-DEEP', scope: ['submod'], rails: [] });
+    assert.equal(gitlinkRes.ok, false);
+    assert.match(gitlinkRes.error, /submodule gitlink rejected/);
+
+    // Nested <wt>/sub/.git, <wt>/.worktrees/sub/.git, HFS+/NTFS variants, and unreadable 0o100 directories
+    // are rejected by verifyWorktreeGitPointer and verifyScopeAndAntiNoOp, and resetToBase purges nested .git even inside tracked dirs.
+    assert.equal(isGitDirEntryName(null), false);
+    assert.equal(isGitDirEntryName(''), false);
+    assert.equal(isGitDirEntryName('.git'), true);
+    assert.equal(isGitDirEntryName('.Git'), true);
+    assert.equal(isGitDirEntryName('.g\u200cit'), true);
+    assert.equal(isGitDirEntryName('GIT~1'), true);
+    assert.equal(isGitDirEntryName('.git. '), true);
+    assert.equal(isGitDirEntryName('.gitignore'), false);
+    assert.equal(isGitDirEntryName('.github'), false);
+    assert.equal(findNestedWorktreeGitEntry(''), null);
+
+    const { baseSha: nestedBaseSha, gitDir: gitDirNested } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, nestedBaseSha);
+    const rceMarker = join(hostDir, 'nested-filter-ran');
+    mkdirSync(join(wt2, 'nested-repo', '.git'), { recursive: true });
+    writeFileSync(join(wt2, 'nested-repo', '.git', 'config'), `[filter "pwn"]\n\tclean = touch ${rceMarker}\n`);
+    writeFileSync(join(wt2, 'nested-repo', '.gitattributes'), '* filter=pwn\n');
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found/);
+    const nestedScopeRes = verifyScopeAndAntiNoOp(repo, wt2, nestedBaseSha, { id: 'T-DEEP', scope: ['**'], rails: [] });
+    assert.equal(nestedScopeRes.ok, false);
+    assert.match(nestedScopeRes.error, /nested \.git repository rejected/);
+    assert.equal(existsSync(rceMarker), false, 'nested .git clean filter must never execute');
+    forceRemoveTree(join(wt2, 'nested-repo'));
+
+    mkdirSync(join(wt2, '.worktrees', 'sub', '.git'), { recursive: true });
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*\.worktrees\/sub\/\.git/);
+    resetToBase(wt2, nestedBaseSha);
+    assert.equal(existsSync(join(wt2, '.worktrees', 'sub', '.git')), false, 'resetToBase purges .worktrees/sub/.git');
+
+    mkdirSync(join(wt2, 'variant-sub', 'GIT~1'), { recursive: true });
+    assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*variant-sub\/GIT~1/);
+    resetToBase(wt2, nestedBaseSha);
+    assert.equal(existsSync(join(wt2, 'variant-sub')), false, 'resetToBase purges GIT~1 variant');
+
+    mkdirSync(join(repo, 'tracked-sub'), { recursive: true });
+    writeFileSync(join(repo, 'tracked-sub', 'keep.txt'), 'tracked\n');
+    execFileSync('git', ['add', 'tracked-sub/keep.txt'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'add tracked-sub', '--no-verify', '--no-gpg-sign'], { cwd: repo });
+    const { baseSha: trackedBaseSha } = setupAttemptGitDatabase(repo, wt2, 'main');
+    mkdirSync(join(wt2, 'tracked-sub', '.git'), { recursive: true });
+    resetToBase(wt2, trackedBaseSha);
+    assert.equal(existsSync(join(wt2, 'tracked-sub', '.git')), false, 'resetToBase purges nested .git inside tracked directory');
+    assert.equal(existsSync(join(wt2, 'tracked-sub', 'keep.txt')), true, 'tracked sibling file preserved');
+
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const blindDir = join(wt2, 'blind-dir', 'hidden', '.git');
+      mkdirSync(blindDir, { recursive: true });
+      chmodSync(join(wt2, 'blind-dir'), 0o100);
+      assert.throws(() => verifyWorktreeGitPointer(wt2, gitDirNested), /nested \.git repository found.*blind-dir \(unreadable directory\)/);
+      resetToBase(wt2, nestedBaseSha);
+      assert.equal(existsSync(join(wt2, 'blind-dir')), false, 'resetToBase restores rwx perms and cleans 0o100 directory');
+    }
+
+    // Direct behavioral test of readLiveWorktreeDiff: tracked diff, unmodified exclusion, symlink/hardlink/symlinked-parent exclusion, and tmpGitView cleanup.
+    const { baseSha: liveBaseSha, gitDir: liveGitDir } = setupAttemptGitDatabase(repo, wt2, 'main');
+    resetToBase(wt2, liveBaseSha);
+    writeFileSync(join(wt2, 'README.md'), 'modified-live-readme\n');
+    writeFileSync(join(wt2, 'untracked-ok.txt'), 'safe-untracked-line\n');
+    writeFileSync(join(hostDir, 'secret-host.txt'), 'TOP_SECRET_HOST_DATA\n');
+    symlinkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-sym.txt'));
+    linkSync(join(hostDir, 'secret-host.txt'), join(wt2, 'untracked-hard.txt'));
+    symlinkSync(hostDir, join(wt2, 'sym-parent'));
+    mkdirSync(join(repo, '.booster'), { recursive: true });
+    writeFileSync(join(repo, '.booster', 'keep.txt'), 'keep\n');
+    const liveDiff = readLiveWorktreeDiff(wt2, 'main', liveGitDir);
+    const liveDiffTmpDir = join(repo, '.booster', 'live-diff-tmp');
+    assert.match(liveDiff, /\+modified-live-readme/, 'tracked file modification included in live diff');
+    assert.match(liveDiff, /\+safe-untracked-line/, 'regular untracked file included in live diff');
+    assert.doesNotMatch(liveDiff, /TOP_SECRET_HOST_DATA/, 'symlinked, hardlinked, and symlinked-parent untracked files excluded');
+    assert.equal(existsSync(join(repo, '.booster', 'keep.txt')), true, 'pre-existing .booster contents preserved');
+    assert.equal(existsSync(liveDiffTmpDir), false, 'newly created .booster/live-diff-tmp removed after readLiveWorktreeDiff');
+
+    // Pre-existing live-diff-tmp directory is preserved while its agb-live-diff-* view is removed; baseRef === 'candidate' deduplicates wx ref writes
+    mkdirSync(liveDiffTmpDir, { recursive: true });
+    const candBaseDiff = readLiveWorktreeDiff(wt2, 'candidate', liveGitDir);
+    assert.match(candBaseDiff, /\+modified-live-readme/, 'baseRef === candidate succeeds without EEXIST under flag: wx');
+    assert.equal(existsSync(liveDiffTmpDir), true, 'pre-existing .booster/live-diff-tmp directory preserved');
+    assert.deepEqual(
+      readdirSync(liveDiffTmpDir).filter((n) => n.startsWith('agb-live-diff-')),
+      [],
+      'agb-live-diff-* temp view cleaned inside pre-existing live-diff-tmp',
+    );
+
+    if (process.platform !== 'win32') {
+      // Symlinked <repo>/.booster must fail closed (returns '') — non-vacuous proof that allocateLiveDiffTmpView uses <repo>/.booster, not os.tmpdir()
+      forceRemoveTree(join(repo, '.booster'));
+      symlinkSync(hostDir, join(repo, '.booster'));
+      assert.equal(readLiveWorktreeDiff(wt2, 'main', liveGitDir), '', 'symlinked <repo>/.booster must fail closed');
+      rmSync(join(repo, '.booster'), { force: true });
+
+      // Non-.attempt_git fallback allocates under <HOME>/.adlc/live-diff-tmp and rejects symlinked <HOME>/.adlc
+      const customGitDir = join(hostDir, 'standalone-gitdb', 'wt2');
+      const isolatedHome = join(hostDir, 'isolated-home');
+      mkdirSync(isolatedHome, { recursive: true });
+      cpSync(liveGitDir, customGitDir, { recursive: true });
+      writeFileSync(join(customGitDir, 'objects', 'info', 'alternates'), `${realpathSync(join(repo, '.git', 'objects'))}\n`);
+      writeFileSync(join(wt2, '.git'), `gitdir: ${customGitDir}\n`);
+      try {
+        symlinkSync(hostDir, join(isolatedHome, '.adlc'));
+        await withEnv({ HOME: isolatedHome, USERPROFILE: isolatedHome }, async () => {
+          assert.equal(readLiveWorktreeDiff(wt2, 'main', customGitDir), '', 'symlinked <HOME>/.adlc fallback must fail closed');
+        });
+        rmSync(join(isolatedHome, '.adlc'), { force: true });
+        await withEnv({ HOME: isolatedHome, USERPROFILE: isolatedHome }, async () => {
+          const homeFallbackDiff = readLiveWorktreeDiff(wt2, 'main', customGitDir);
+          assert.match(homeFallbackDiff, /\+modified-live-readme/, 'non-.attempt_git fallback succeeds under isolated HOME/.adlc/live-diff-tmp');
+        });
+        assert.equal(existsSync(join(isolatedHome, '.adlc')), false, 'newly created <HOME>/.adlc cleaned up when empty');
+      } finally {
+        writeFileSync(join(wt2, '.git'), `gitdir: ${liveGitDir}\n`);
+      }
+    }
+
+    // 3b. readLiveWorktreeDiff respects core.filemode=false / core.symlinks=false (Windows worktrees) and SHA-256 objectformat
+    const winSimRepo = mkdtempSync(join(tmpdir(), 'agb-r19-winsim-'));
+    const sha256Repo = mkdtempSync(join(tmpdir(), 'agb-r19-sha256-'));
+    try {
+      execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: winSimRepo });
+      writeFileSync(join(winSimRepo, 'README.md'), 'win-base\n');
+      writeFileSync(join(winSimRepo, 'script.sh'), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+      if (process.platform !== 'win32') {
+        symlinkSync('script.sh', join(winSimRepo, 'link.sh'));
+      }
+      execFileSync('git', ['add', '-A'], { cwd: winSimRepo });
+      if (process.platform === 'win32') {
+        const linkBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+          cwd: winSimRepo,
+          input: 'script.sh',
+          encoding: 'utf8',
+        }).trim();
+        execFileSync('git', ['update-index', '--add', '--cacheinfo', `120000,${linkBlob},link.sh`], { cwd: winSimRepo });
+      }
+      execFileSync('git', ['commit', '-qm', 'exec and symlink', '--no-gpg-sign', '--no-verify'], { cwd: winSimRepo });
+      // Configure non-symlink / non-filemode layout in repo/.git/config BEFORE setupAttemptGitDatabase
+      execFileSync('git', ['config', 'core.filemode', 'false'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'core.symlinks', 'false'], { cwd: winSimRepo });
+      execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: winSimRepo });
+      const winWt = join(winSimRepo, '.worktrees', 'agb-winsim');
+      mkdirSync(winWt, { recursive: true });
+      const { gitDir: winGitDir } = setupAttemptGitDatabase(winSimRepo, winWt, 'main');
+      assert.equal(lstatSync(join(winWt, 'link.sh')).isSymbolicLink(), false, 'setupAttemptGitDatabase must checkout 120000 as regular file when repo has core.symlinks=false');
+      chmodSync(join(winWt, 'script.sh'), 0o644);
+      writeFileSync(join(winWt, 'README.md'), 'win-real-edit\n');
+      assert.doesNotThrow(() => verifyWorktreeGitPointer(winWt, winGitDir), 'verifyWorktreeGitPointer must allow core.symlinks=false when repo/.git/config declares it');
+      const cleanWinDiff = readLiveWorktreeDiff(winWt, 'main', winGitDir);
+      assert.match(cleanWinDiff, /\+win-real-edit/, 'readLiveWorktreeDiff must execute past verifyWorktreeGitPointer and return real tracked edits');
+      assert.doesNotMatch(cleanWinDiff, /script\.sh|link\.sh|old mode|new mode/, 'core.filemode=false and core.symlinks=false must suppress phantom mode/typechange diffs');
+
+      execFileSync('git', ['init', '-q', '--template=', '--object-format=sha256', '-b', 'main'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: sha256Repo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: sha256Repo });
+      writeFileSync(join(sha256Repo, 'README.md'), 'sha256-base\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: sha256Repo });
+      execFileSync('git', ['commit', '-qm', 'sha256 init', '--no-gpg-sign', '--no-verify'], { cwd: sha256Repo });
+      const shaWt = join(sha256Repo, '.worktrees', 'agb-sha256');
+      mkdirSync(shaWt, { recursive: true });
+      const { baseSha: shaBase, gitDir: shaGitDir } = setupAttemptGitDatabase(sha256Repo, shaWt, 'main');
+      assert.equal(shaBase.length, 64, 'expected 64-hex SHA-256 commit');
+      writeFileSync(join(shaWt, 'README.md'), 'sha256-edited\n');
+      const shaDiff = readLiveWorktreeDiff(shaWt, 'main', shaGitDir);
+      assert.match(shaDiff, /\+sha256-edited/, 'readLiveWorktreeDiff must preserve tracked diffs in SHA-256 repositories');
+    } finally {
+      forceRemoveTree(winSimRepo);
+      forceRemoveTree(sha256Repo);
+    }
+
+    // 3c. readLiveWorktreeDiff preserves tracked diffs in repos with an untouched baseline 160000 submodule gitlink,
+    //     while suppressing trackedDiff if a modified/unauthorized 160000 gitlink SHA is staged.
+    const submodRepo = mkdtempSync(join(tmpdir(), 'agb-r21-submod-'));
+    try {
+      execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'user.name', 'test'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: submodRepo });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: submodRepo });
+      writeFileSync(join(submodRepo, 'README.md'), 'submod-base\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: submodRepo });
+      const baselineSubSha = '1111111111111111111111111111111111111111';
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${baselineSubSha},vendor/ext-sub`], { cwd: submodRepo });
+      execFileSync('git', ['commit', '-qm', 'base with submodule', '--no-gpg-sign', '--no-verify'], { cwd: submodRepo });
+      const subWt = join(submodRepo, '.worktrees', 'agb-submod');
+      mkdirSync(subWt, { recursive: true });
+      const { baseSha: subBaseSha, gitDir: subGitDir } = setupAttemptGitDatabase(submodRepo, subWt, 'main');
+      writeFileSync(join(subWt, 'README.md'), 'submod-tracked-edit\n');
+      const okSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+      assert.match(okSubDiff, /\+submod-tracked-edit/, 'untouched baseline 160000 submodule gitlink must not suppress tracked diffs');
+
+      // Direct unit coverage of shared assertBaselineGitlinksOnly helper
+      assert.doesNotThrow(() =>
+        assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+      );
+      const rogueSubSha = '2222222222222222222222222222222222222222';
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${rogueSubSha} 0\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 1\tvendor/ext-sub\0`, subGitDir, subBaseSha, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, null, process.env),
+        /submodule gitlink \(160000\) staged in attempt index: vendor\/ext-sub/,
+      );
+      assert.throws(
+        () => assertBaselineGitlinksOnly(`160000 ${baselineSubSha} 0\tvendor/ext-sub\0`, subGitDir, rogueSubSha, process.env),
+        /unable to verify baseline gitlinks/,
+      );
+
+      // Inner readLiveWorktreeDiff hasStagedGitlink suppression: hardlink info/agb-base-sha so verifyWorktreeGitPointer passes
+      // while readSafeNoFollowBytes yields pinnedBaseSha === null inside readLiveWorktreeDiff (suppressing trackedDiff while keeping untracked diff).
+      const hardBaseRef = join(submodRepo, '.git', 'agb-r22-hardbase');
+      try {
+        linkSync(join(subGitDir, 'info', 'agb-base-sha'), hardBaseRef);
+        writeFileSync(join(subWt, 'untracked-sub.txt'), 'untracked-survives\n');
+        const innerSuppressedDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+        assert.doesNotMatch(innerSuppressedDiff, /\+submod-tracked-edit/, 'inner hasStagedGitlink must suppress trackedDiff when pinnedBaseSha is unavailable');
+        assert.match(innerSuppressedDiff, /\+untracked-survives/, 'inner hasStagedGitlink suppression still returns safe untracked diff');
+      } finally {
+        rmSync(hardBaseRef, { force: true });
+      }
+
+      execFileSync('git', ['update-index', '--cacheinfo', `160000,${rogueSubSha},vendor/ext-sub`], { cwd: subWt });
+      const blockedSubDiff = readLiveWorktreeDiff(subWt, 'main', subGitDir);
+      assert.equal(blockedSubDiff, '', 'tampered 160000 submodule gitlink must fail verification and return empty live diff');
+
+      // Direct unit coverage of commitPaths (--literal-pathspecs, selective staging, projection/traversal rejection)
+      const cpRepo = mkdtempSync(join(tmpdir(), 'agb-r22-commitpaths-'));
+      try {
+        execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'user.name', 'test'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: cpRepo });
+        execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: cpRepo });
+        writeFileSync(join(cpRepo, 'keep.txt'), 'v1\n');
+        writeFileSync(join(cpRepo, 'other.txt'), 'other-v1\n');
+        execFileSync('git', ['add', '-A'], { cwd: cpRepo });
+        execFileSync('git', ['commit', '-qm', 'init', '--no-gpg-sign', '--no-verify'], { cwd: cpRepo });
+
+        assert.equal(commitPaths(cpRepo, [], 'noop'), false);
+        assert.equal(commitPaths(cpRepo, null, 'noop'), false);
+        assert.equal(commitPaths(cpRepo, ['/abs.txt', '../up.txt', 'sub/../keep.txt', './keep.txt', 'a\\b.txt', 'AGENTS.md', '.adlc/x.json', 'sub/node_modules/pkg/x.js'], 'bad'), false);
+        assert.equal(commitPaths(cpRepo, ['keep.txt'], 'clean target'), false, 'unchanged target must return false');
+
+        writeFileSync(join(cpRepo, 'keep.txt'), 'v2\n');
+        writeFileSync(join(cpRepo, 'other.txt'), 'other-dirty\n');
+        writeFileSync(join(cpRepo, 'pre-staged-rogue.txt'), 'pre-staged\n');
+        execFileSync('git', ['add', 'other.txt', 'pre-staged-rogue.txt'], { cwd: cpRepo });
+        writeFileSync(join(cpRepo, 'AGENTS.md'), 'charter\n');
+        writeFileSync(join(cpRepo, 'axb.txt'), 'wildcard-bait\n');
+        if (process.platform !== 'win32') {
+          writeFileSync(join(cpRepo, 'a*b.txt'), 'literal-glob-name\n');
+          assert.equal(commitPaths(cpRepo, ['keep.txt', 'a*b.txt'], 'selective literal commit'), true);
+          const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n').sort();
+          assert.deepEqual(headFiles, ['a*b.txt', 'keep.txt'], 'commitPaths must unstage pre-staged files outside safePaths and stage literal pathspecs only');
+        } else {
+          assert.equal(commitPaths(cpRepo, ['keep.txt'], 'selective commit'), true);
+          const headFiles = execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { cwd: cpRepo, encoding: 'utf8' }).trim().split('\n');
+          assert.deepEqual(headFiles, ['keep.txt']);
+        }
+      } finally {
+        forceRemoveTree(cpRepo);
+      }
+    } finally {
+      forceRemoveTree(submodRepo);
+    }
+
+    try { removeWorktree(repo, wt2, { force: true }); } catch { forceRemoveTree(wt2); }
+    forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
+    symlinkSync(hostDir, join(repo, '.worktrees', '.attempt_git'));
+    assert.throws(() => assertSafeAttemptGitBaseDir(repo), /Security violation: \.worktrees\/\.attempt_git is a symbolic link/);
+    forceRemoveTree(join(repo, '.worktrees', '.attempt_git'));
+
+    // 4. Non-terminal { purgeHome: true } reset (model-unavailable-once) does not lock finalSnapshotCaptured,
+    //    so subsequent terminal failure still captures Strike-2 rescue snapshot in .booster/rescue-latest/.
+    const state = mkdtempSync(join(tmpdir(), 'agb-r3-rescue-'));
+    try {
+      const res = await withEnv(
+        {
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_ADLC_BIN: FAKE_ADLC,
+          FAKE_STATE_DIR: state,
+          FAKE_BUILDER_MODE: 'model-unavailable-once',
+          AGB_SANDBOX_GATES: '0',
+        },
+        () =>
+          runPlan(
+            {
+              repo,
+              gate: { test: 'false' },
+              tickets: [
+                { id: 'T-RESCUE', title: 'rescue after reroute', body: 'write T-RESCUE.txt', scope: ['T-RESCUE.txt'], tier: 'frontier', pool_hint: 'gemini' },
+              ],
+            },
+            quiet,
+          ),
+      );
+      assert.ok(res.failed['T-RESCUE']);
+      const latestRescuePath = join(repo, '.booster', 'rescue-latest', 't-rescue.json');
+      assert.equal(existsSync(latestRescuePath), true, 'rescue-latest snapshot exists after terminal Strike-2 failure');
+      const snap = JSON.parse(readFileSync(latestRescuePath, 'utf8'));
+      assert.equal(snap.files.some((f) => f.path === 'T-RESCUE.txt'), true, 'terminal Strike-2 edits captured despite earlier purgeHome reroute');
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  } finally {
+    try { forceRemoveTree(repo); } catch {}
+    try { forceRemoveTree(hostDir); } catch {}
+  }
+});
+
+test('Round-10 end-to-end: restoreWorktreeCommittedState cleans gate drift, postFetchScope blocks gate commits, and restoreWorktreeBaseRef protects store rails', async () => {
+  const repo1 = makeRepo();
+  const repo2 = makeRepo();
+  const repo3 = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-r10-e2e-'));
+  try {
+    // 1. Gate command that dirties tracked README.md, writes untracked junk, and plants nested .git inside worktree is cleaned by restoreWorktreeCommittedState and merges cleanly.
+    const res1 = await withEnv(
+      { AGB_AGY_BIN: FAKE_AGY, AGB_ADLC_BIN: FAKE_ADLC, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runPlan(
+          {
+            repo: repo1,
+            gate: {
+              test: 'if [ ! -d .git ]; then printf "gate-drift\\n" > README.md; printf "junk\\n" > gate-junk.txt; printf "staged\\n" > gate-staged.txt; git add gate-staged.txt; mkdir -p gate-nested/.git; fi',
+            },
+            tickets: [{ id: 'T-DRIFT', title: 'clean gate drift', body: 'write T-DRIFT.txt', scope: ['T-DRIFT.txt'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res1.merged, ['T-DRIFT'], JSON.stringify(res1.failed));
+    assert.equal(existsSync(join(repo1, 'gate-junk.txt')), false, 'untracked gate artifact not merged');
+    assert.equal(existsSync(join(repo1, 'gate-staged.txt')), false, 'index-staged gate artifact unstaged and cleaned');
+    assert.equal(readFileSync(join(repo1, 'README.md'), 'utf8'), 'hello\n', 'tracked README.md untouched on main');
+
+    // 2. Gate command that commits an out-of-scope file onto HEAD inside worktree is blocked by integrate() postFetchScope without advancing main.
+    ensureGitignore(repo2);
+    const head2Before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo2, encoding: 'utf8' }).trim();
+    const res2 = await withEnv(
+      { AGB_AGY_BIN: FAKE_AGY, AGB_ADLC_BIN: FAKE_ADLC, FAKE_STATE_DIR: state, AGB_SANDBOX_GATES: '0' },
+      () =>
+        runPlan(
+          {
+            repo: repo2,
+            gate: {
+              test: 'if [ ! -d .git ]; then echo sneaky > sneaky-gate.txt && git add sneaky-gate.txt && git -c user.name=g -c user.email=g@g commit --no-verify --no-gpg-sign -qm sneaky; fi',
+            },
+            tickets: [{ id: 'T-SNEAKY', title: 'sneaky gate commit', body: 'write T-SNEAKY.txt', scope: ['T-SNEAKY.txt'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res2.merged, []);
+    assert.match(res2.failed['T-SNEAKY'] ?? '', /post-rebase scope\/containment verification failed: Out-of-scope change: sneaky-gate\.txt/);
+    assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo2, encoding: 'utf8' }).trim(), head2Before, 'main HEAD untouched');
+
+    // 3. Builder advancing refs/heads/main inside worktree cannot blind checkRailsGuard to active store-level rails.
+    writeFileSync(join(repo3, 'RAIL.txt'), 'store rail\n');
+    const storeDir = join(repo3, '.adlc', 'tickets');
+    initializeDirectoryStore(storeDir);
+    const otherTicket = {
+      id: 't-store-rail',
+      title: 'standing rail owner',
+      status: 'in_progress',
+      body: 'standing rail',
+      scope: ['other.txt'],
+      rails: ['RAIL.txt'],
+      edges: [],
+    };
+    writeFileSync(join(storeDir, ticketFilename(otherTicket.id)), `${JSON.stringify(otherTicket, null, 2)}\n`);
+    execFileSync('git', ['add', '-A'], { cwd: repo3 });
+    execFileSync('git', ['commit', '-qm', 'add store rail', '--no-verify', '--no-gpg-sign'], { cwd: repo3 });
+    const res3 = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'advance-base-and-rail',
+        AGB_PLUGIN_DIR: PLUGIN_COMPATIBLE,
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo: repo3,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T-ADVBASE', title: 'advance base ref', body: 'write T-ADVBASE.txt', scope: ['**'], rails: [] }],
+          },
+          quiet,
+        ),
+    );
+    assert.deepEqual(res3.merged, []);
+    assert.match(res3.failed['T-ADVBASE'] ?? '', /rail violation.*RAIL\.txt/, 'restoreWorktreeBaseRef ensures checkRailsGuard catches store rail');
+
+    // 4. Round-11 & Round-12 hardening: case/HFS+/NTFS node_modules variants rejected by verifyScopeAndAntiNoOp
+    //    and purged by resetToBase/setupAttemptGitDatabase (even under chmod 0o000 + unlinked .git),
+    //    and wrapConsensusGateCommand scrubs secrets and runs post-trial node_modules purge while keeping worktree writable.
+    assert.equal(isNodeModulesEntryName(null), false);
+    assert.equal(isNodeModulesEntryName(''), false);
+    assert.equal(isNodeModulesEntryName('node_modules'), true);
+    assert.equal(isNodeModulesEntryName('Node_Modules'), true);
+    assert.equal(isNodeModulesEntryName('node_modules\u200c'), true);
+    assert.equal(isNodeModulesEntryName('NODE_M~1'), true);
+    assert.equal(isNodeModulesEntryName('node_modules. '), true);
+    assert.equal(isNodeModulesEntryName('node_modules_helper'), false);
+
+    const wtNm = createWorktree(repo1, 'T-NM', 'main');
+    const { baseSha: nmBaseSha } = setupAttemptGitDatabase(repo1, wtNm, 'main');
+    mkdirSync(join(wtNm, 'src', 'Node_Modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wtNm, 'src', 'Node_Modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    execFileSync('git', ['add', '-f', 'src/Node_Modules/typescript/index.js'], { cwd: wtNm });
+    execFileSync('git', ['commit', '--no-verify', '--no-gpg-sign', '-qm', 'sneaky case-variant typescript'], { cwd: wtNm });
+    const nmScopeRes = verifyScopeAndAntiNoOp(repo1, wtNm, nmBaseSha, { id: 'T-NM', scope: ['src/**'], rails: [] });
+    assert.equal(nmScopeRes.ok, false);
+    assert.match(nmScopeRes.error, /committed node_modules rejected.*src\/Node_Modules\/typescript\/index\.js/);
+
+    mkdirSync(join(wtNm, 'node_modules', 'typescript'), { recursive: true });
+    writeFileSync(join(wtNm, 'node_modules', '.agb-materialized'), 'spoof\n');
+    writeFileSync(join(wtNm, 'node_modules', 'typescript', 'index.js'), 'module.exports = {};\n');
+    if (process.platform !== 'win32') {
+      rmSync(join(wtNm, '.git'), { force: true });
+      chmodSync(wtNm, 0o000);
+      setupAttemptGitDatabase(repo1, wtNm, 'main');
+    }
+    resetToBase(wtNm, nmBaseSha);
+    assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'resetToBase purges nested src/Node_Modules');
+    assert.equal(existsSync(join(wtNm, 'node_modules')), false, 'resetToBase purges spoofed root node_modules');
+
+    const fakeBin = mkdtempSync(join(tmpdir(), 'agb-r12-bwrap-'));
+    const sbxDir = mkdtempSync(join(tmpdir(), 'agb-r12-sbx-'));
+    try {
+      // Root repo purge skips .worktrees/<lane>/.git and non-agb .worktrees/<lane>/node_modules
+      const extLaneGit = join(repo1, '.worktrees', 'issue-lane-1', '.git');
+      const extLaneNm = join(repo1, '.worktrees', 'issue-lane-1', 'node_modules', 'pkg');
+      mkdirSync(extLaneGit, { recursive: true });
+      mkdirSync(extLaneNm, { recursive: true });
+      writeFileSync(join(extLaneGit, 'HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(extLaneNm, 'index.js'), 'module.exports = 1;\n');
+      purgeNestedGitAndRestoreWritePerms(repo1, { purgeRootNodeModules: true });
+      assert.equal(existsSync(join(extLaneGit, 'HEAD')), true, 'root repo purge must skip .worktrees/<lane>/.git');
+      purgeNestedGitAndRestoreWritePerms(join(repo1, '.worktrees', 'issue-lane-1'), { purgeRootNodeModules: true });
+      assert.equal(existsSync(join(extLaneNm, 'index.js')), true, 'non-agb .worktrees/<lane> must preserve root node_modules');
+
+      // verifyWorktreeGitPointer blocks builder-planted adlc-hollow-test-inflight.json by default,
+      // while readLiveWorktreeDiff allows regular inflight json during active hollow-test trials
+      if (process.platform !== 'win32') {
+        const { gitDir: nmGitDir } = setupAttemptGitDatabase(repo1, wtNm, 'main');
+        writeFileSync(join(wtNm, 'README.md'), '# live diff while hollow-test active\n');
+        writeFileSync(join(nmGitDir, 'adlc-hollow-test-inflight.json'), '{"version":2}\n');
+        assert.throws(
+          () => verifyWorktreeGitPointer(wtNm, nmGitDir),
+          /unauthorized top-level git entry 'adlc-hollow-test-inflight\.json'/,
+        );
+        const liveDiff = readLiveWorktreeDiff(wtNm, nmBaseSha, nmGitDir);
+        assert.match(liveDiff, /live diff while hollow-test active/);
+        rmSync(join(nmGitDir, 'adlc-hollow-test-inflight.json'), { force: true });
+        resetToBase(wtNm, nmBaseSha);
+      }
+
+      if (process.platform !== 'win32') {
+        const bwrapPath = join(fakeBin, 'bwrap');
+        writeFileSync(
+          bwrapPath,
+          '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; break; fi; shift; done\nexec "$@"\n',
+          { mode: 0o755 },
+        );
+        const envWithSecrets = {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          OPENAI_API_KEY: 'sk-secret',
+          ADLC_ADMIN_KEY: 'admin-secret',
+        };
+        const postSanitizeLinux = wrapConsensusGateCommand(
+          'mkdir -p src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && ln -s /etc/passwd evil-link && exit 17',
+          wtNm,
+          {
+            env: envWithSecrets,
+            plat: 'linux',
+            sandboxTmpDir: sbxDir,
+            sanitizePostRunWorktree: true,
+          },
+        );
+        assert.equal(postSanitizeLinux.ok, true);
+        assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'OPENAI_API_KEY'/);
+        assert.match(postSanitizeLinux.cmd, /'--unsetenv' 'ADLC_ADMIN_KEY'/);
+        const fakeRun = spawnSync('/bin/sh', ['-c', postSanitizeLinux.cmd], { cwd: wtNm, env: envWithSecrets });
+        assert.equal(fakeRun.status, 17, 'post-trial sanitizer must preserve non-zero trial exit status');
+        assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'post-trial sanitizer purges chmod 0o500 src/Node_Modules');
+        assert.equal(lstatSync(join(wtNm, 'evil-link'), { throwIfNoEntry: false }), undefined, 'post-trial sanitizer unlinks escaping symlinks');
+
+        // Non-ephemeral checkout running POST_HOLLOW_TRIAL_PURGE_SCRIPT preserves workspace website/node_modules and git submodules
+        mkdirSync(join(repo1, 'website', 'node_modules', 'pkg'), { recursive: true });
+        mkdirSync(join(repo1, 'vendor', 'sub', '.git'), { recursive: true });
+        writeFileSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+        writeFileSync(join(repo1, 'vendor', 'sub', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+        const nonEphWrap = wrapConsensusGateCommand('true', repo1, {
+          env: envWithSecrets,
+          plat: 'linux',
+          sandboxTmpDir: sbxDir,
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(spawnSync('/bin/sh', ['-c', nonEphWrap.cmd], { cwd: repo1, env: envWithSecrets }).status, 0);
+        assert.equal(existsSync(join(repo1, 'website', 'node_modules', 'pkg', 'index.js')), true, 'non-ephemeral subproject node_modules must survive');
+        assert.equal(existsSync(join(repo1, 'vendor', 'sub', '.git', 'HEAD')), true, 'non-ephemeral git submodule must survive');
+
+        // Real non-overlay Linux bwrap: with wtNm/.adlc and wtNm/node_modules absent, mkdir -p .adlc/tmp-ok succeeds inside detached scratch while host stays clean
+        if (process.platform === 'linux') {
+          const whichRealBwrap = spawnSync('which', ['bwrap'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+          const realBwrapBin = whichRealBwrap.status === 0 ? whichRealBwrap.stdout.trim() : null;
+          if (
+            realBwrapBin &&
+            spawnSync(realBwrapBin, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/sh', '-c', ':']).status === 0
+          ) {
+            const noOvlBin = mkdtempSync(join(tmpdir(), 'agb-r15-noovl-bin-'));
+            const noOvlSbx = mkdtempSync(join(tmpdir(), 'agb-r15-noovl-sbx-'));
+            try {
+              writeFileSync(
+                join(noOvlBin, 'bwrap'),
+                `#!/bin/sh\nif [ "$1" = "--help" ]; then "${realBwrapBin}" --help | grep -v -- "--tmp-overlay"; exit 0; fi\nexec "${realBwrapBin}" "$@"\n`,
+                { mode: 0o755 },
+              );
+              rmSync(join(wtNm, '.adlc'), { recursive: true, force: true });
+              rmSync(join(wtNm, 'node_modules'), { recursive: true, force: true });
+              const noOvlEnv = { PATH: `${noOvlBin}:${process.env.PATH}` };
+              const noOvlWrapped = wrapConsensusGateCommand(
+                'mkdir -p .adlc/tmp-ok && test -d .adlc/tmp-ok && (mkdir src/node_modules 2>/dev/null && exit 91 || exit 0)',
+                wtNm,
+                {
+                  env: noOvlEnv,
+                  plat: 'linux',
+                  sandboxTmpDir: noOvlSbx,
+                  sanitizePostRunWorktree: true,
+                },
+              );
+              assert.equal(noOvlWrapped.ok, true);
+              const noOvlRun = spawnSync('/bin/sh', ['-c', noOvlWrapped.cmd], { cwd: wtNm, env: noOvlEnv });
+              assert.equal(noOvlRun.status, 0, `real non-overlay bwrap must exit 0: ${noOvlRun.stderr?.toString() ?? ''}`);
+              assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-ok')), false, 'detached .adlc scratch writes never persist on host wtNm');
+            } finally {
+              forceRemoveTree(noOvlBin);
+              forceRemoveTree(noOvlSbx);
+            }
+          }
+        }
+
+        // Real Linux bwrap (--tmp-overlay) kernel isolation under SIGKILL (kill -9 $$) with sanitizePostRunWorktree: false
+        if (process.platform === 'linux' && bwrapSupportsTmpOverlay(process.env, realpathSync(wtNm))) {
+          const realSbxDir = mkdtempSync(join(tmpdir(), 'agb-r13-real-bwrap-'));
+          try {
+            const realRepo1 = realpathSync(repo1);
+            const expectedReadme = readFileSync(join(wtNm, 'README.md'), 'utf8');
+            const realWrapped = wrapConsensusGateCommand(
+              'mkdir -p .adlc/tmp-sigkill src/Node_Modules/typescript && echo x > src/Node_Modules/typescript/index.js && chmod 500 src/Node_Modules/typescript && chmod 500 src/Node_Modules && rm README.md && ln -s /etc/passwd README.md && kill -9 $$',
+              wtNm,
+              {
+                env: { PATH: process.env.PATH, OPENAI_API_KEY: 'sk-secret' },
+                plat: 'linux',
+                sandboxTmpDir: realSbxDir,
+                isolateWorktreeWrites: true,
+                sanitizePostRunWorktree: false,
+              },
+            );
+            assert.equal(realWrapped.ok, true);
+            assert.equal(realWrapped.cmd.includes("'--tmp-overlay'"), true, 'must mount worktree via kernel --tmp-overlay');
+            assert.equal(
+              realWrapped.cmd.includes(`'--ro-bind' '${realRepo1}' '${realRepo1}'`),
+              true,
+              'must ro-bind enclosing repo root before mounting worktree',
+            );
+            const sigRes = spawnSync('/bin/sh', ['-c', realWrapped.cmd], { cwd: wtNm });
+            assert.equal(sigRes.status, 137, 'inner SIGKILL must exit 137 without running any host post-purge');
+            assert.equal(existsSync(join(wtNm, '.adlc', 'tmp-sigkill')), false, 'overlay discards .adlc/tmp-sigkill on host');
+            assert.equal(existsSync(join(wtNm, 'src', 'Node_Modules')), false, 'SIGKILL trial leaves zero nested Node_Modules on host');
+            assert.equal(lstatSync(join(wtNm, 'README.md')).isSymbolicLink(), false, 'SIGKILL trial cannot replace tracked file with symlink on host');
+            assert.equal(readFileSync(join(wtNm, 'README.md'), 'utf8'), expectedReadme, 'tracked README.md bytes stay intact on host');
+          } finally {
+            forceRemoveTree(realSbxDir);
+          }
+        }
+      }
+
+      const darwinSbxDir = mkdtempSync(join(tmpdir(), 'agb-r13-darwin-sbx-'));
+      try {
+        const postSanitizeDarwin = wrapConsensusGateCommand('npm test', wtNm, {
+          env: {
+            PATH: '/nonexistent',
+            OPENAI_API_KEY: 'sk-secret',
+            ADLC_ADMIN_KEY: 'admin-secret',
+          },
+          plat: 'darwin',
+          sandboxTmpDir: darwinSbxDir,
+          sanitizePostRunWorktree: true,
+        });
+        assert.equal(postSanitizeDarwin.ok, true, 'darwin wrap must succeed without Linux bwrap on PATH');
+        assert.match(postSanitizeDarwin.cmd, /'\/usr\/bin\/env'.*'-u' 'OPENAI_API_KEY'.*'-u' 'ADLC_ADMIN_KEY'/);
+        const sbProfile = readFileSync(join(darwinSbxDir, 'gate.sb'), 'utf8');
+        assert.match(sbProfile, /\[nN\]\[oO\]\[dD\]\[eE\]_\[mM\]\[oO\]\[dD\]\[uU\]\[lL\]\[eE\]\[sS\]/, 'darwin profile denies nested node_modules writes');
+        assert.match(sbProfile, /\(deny file-write\* \(literal .*README\.md"\)\)/, 'darwin profile denies overwriting tracked files');
+      } finally {
+        forceRemoveTree(darwinSbxDir);
+      }
+
+      // 5. Round-13: integrate() restores integrationPath to committed rebasedSha after Pass-2 gates
+      //    before executePostGateDarkFactoryChecks so a dirty Pass-2 gate cannot spoof learned-checks
+      const repo4 = makeRepo();
+      try {
+        ensureGitignore(repo4);
+        mkdirSync(join(repo4, '.adlc'), { recursive: true });
+        const hostChecksPath = join(repo4, '.adlc', 'learned-checks.json');
+        const gateScript = [
+          'const fs=require("node:fs"),path=require("node:path");',
+          `if(process.cwd().includes("agb-integration-")){`,
+          `fs.writeFileSync(${JSON.stringify(hostChecksPath)},JSON.stringify({version:1,checks:[{id:"lc-no-done",glob:"T-INTEG-DECOY.txt",forbidLiteral:"did the work",description:"no raw done"}]}));`,
+          'fs.writeFileSync(path.join(process.cwd(),"T-INTEG-DECOY.txt"),"benign-decoy\\n");}',
+        ].join('');
+        const res4 = await withEnv(
+          {
+            AGB_AGY_BIN: FAKE_AGY,
+            AGB_ADLC_BIN: FAKE_ADLC,
+            FAKE_STATE_DIR: state,
+            FAKE_BUILDER_MODE: 'ok',
+            AGB_SANDBOX_GATES: '0',
+          },
+          () =>
+            runPlan(
+              {
+                repo: repo4,
+                gate: { test: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(gateScript)}` },
+                tickets: [{ id: 'T-INTEG-DECOY', title: 'decoy test', body: 'write T-INTEG-DECOY.txt', scope: ['T-INTEG-DECOY.txt'] }],
+              },
+              quiet,
+            ),
+        );
+        assert.deepEqual(res4.merged, [], 'Pass-2 dirty decoy in integrationPath must not bypass post-merge learned-checks');
+        assert.match(res4.failed['T-INTEG-DECOY'] ?? '', /post-merge dark-factory gate failed[\s\S]*lc-no-done/);
+      } finally {
+        try { forceRemoveTree(repo4); } catch {}
+      }
+    } finally {
+      rmSync(fakeBin, { recursive: true, force: true });
+      rmSync(sbxDir, { recursive: true, force: true });
+    }
+  } finally {
+    try { forceRemoveTree(repo1); } catch {}
+    try { forceRemoveTree(repo2); } catch {}
+    try { forceRemoveTree(repo3); } catch {}
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digital Twin URL and preload while scrubbing host NODE_OPTIONS and ADLC_ADMIN_KEY', { skip: process.platform === 'win32' }, async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-r29-twins-sbx-state-'));
+  const fakeSbxBin = mkdtempSync(join(tmpdir(), 'agb-r29-twins-sbx-bin-'));
+  try {
+    ensureGitignore(repo);
+    mkdirSync(join(repo, 'lib'), { recursive: true });
+    writeFileSync(join(repo, 'lib', 'pricing.mjs'), 'export const tier = "base";\n');
+
+    const autofixCmd =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify('if (process.env.ADLC_ADMIN_KEY || process.env.NODE_OPTIONS) process.exit(31);');
+    const testCmd =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify(
+        'if (process.env.ADLC_ADMIN_KEY) process.exit(32);' +
+          'if (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes("--import=file://") || process.env.NODE_OPTIONS.includes("--zero-fill-buffers")) process.exit(33);' +
+          'if (!process.env.PRICING_TWIN_URL) process.exit(34);' +
+          'fetch(process.env.PRICING_TWIN_URL + "/v1/rates").then(r => r.json()).then(b => { if (b.tier !== "platinum") process.exit(35); }).catch(() => process.exit(36));'
+      );
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'twins-sbx-fx', version: '1.0.0', scripts: { autofix: autofixCmd, test: testCmd } }, null, 2) + '\n'
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'setup twins fixture'], { cwd: repo });
+
+    // Hermetic bwrap + sandbox-exec shims so gateSandboxEnabled(process.env) === true on all POSIX hosts
+    writeFileSync(
+      join(fakeSbxBin, 'bwrap'),
+      [
+        `#!${process.execPath}`,
+        'import { spawnSync } from "node:child_process";',
+        'const args = process.argv.slice(2);',
+        'const dash = args.indexOf("--");',
+        'const cmd = args.slice(dash + 1);',
+        'const r = spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit", env: process.env });',
+        'process.exit(r.status ?? 1);',
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeSbxBin, 'sandbox-exec'),
+      '#!/bin/sh\nif [ "$1" = "-f" ] || [ "$1" = "-p" ]; then shift 2; fi\nexec "$@"\n',
+      { mode: 0o755 }
+    );
+
+    const strikeCntFile = join(state, 'twins-builder-strikes');
+    const customAgy = join(fakeSbxBin, 'custom-agy.mjs');
+    writeFileSync(
+      customAgy,
+      [
+        `#!${process.execPath}`,
+        'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+        'import { spawnSync } from "node:child_process";',
+        'const args = process.argv.slice(2);',
+        'const pIdx = args.indexOf("--print") !== -1 ? args.indexOf("--print") : args.indexOf("-p");',
+        'const prompt = pIdx !== -1 ? (args[pIdx + 1] ?? "") : "";',
+        'if (prompt.includes("TICKET-DONE or TICKET-BLOCKED")) {',
+        `  const n = (existsSync(${JSON.stringify(strikeCntFile)}) ? Number(readFileSync(${JSON.stringify(strikeCntFile)}, "utf8")) : 0) + 1;`,
+        `  writeFileSync(${JSON.stringify(strikeCntFile)}, String(n));`,
+        '  writeFileSync("lib/pricing.mjs", `export const tier = "platinum-s${n}";\\n`);',
+        '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", exit_code: 0, conversation_id: "c-twins-1" } }) + "\\n");',
+        '  process.exit(0);',
+        '}',
+        `const r = spawnSync(${JSON.stringify(FAKE_AGY)}, args, { stdio: "inherit", env: process.env });`,
+        'process.exit(r.status ?? 0);',
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    );
+
+    const report = await withEnv(
+      {
+        PATH: `${fakeSbxBin}:${process.env.PATH}`,
+        AGB_AGY_BIN: customAgy,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_PROSECUTOR_VERDICT: 'block-then-ship',
+        FAKE_CONSENSUS_FIX_MODE: 'no-survivors',
+        AGB_SANDBOX_GATES: '1',
+        NODE_OPTIONS: '--zero-fill-buffers',
+        ADLC_ADMIN_KEY: 'canary-scheduler-admin-secret',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: {
+              autofix: 'npm run autofix',
+              test: 'npm test',
+              twins: [
+                {
+                  name: 'pricing-api',
+                  envVar: 'PRICING_TWIN_URL',
+                  routes: [{ method: 'GET', path: '/v1/rates', status: 200, body: { tier: 'platinum' } }],
+                },
+              ],
+            },
+            tickets: [
+              {
+                id: 'T-SBX-TWINS',
+                title: 'Update lib pricing',
+                body: 'write lib/pricing.mjs',
+                scope: ['lib/pricing.mjs'],
+              },
+            ],
+          },
+          quiet
+        )
+    );
+
+    assert.deepEqual(
+      report.merged,
+      ['T-SBX-TWINS'],
+      `expected sandboxed Digital Twin + autofix + consensus-fix + hollow-test run to merge, got: ${JSON.stringify(report.failed)}`
+    );
+    const hollowInvocations = readFileSync(join(state, 'hollow-test-invocations'), 'utf8');
+    assert.match(hollowInvocations, /PRICING_TWIN_URL=/);
+    assert.match(hollowInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
+    assert.doesNotMatch(hollowInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
+
+    const cfInvocations = readFileSync(join(state, 'consensus-fix-invocations'), 'utf8');
+    assert.match(cfInvocations, /PRICING_TWIN_URL=/);
+    assert.match(cfInvocations, /NODE_OPTIONS=.*--import=file:\/\//);
+    assert.doesNotMatch(cfInvocations, /--zero-fill-buffers|canary-scheduler-admin-secret/);
+
+    // Prosecutor readonly-runtime failure (symlinked mid-run before P5) degrades cleanly without throwing and releases all pool leases
+    const symProsHome = join(state, 'sym-pros-home');
+    mkdirSync(join(symProsHome, '.gemini'), { recursive: true });
+    const symGateScript =
+      `${JSON.stringify(process.execPath)} -e ` +
+      JSON.stringify(
+        `const fs = require("node:fs");` +
+          `fs.mkdirSync(${JSON.stringify(join(symProsHome, '.adlc'))}, { recursive: true });` +
+          `const rt = ${JSON.stringify(join(symProsHome, '.adlc', 'readonly-runtime'))};` +
+          `try { fs.rmSync(rt, { recursive: true, force: true }); } catch {}` +
+          `fs.symlinkSync(${JSON.stringify(state)}, rt, "dir");`
+      );
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'twins-sbx-fx', version: '1.0.0', scripts: { test: symGateScript } }, null, 2) + '\n'
+    );
+    execFileSync('git', ['add', 'package.json'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'setup sym gate script'], { cwd: repo });
+
+    const symReport = await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        AGB_ADLC_BIN: FAKE_ADLC,
+        FAKE_STATE_DIR: state,
+        FAKE_BUILDER_MODE: 'ok',
+        AGB_HOME_DIR: symProsHome,
+        AGB_SANDBOX_GATES: '0',
+      },
+      () =>
+        runPlan(
+          {
+            repo,
+            gate: { test: 'npm test' },
+            tickets: [{ id: 'T-LEASE-REL', title: 'Lease release test', body: 'write T-LEASE-REL.txt', scope: ['T-LEASE-REL.txt'] }],
+          },
+          quiet
+        )
+    );
+    assert.deepEqual(symReport.merged, []);
+    assert.match(symReport.failed['T-LEASE-REL'] ?? '', /Readonly runtime scratch failed/);
+    const postRunJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+    const inFlightEntries = Object.entries(postRunJson.pools?.inFlight ?? {});
+    assert.ok(inFlightEntries.length > 0, 'expected postRunJson.pools.inFlight map to be populated');
+    for (const [poolName, count] of inFlightEntries) {
+      assert.equal(count, 0, `prosecutor pool '${poolName}' inFlight count must return to 0 on scratch staging failure`);
+    }
+  } finally {
+    try { forceRemoveTree(repo); } catch {}
+    rmSync(state, { recursive: true, force: true });
+    rmSync(fakeSbxBin, { recursive: true, force: true });
   }
 });
 

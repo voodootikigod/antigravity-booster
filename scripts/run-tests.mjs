@@ -1,9 +1,40 @@
 #!/usr/bin/env node
-import { readdirSync, existsSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { forceRemoveTree } from '../lib/worktrees.mjs';
+
+let fallbackTestHome = null;
+try {
+  const candidateHome = os.homedir();
+  if (lstatSync(candidateHome).isSymbolicLink()) throw new Error('symlink home');
+  accessSync(candidateHome, fsConstants.W_OK | fsConstants.X_OK);
+  for (const sub of [join(candidateHome, '.adlc'), join(candidateHome, '.adlc', 'readonly-runtime')]) {
+    const subSt = lstatSync(sub, { throwIfNoEntry: false });
+    if (subSt) {
+      if (subSt.isSymbolicLink() || !subSt.isDirectory()) throw new Error('unsafe sub');
+      accessSync(sub, fsConstants.W_OK | fsConstants.X_OK);
+    }
+  }
+} catch {
+  const adlcRoot = resolve('.adlc');
+  mkdirSync(adlcRoot, { recursive: true, mode: 0o700 });
+  fallbackTestHome = mkdtempSync(join(adlcRoot, 'tmp-hermetic-home-'));
+  process.env.HOME = fallbackTestHome;
+  if (process.platform === 'win32') process.env.USERPROFILE = fallbackTestHome;
+}
+const cleanupFallbackHome = () => {
+  forceRemoveTree(fallbackTestHome);
+  fallbackTestHome = null;
+};
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    cleanupFallbackHome();
+    process.exit(130);
+  });
+}
 
 const rawArgs = process.argv.slice(2);
 let isCoverage = false;
@@ -96,6 +127,7 @@ if (isCoverage) {
       resolvePromise(1);
     });
   });
+  cleanupFallbackHome();
   process.exit(code);
 }
 
@@ -181,4 +213,5 @@ console.log(`# pass ${totalPass}`);
 console.log(`# fail ${totalFail}`);
 console.log(`# cancelled ${totalCancelled}`);
 
+cleanupFallbackHome();
 process.exit(hasFailures ? 1 : 0);

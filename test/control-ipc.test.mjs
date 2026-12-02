@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -477,6 +478,9 @@ test('saveRescueSnapshot: writes zero loose objects to .git/objects, captures A/
 
 test('runInteractiveRescue: releases repo lock during spawnInteractive, preserves worktree on gate/prosecutor failure, and merges + clears lock on pass', async () => {
   const repo = makeGitRepo('agb-rescue-flow-');
+  const rescueHome1 = mkdtempSync(join(tmpdir(), 'agb-rescue-home1-'));
+  const savedHomeDir1 = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = rescueHome1;
   try {
     const ticket = {
       id: 'T-RES-1',
@@ -568,6 +572,34 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
     assert.equal(existsSync(failRes.preservedWorktree), true, 'worktree must be preserved on Phase B failure');
     assert.equal(hasProtectedRescueWorktree(repo, 'T-RES-1'), true, 'rescue lock must remain preserved');
 
+    // Attempt 1b: symlinked .adlc/readonly-runtime fails closed cleanly before prosecution
+    if (process.platform !== 'win32') {
+      const symRescueHome = mkdtempSync(join(tmpdir(), 'agb-rescue-symhome-'));
+      mkdirSync(join(symRescueHome, '.adlc'), { recursive: true });
+      symlinkSync(rescueHome1, join(symRescueHome, '.adlc', 'readonly-runtime'), 'dir');
+      process.env.AGB_HOME_DIR = symRescueHome;
+      try {
+        const symScratchFail = await runInteractiveRescue(repo, 'T-RES-1', {
+          ticket,
+          gate,
+          continueExisting: true,
+          runId: 'rescue-sym',
+          spawnInteractive: async () => 0,
+          railsGuardFn: async () => ({ violations: [] }),
+          runGatesFn: async () => ({ ok: true, results: [{ name: 'test', ok: true, output: 'ok' }] }),
+          runHollowTestFn: async () => ({ ok: true, total: 1, killed: 1, survived: 0, mutants: [] }),
+          prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+          recordGateFn: async () => ({ ok: true }),
+        });
+        assert.equal(symScratchFail.ok, false);
+        assert.equal(symScratchFail.merged, false);
+        assert.match(symScratchFail.error, /readonly-runtime|symlink/i);
+      } finally {
+        process.env.AGB_HOME_DIR = rescueHome1;
+        rmSync(symRescueHome, { recursive: true, force: true });
+      }
+    }
+
     // Attempt 2: continue existing preserved worktree, pass all P3/P5 gates -> merge & clear lock
     let hollowCalled = false;
     let prosecuteArgs = null;
@@ -594,6 +626,11 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
       },
       prosecuteFn: async (args) => {
         prosecuteArgs = args;
+        // Exercise mode-locked 0o500 nested directory inside prosecuteScratch so forceRemoveTree in finally is revert-sensitive
+        const lockedSub = join(args.cwd, 'locked-sub');
+        mkdirSync(lockedSub, { recursive: true, mode: 0o700 });
+        writeFileSync(join(lockedSub, 'probe.txt'), 'locked\n');
+        chmodSync(lockedSub, 0o500);
         return { verdict: 'ship', model: args.model, prosecutionMode: 'same-family-fallback', findings: [] };
       },
       recordGateFn: async (args) => {
@@ -604,6 +641,18 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
 
     const { tierCandidates } = await import('../lib/models.mjs');
     assert.equal(hollowCalled, true, 'hollow-test must run when lib/ files changed');
+    const expectedRescueRoPrefix = join(realpathSync(rescueHome1), '.adlc', 'readonly-runtime', 'agb-rescue-prosecute-');
+    assert.ok(
+      prosecuteArgs?.cwd?.startsWith(expectedRescueRoPrefix),
+      `runInteractiveRescue prosecuteScratch (${prosecuteArgs?.cwd}) must live under ${expectedRescueRoPrefix}`,
+    );
+    assert.equal(existsSync(prosecuteArgs.cwd), false, 'prosecuteScratch (including 0o500 subdirs) must be removed in finally');
+    const rescueRoDir = join(realpathSync(rescueHome1), '.adlc', 'readonly-runtime');
+    assert.deepEqual(
+      readdirSync(rescueRoDir).filter((n) => n.startsWith('agb-rescue-prosecute-')),
+      [],
+      'zero agb-rescue-prosecute-* dirs may leak in .adlc/readonly-runtime',
+    );
     assert.equal(
       prosecuteArgs?.builderModel,
       tierCandidates(ticket.tier ?? 'mid', ticket.pool_hint)[0],
@@ -627,12 +676,18 @@ test('runInteractiveRescue: releases repo lock during spawnInteractive, preserve
     );
     assert.equal(existsSync(join(repo, 'lib', 'obsolete.mjs')), false);
   } finally {
+    if (savedHomeDir1 === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHomeDir1;
+    rmSync(rescueHome1, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
 });
 
 test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock without worktree, size truncation, and P3/P5 gate/hollow/script failures', async () => {
   const repo = makeGitRepo('agb-rescue-edges-');
+  const rescueHome2 = mkdtempSync(join(tmpdir(), 'agb-rescue-home2-'));
+  const savedHomeDir2 = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = rescueHome2;
   let stalledSrv = null;
   let customPingSrv = null;
   try {
@@ -888,17 +943,23 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
       JSON.stringify({ runId: 'r-snap', merged: [], failed: { 'T-BASE-SNAP': 'failed' } })
     );
 
+    let seenRescueProsBin = null;
     const rebasedRescue = await runInteractiveRescue(repo, 'T-BASE-SNAP', {
       ticket: baseTicket,
       gate: { test: 'npm test' },
+      agyBin: '/custom/rescue-agy',
       spawnInteractive: async () => 0,
       railsGuardFn: async () => ({ violations: [] }),
       runGatesFn: async () => ({ ok: true, results: [] }),
       runHollowTestFn: async () => ({ ok: true, total: 1, killed: 1, survived: 0, mutants: [] }),
-      prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+      prosecuteFn: async (pOpts) => {
+        seenRescueProsBin = pOpts.bin;
+        return { verdict: 'ship', findings: [] };
+      },
       recordGateFn: async () => ({ ok: true }),
     });
     assert.equal(rebasedRescue.ok, true, rebasedRescue.error);
+    assert.equal(seenRescueProsBin, '/custom/rescue-agy', 'runInteractiveRescue must forward options.agyBin to prosecuteFn');
     assert.equal(
       readFileSync(join(repo, 'lib', 'shared.mjs'), 'utf8'),
       'export const top = 111;\nexport const mid = 2;\nexport const bot = 999;\n',
@@ -907,9 +968,147 @@ test('control-ipc, worktrees & rescue: timeout, invalid JSON, dead active lock w
     const updatedReport = JSON.parse(readFileSync(join(repo, '.booster', 'report.json'), 'utf8'));
     assert.ok(updatedReport.merged.includes('T-BASE-SNAP'));
     assert.equal(updatedReport.failed['T-BASE-SNAP'], undefined);
+
+    // 5h. Phase B default runMaskedWorktreeGates preserves gate.twins *_URL + preload while scrubbing host secrets & NODE_OPTIONS
+    const savedRescueEnv = {
+      PATH: process.env.PATH,
+      AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
+      ADLC_ADMIN_KEY: process.env.ADLC_ADMIN_KEY,
+      NODE_OPTIONS: process.env.NODE_OPTIONS,
+    };
+    const fakeRescueSbxBin = mkdtempSync(join(tmpdir(), 'agb-rescue-sbx-bin-'));
+    try {
+      process.env.AGB_SANDBOX_GATES = '0';
+      process.env.ADLC_ADMIN_KEY = 'canary-rescue-admin-secret';
+      process.env.NODE_OPTIONS = '--zero-fill-buffers';
+
+      const twinGateScript =
+        `${JSON.stringify(process.execPath)} -e ` +
+        JSON.stringify(
+          'if (process.env.ADLC_ADMIN_KEY || process.env.NODE_OPTIONS) process.exit(41);' +
+            'if (!process.env.BILLING_BASE_URL) process.exit(42);' +
+            'fetch(process.env.BILLING_BASE_URL + "/health").then(r => r.json()).then(b => { if (!b.ok) process.exit(43); }).catch(() => process.exit(44));'
+        );
+      writeFileSync(
+        join(repo, 'package.json'),
+        JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: twinGateScript } }, null, 2) + '\n'
+      );
+      execFileSync('git', ['-C', repo, 'add', 'package.json']);
+      execFileSync('git', ['-C', repo, 'commit', '-qm', 'configure twin test script']);
+
+      let capturedHollowCmd = '';
+      const twinRescue = await runInteractiveRescue(repo, 'T-TWIN-RESCUE', {
+        ticket: { id: 'T-TWIN-RESCUE', title: 'Twin rescue', scope: ['lib/**'], rails: [] },
+        gate: {
+          test: 'npm test',
+          twins: [
+            {
+              name: 'billing-twin',
+              envVar: 'BILLING_BASE_URL',
+              routes: [{ method: 'GET', path: '/health', status: 200, body: { ok: true } }],
+            },
+          ],
+        },
+        spawnInteractive: async ({ worktreePath }) => {
+          writeFileSync(join(worktreePath, 'lib', 'feature.mjs'), 'export const v = 777;\n');
+          return 0;
+        },
+        railsGuardFn: async () => ({ violations: [] }),
+        runHollowTestFn: async ({ testCmd }) => {
+          capturedHollowCmd = testCmd;
+          return { ok: true, total: 1, killed: 1, survived: 0, mutants: [] };
+        },
+        prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+        recordGateFn: async () => ({ ok: true }),
+      });
+      assert.equal(twinRescue.ok, true, `Phase B default runMaskedWorktreeGates must preserve twin *_URL while scrubbing host secrets: ${twinRescue.error}`);
+      assert.match(capturedHollowCmd, /BILLING_BASE_URL=/);
+      assert.doesNotMatch(capturedHollowCmd, /--zero-fill-buffers|canary-rescue-admin-secret/);
+
+      if (process.platform !== 'win32') {
+        writeFileSync(
+          join(fakeRescueSbxBin, 'bwrap'),
+          [
+            `#!${process.execPath}`,
+            'import { spawnSync } from "node:child_process";',
+            'const args = process.argv.slice(2);',
+            'const dash = args.indexOf("--");',
+            'const cmd = args.slice(dash + 1);',
+            'const r = spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit", env: process.env });',
+            'process.exit(r.status ?? 1);',
+          ].join('\n') + '\n',
+          { mode: 0o755 }
+        );
+        writeFileSync(
+          join(fakeRescueSbxBin, 'sandbox-exec'),
+          '#!/bin/sh\nif [ "$1" = "-f" ]; then shift 2; fi\nexec "$@"\n',
+          { mode: 0o755 }
+        );
+        process.env.PATH = `${fakeRescueSbxBin}:${savedRescueEnv.PATH ?? ''}`;
+        process.env.AGB_SANDBOX_GATES = '1';
+
+        const twinSbxGateScript =
+          `${JSON.stringify(process.execPath)} -e ` +
+          JSON.stringify(
+            'if (process.env.ADLC_ADMIN_KEY) process.exit(45);' +
+              'if (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes("--import=file://") || process.env.NODE_OPTIONS.includes("--zero-fill-buffers")) process.exit(46);' +
+              'if (!process.env.BILLING_BASE_URL) process.exit(47);' +
+              'fetch(process.env.BILLING_BASE_URL + "/health").then(r => r.json()).then(b => { if (!b.ok) process.exit(48); }).catch(() => process.exit(49));'
+          );
+        writeFileSync(
+          join(repo, 'package.json'),
+          JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: twinSbxGateScript } }, null, 2) + '\n'
+        );
+        execFileSync('git', ['-C', repo, 'add', 'package.json']);
+        execFileSync('git', ['-C', repo, 'commit', '-qm', 'configure sandboxed twin test script']);
+
+        let capturedHollowSbxCmd = '';
+        const twinSbxRescue = await runInteractiveRescue(repo, 'T-TWIN-RESCUE-SBX', {
+          ticket: { id: 'T-TWIN-RESCUE-SBX', title: 'Sandboxed twin rescue', scope: ['lib/**'], rails: [] },
+          gate: {
+            test: 'npm test',
+            twins: [
+              {
+                name: 'billing-twin',
+                envVar: 'BILLING_BASE_URL',
+                routes: [{ method: 'GET', path: '/health', status: 200, body: { ok: true } }],
+              },
+            ],
+          },
+          spawnInteractive: async ({ worktreePath }) => {
+            writeFileSync(join(worktreePath, 'lib', 'feature.mjs'), 'export const v = 888;\n');
+            return 0;
+          },
+          railsGuardFn: async () => ({ violations: [] }),
+          runHollowTestFn: async ({ testCmd }) => {
+            capturedHollowSbxCmd = testCmd;
+            return { ok: true, total: 1, killed: 1, survived: 0, mutants: [] };
+          },
+          prosecuteFn: async () => ({ verdict: 'ship', findings: [] }),
+          recordGateFn: async () => ({ ok: true }),
+        });
+        assert.equal(
+          twinSbxRescue.ok,
+          true,
+          `Sandboxed agb rescue must allowlist NODE_OPTIONS preload and twin *_URL while scrubbing host NODE_OPTIONS: ${twinSbxRescue.error}`
+        );
+        assert.match(capturedHollowSbxCmd, /BILLING_BASE_URL=/);
+        assert.match(capturedHollowSbxCmd, /NODE_OPTIONS=.*--import=file:\/\//);
+        assert.doesNotMatch(capturedHollowSbxCmd, /--zero-fill-buffers|canary-rescue-admin-secret/);
+      }
+    } finally {
+      rmSync(fakeRescueSbxBin, { recursive: true, force: true });
+      for (const [k, v] of Object.entries(savedRescueEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   } finally {
+    if (savedHomeDir2 === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHomeDir2;
     if (customPingSrv) await customPingSrv.close();
     if (stalledSrv) await new Promise((r) => stalledSrv.close(r));
+    rmSync(rescueHome2, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
 });

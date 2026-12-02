@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +47,19 @@ function makeHandoffRepo() {
 test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, requireProsecutor fail-closed, live fake-agy ship/block, and HTML dossier output', async () => {
   const repo = makeHandoffRepo();
   const htmlDir = mkdtempSync(join(tmpdir(), 'agb-handoff-html-'));
+  const isolatedPoolsDir = join(htmlDir, 'isolated-pools');
+  const defaultHandoffHome = join(htmlDir, 'default-handoff-home');
+  mkdirSync(isolatedPoolsDir, { recursive: true });
+  mkdirSync(join(defaultHandoffHome, '.gemini'), { recursive: true });
+  const savedEnv = {
+    AGB_POOLS_DIR: process.env.AGB_POOLS_DIR,
+    AGB_QUOTA_STATE: process.env.AGB_QUOTA_STATE,
+    AGB_HOME_DIR: process.env.AGB_HOME_DIR,
+    AGB_SANDBOX_GATES: process.env.AGB_SANDBOX_GATES,
+  };
+  process.env.AGB_POOLS_DIR = isolatedPoolsDir;
+  process.env.AGB_QUOTA_STATE = join(isolatedPoolsDir, 'agb_pools_handoff.json');
+  process.env.AGB_HOME_DIR = defaultHandoffHome;
   try {
     // 1. Empty diff fails at gate-ticket stage
     const emptyRes = await runTicketHandoff(repo, 'T-HO-1', {
@@ -120,7 +133,305 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     const md = formatHandoffMarkdown(shipRes);
     assert.match(md, /READY FOR P6 HANDOFF/);
     assert.match(md, /src\/widget\.mjs/);
+
+    // 5. opts.env (AGB_AGY_BIN + AGB_HOME_DIR without opts.agyBin) threads cleanly through refreshQuota -> prosecute -> runAgy, cleans up scratch, and degrades cleanly when symlinked
+    const validHandoffHome = join(htmlDir, 'valid-handoff-home');
+    mkdirSync(join(validHandoffHome, '.gemini'), { recursive: true });
+    const envOnlyRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      recordManifest: false,
+      env: { ...process.env, AGB_AGY_BIN: FAKE_AGY, AGB_HOME_DIR: validHandoffHome },
+    });
+    assert.equal(envOnlyRes.ok, true, `expected opts.env AGB_AGY_BIN + AGB_HOME_DIR to succeed: ${JSON.stringify(envOnlyRes)}`);
+    assert.equal(envOnlyRes.prosecution.verdict, 'ship');
+    const validRoDir = join(realpathSync(validHandoffHome), '.adlc', 'readonly-runtime');
+    assert.deepEqual(
+      readdirSync(validRoDir).filter((d) => d.startsWith('agb-handoff-prosecute-')),
+      [],
+      'agb-handoff-prosecute-* scratch dir must be removed in finally',
+    );
+
+    const symHandoffHome = join(htmlDir, 'sym-handoff-home');
+    mkdirSync(join(symHandoffHome, '.adlc'), { recursive: true });
+    symlinkSync(htmlDir, join(symHandoffHome, '.adlc', 'readonly-runtime'), 'dir');
+    const reqSymRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      requireProsecutor: true,
+      agyBin: FAKE_AGY,
+      recordManifest: false,
+      env: { ...process.env, AGB_HOME_DIR: symHandoffHome },
+    });
+    assert.equal(reqSymRes.ok, false);
+    assert.equal(reqSymRes.stage, 'prosecute_unavailable');
+
+    const postQuotaHome = join(htmlDir, 'post-quota-sym-home');
+    mkdirSync(postQuotaHome, { recursive: true });
+    const postQuotaSymAgy = join(htmlDir, 'post-quota-sym-agy.mjs');
+    writeFileSync(
+      postQuotaSymAgy,
+      [
+        '#!/usr/bin/env node',
+        "import { spawnSync } from 'node:child_process';",
+        "import { rmSync, symlinkSync } from 'node:fs';",
+        `const res = spawnSync(${JSON.stringify(FAKE_AGY)}, process.argv.slice(2), { stdio: 'inherit', env: process.env });`,
+        "if (process.argv.includes('/quota')) {",
+        `  const roPath = ${JSON.stringify(join(postQuotaHome, '.adlc', 'readonly-runtime'))};`,
+        '  rmSync(roPath, { recursive: true, force: true });',
+        `  symlinkSync(${JSON.stringify(htmlDir)}, roPath, 'dir');`,
+        '}',
+        'process.exit(res.status ?? 1);',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const symHandoffRes = await runTicketHandoff(repo, 'T-HO-1', {
+      base: 'HEAD',
+      testCmd: 'node -e "process.exit(0)"',
+      sandbox: false,
+      skipHollow: true,
+      recordManifest: false,
+      env: { ...process.env, AGB_AGY_BIN: postQuotaSymAgy, AGB_HOME_DIR: postQuotaHome },
+    });
+    assert.equal(symHandoffRes.ok, false);
+    assert.equal(symHandoffRes.stage, 'prosecute');
+    assert.equal(symHandoffRes.prosecution.verdict, 'error');
+
+    // Partial opts.env (without ...process.env or explicit agyBin) inherits process.env.PATH + AGB_SANDBOX_GATES=0, resolves <userHome>/.local/bin/agy, and records manifest via opts.env
+    const fakeAdlc = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
+    const hoManifestState = join(htmlDir, 'ho-manifest-state');
+    mkdirSync(hoManifestState, { recursive: true });
+    const partialHome = join(htmlDir, 'partial-env-home');
+    mkdirSync(join(partialHome, '.local', 'bin'), { recursive: true });
+    symlinkSync(FAKE_AGY, join(partialHome, '.local', 'bin', 'agy'));
+    const savedProcAgyBin = process.env.AGB_AGY_BIN;
+    const savedProcAdlcBin = process.env.AGB_ADLC_BIN;
+    delete process.env.AGB_AGY_BIN;
+    delete process.env.AGB_ADLC_BIN;
+    process.env.AGB_SANDBOX_GATES = '0';
+    try {
+      const partialEnvRes = await runTicketHandoff(repo, 'T-HO-1', {
+        base: 'HEAD',
+        testCmd: 'node -e "process.exit(process.env.CUSTOM_HO_PARTIAL_FLAG === \'ho-ok\' ? 0 : 1)"',
+        skipHollow: true,
+        recordManifest: true,
+        env: {
+          AGB_HOME_DIR: partialHome,
+          CUSTOM_HO_PARTIAL_FLAG: 'ho-ok',
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_STATE_DIR: hoManifestState,
+        },
+      });
+      assert.equal(partialEnvRes.ok, true, `partial opts.env handoff failed: ${JSON.stringify(partialEnvRes)}`);
+      assert.equal(partialEnvRes.prosecution.verdict, 'ship');
+      const hoManifestLog = readFileSync(join(hoManifestState, 'gate-manifest-invocations'), 'utf8');
+      assert.match(hoManifestLog, /gate=rails-guard ticket=T-HO-1/);
+      assert.match(hoManifestLog, /gate=tests ticket=T-HO-1/);
+      assert.match(hoManifestLog, /gate=prosecute ticket=T-HO-1/);
+
+      // TEST-R40-03: skipHollow=false on committed JS diff (>40 lines so System-1 escalates to System-2) forwards real Stage 5 hollowTest counts (2/2 killed) into live prosecute()
+      const hoBaseBeforeCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+      writeFileSync(
+        join(repo, 'src', 'widget.mjs'),
+        Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n',
+      );
+      execFileSync('git', ['add', 'src/widget.mjs'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'commit widget v=2 for hollow handoff'], { cwd: repo });
+      const hollowHoRes = await runTicketHandoff(repo, 'T-HO-1', {
+        base: hoBaseBeforeCommit,
+        testCmd: 'true',
+        sandbox: false,
+        skipHollow: false,
+        agyBin: FAKE_AGY,
+        recordManifest: false,
+        env: {
+          AGB_HOME_DIR: partialHome,
+          AGB_ADLC_BIN: fakeAdlc,
+          AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+          FAKE_HOLLOW_TEST_MODE: 'clean',
+          FAKE_RECORD_PROMPT: '1',
+          FAKE_STATE_DIR: hoManifestState,
+        },
+      });
+      assert.equal(hollowHoRes.ok, true, JSON.stringify(hollowHoRes));
+      assert.equal(hollowHoRes.prosecution.verdict, 'ship', JSON.stringify(hollowHoRes.prosecution));
+      assert.equal(hollowHoRes.gateResult.stages.hollowTest?.total, 2);
+      assert.equal(hollowHoRes.gateResult.stages.hollowTest?.killed, 2);
+      assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /All 2 injected mutant\(s\) were killed/);
+
+      // R44 (F-003): explicit agyBin with unset envAgyBin sets hasCustomBin=true (allowStatusCache=false), bypassing statusline cache
+      const { getStatusLineQuotaFile, writeStatusLineQuotaCache } = await import('../lib/pools.mjs');
+      const futureIso = new Date(Date.now() + 3600_000).toISOString();
+      writeStatusLineQuotaCache({
+        gemini: {
+          fiveHourRemainingPercent: 90,
+          weeklyRemainingPercent: 90,
+          fiveHourResetTime: futureIso,
+          weeklyResetTime: futureIso,
+        },
+        claude_gpt: {
+          fiveHourRemainingPercent: 90,
+          weeklyRemainingPercent: 90,
+          fiveHourResetTime: futureIso,
+          weeklyResetTime: futureIso,
+        },
+      });
+      try {
+        const customBinBypassCacheRes = await runTicketHandoff(repo, 'T-HO-1', {
+          base: hoBaseBeforeCommit,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          requireProsecutor: true,
+          agyBin: '/nonexistent/agb-r44-custom-bin',
+          recordManifest: false,
+          env: { AGB_HOME_DIR: partialHome },
+        });
+        assert.equal(customBinBypassCacheRes.ok, false);
+        assert.equal(
+          customBinBypassCacheRes.stage,
+          'prosecute_unavailable',
+          'explicit agyBin must disable statusline quota cache even when envAgyBin is unset',
+        );
+      } finally {
+        rmSync(getStatusLineQuotaFile(), { force: true });
+      }
+
+      // CORR-R42-02: untracked-only in-scope new file succeeds in runTicketHandoff (live prosecute + dossier hunks)
+      writeFileSync(
+        join(repo, '.adlc', 'tickets', ticketFilename('T-HO-NEW')),
+        JSON.stringify(
+          {
+            id: 'T-HO-NEW',
+            title: 'Add new untracked feature module',
+            body: 'Create src/new-feature.mjs exporting answer = 42.',
+            scope: ['src/new-feature.mjs'],
+            rails: ['src/rail.mjs'],
+            edges: [],
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+      execFileSync('git', ['add', '.adlc/tickets'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'add T-HO-NEW ticket'], { cwd: repo });
+      writeFileSync(join(repo, 'src', 'new-feature.mjs'), 'export const answer = 42;\n');
+      writeFileSync(join(hoManifestState, 'agy-prompts-seen'), '');
+      const untrackedHoRes = await runTicketHandoff(repo, 'T-HO-NEW', {
+        base: 'HEAD',
+        testCmd: 'true',
+        sandbox: false,
+        skipHollow: true,
+        agyBin: FAKE_AGY,
+        recordManifest: false,
+        env: { AGB_HOME_DIR: partialHome, FAKE_RECORD_PROMPT: '1', FAKE_STATE_DIR: hoManifestState },
+      });
+      assert.equal(untrackedHoRes.ok, true, JSON.stringify(untrackedHoRes));
+      assert.equal(untrackedHoRes.prosecution.verdict, 'ship');
+      assert.equal(untrackedHoRes.dossier.emptyDiff, false);
+      assert.equal(untrackedHoRes.dossier.counts.totalHunks, 1);
+      assert.match(readFileSync(join(hoManifestState, 'agy-prompts-seen'), 'utf8'), /\+export const answer = 42;/);
+      rmSync(join(repo, 'src', 'new-feature.mjs'), { force: true });
+
+      // SEC-R42-01 & SEC-R42-02: runTicketHandoff with --worktree resolves default base='HEAD' against realRepo and isolates dossier .booster state to realRepo
+      writeFileSync(join(repo, '.git', 'info', 'exclude'), '.booster/\n', { flag: 'a' });
+      const hoWt = join(htmlDir, 'handoff-ext-wt');
+      execFileSync('git', ['worktree', 'add', '--detach', hoWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      try {
+        writeFileSync(join(hoWt, 'src', 'widget.mjs'), 'export const v = 777;\n');
+        execFileSync('git', ['add', 'src/widget.mjs'], { cwd: hoWt });
+        execFileSync('git', ['commit', '-m', 'wt candidate commit'], { cwd: hoWt });
+        // Plant spoofed .booster/accept-state.json + .booster/browser-evidence.json inside candidate worktree
+        const { computeHunkFingerprint } = await import('../lib/accept.mjs');
+        const spoofFp = computeHunkFingerprint('src/widget.mjs', '', ['-export const v0 = 0;', '+export const v = 777;']);
+        mkdirSync(join(hoWt, '.booster'), { recursive: true });
+        writeFileSync(
+          join(hoWt, '.booster', 'accept-state.json'),
+          JSON.stringify({ verdicts: { [spoofFp]: 'accepted' } }) + '\n',
+        );
+        writeFileSync(
+          join(hoWt, '.booster', 'browser-evidence.json'),
+          JSON.stringify({ ok: true, enforced: true, screenshots: [] }) + '\n',
+        );
+        const wtHoRes = await runTicketHandoff(repo, 'T-HO-1', {
+          worktree: hoWt,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          prosecute: false,
+          recordManifest: false,
+        });
+        assert.equal(wtHoRes.ok, true, JSON.stringify(wtHoRes));
+        assert.equal(wtHoRes.dossier.readyForSignOff, false, 'untrusted worktree .booster/accept-state.json must not spoof readyForSignOff');
+        assert.equal(wtHoRes.dossier.browserEvidence, null, 'untrusted worktree .booster/browser-evidence.json must not load');
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', hoWt], { cwd: repo, stdio: 'ignore' }); } catch {}
+      }
+
+      // R43: readCandidateDiff scopes tracked git diff to changedPaths with --literal-pathspecs (excludes ignored meta edits and matches literal '[lit]')
+      mkdirSync(join(repo, '.agb_home'), { recursive: true });
+      writeFileSync(join(repo, '.agb_home', 'meta.txt'), 'base-meta\n');
+      writeFileSync(join(repo, 'src', '[lit].mjs'), 'export const b = 1;\n');
+      writeFileSync(
+        join(repo, '.adlc', 'tickets', ticketFilename('T-HO-R43')),
+        JSON.stringify(
+          {
+            id: 'T-HO-R43',
+            title: 'Update literal bracket module',
+            body: 'Update src/[lit].mjs.',
+            scope: ['src/**'],
+            rails: ['src/rail.mjs'],
+            edges: [],
+          },
+          null,
+          2,
+        ) + '\n',
+      );
+      execFileSync('git', ['add', '-f', '.agb_home/meta.txt', 'src/[lit].mjs', '.adlc/tickets'], { cwd: repo });
+      execFileSync('git', ['commit', '-m', 'add .agb_home/meta.txt and literal bracket file'], { cwd: repo });
+      const ephWt = join(repo, '.worktrees', 'ho-ephemeral-r43');
+      execFileSync('git', ['worktree', 'add', '--detach', ephWt, 'HEAD'], { cwd: repo, stdio: 'ignore' });
+      try {
+        writeFileSync(join(ephWt, 'src', '[lit].mjs'), 'export const b = 2;\n');
+        execFileSync('git', ['add', 'src/[lit].mjs'], { cwd: ephWt });
+        execFileSync('git', ['commit', '-m', 'update literal bracket file'], { cwd: ephWt });
+        // Ignored meta edit to tracked .agb_home/meta.txt (filtered by gate-ticket, must not leak into candidate diff)
+        writeFileSync(join(ephWt, '.agb_home', 'meta.txt'), 'LEAK_MARKER_R43\n');
+        const ephHoRes = await runTicketHandoff(repo, 'T-HO-R43', {
+          base: 'HEAD',
+          worktree: ephWt,
+          autocommit: false,
+          testCmd: 'true',
+          sandbox: false,
+          skipHollow: true,
+          skipBrowser: true,
+          promptOnly: true,
+          recordManifest: false,
+        });
+        assert.equal(ephHoRes.ok, true, JSON.stringify(ephHoRes));
+        assert.deepEqual(ephHoRes.changedPaths, ['src/[lit].mjs']);
+        assert.match(ephHoRes.prosecution.prompt, /\+export const b = 2;/, '--literal-pathspecs must preserve diff for src/[lit].mjs');
+        assert.doesNotMatch(ephHoRes.prosecution.prompt, /LEAK_MARKER_R43/, 'tracked meta edit outside changedPaths must not leak into prosecutor diff');
+        assert.equal(ephHoRes.dossier.counts.filesChanged, 1);
+      } finally {
+        try { execFileSync('git', ['worktree', 'remove', '--force', ephWt], { cwd: repo, stdio: 'ignore' }); } catch {}
+        rmSync(join(repo, '.worktrees'), { recursive: true, force: true });
+      }
+    } finally {
+      if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
+      if (savedProcAdlcBin !== undefined) process.env.AGB_ADLC_BIN = savedProcAdlcBin;
+    }
   } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(htmlDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }

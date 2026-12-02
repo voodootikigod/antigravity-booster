@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   runAgy,
   buildSpawnEnv,
+  prepareBuilderContainment,
   stageHooksOnlyBoosterPlugin,
   stageFilteredMcpConfig,
   stageIsolatedGeminiHome,
@@ -309,6 +310,11 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
     assert.equal(report.AGB_WORKER_MODE, 'readonly');
     assert.equal(report.AGB_USER_HOME, fx.userHome);
     assert.notEqual(report.HOME, fx.userHome);
+    const expectedReadonlyBase = join(realpathSync(fx.userHome), '.adlc', 'readonly-runtime');
+    assert.ok(
+      report.HOME.startsWith(expectedReadonlyBase),
+      `readonly HOME (${report.HOME}) must be staged under ${expectedReadonlyBase}, never shared os.tmpdir()`,
+    );
     assert.match(report.HOME, /agb-ro-.*[/\\]\.agb_home$/);
     assert.equal(report.USERPROFILE, report.HOME);
     assert.equal(report.XDG_CONFIG_HOME, join(report.HOME, '.config'));
@@ -323,7 +329,7 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
     assert.equal(existsSync(report.HOME), false, 'ephemeral agb-ro-* .agb_home must be removed in finally');
     assert.equal(existsSync(dirname(report.HOME)), false, 'ephemeral agb-ro-* root must be removed in finally');
 
-    // Also verify cleanup happens when spawn fails synchronously (isolated TMPDIR avoids racing parallel test files)
+    // Also verify cleanup happens when spawn fails synchronously (and symlinked readonly-runtime degrades cleanly)
     const privateTmp = join(fx.root, 'private-tmp');
     mkdirSync(privateTmp, { recursive: true });
     const savedTmpdir = process.env.TMPDIR;
@@ -339,10 +345,21 @@ test('readonly runAgy spawns 0 canary MCP servers, strips non-booster plugins, a
       assert.equal(failRes.ok, false);
       assert.equal(failRes.kind, 'spawn');
       assert.deepEqual(
-        readdirSync(privateTmp).filter((d) => d.startsWith('agb-ro-')),
+        readdirSync(expectedReadonlyBase).filter((d) => d.startsWith('agb-ro-')),
         [],
-        'failed readonly spawn must not leak agb-ro-* dirs',
+        'failed readonly spawn must not leak agb-ro-* dirs in .adlc/readonly-runtime',
       );
+      rmSync(expectedReadonlyBase, { recursive: true, force: true });
+      symlinkSync(privateTmp, expectedReadonlyBase, 'dir');
+      const symRes = await runAgy({
+        bin: fx.mockAgyBin,
+        model: 'gemini-4-neon-medium',
+        prompt: 'symlink readonly-runtime probe',
+        role: 'prosecutor',
+        worker: { mode: 'readonly' },
+      });
+      assert.equal(symRes.ok, false, 'symlinked .adlc/readonly-runtime must fail closed without throwing');
+      assert.equal(symRes.kind, 'containment_unavailable');
     } finally {
       if (savedTmpdir === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = savedTmpdir;
@@ -713,16 +730,25 @@ test('live PreToolUse hook executes from staged hooks-only .agb_home and denies 
 });
 
 test('fake-agy strictly rejects unknown --settings top-level keys mirroring agy 1.5.15', async () => {
-  const res = await runAgy({
-    bin: FAKE_AGY,
-    model: 'gemini-4-neon-medium',
-    prompt: 'settings rejection test',
-    role: 'prosecutor',
-    worker: { mode: 'readonly' },
-    settings: { mcpServersDisabled: true },
-  });
-  assert.equal(res.ok, false);
-  assert.match(res.error, /Error: --settings: unknown setting "mcpServersDisabled"/);
+  const tmpHome = mkdtempSync(join(tmpdir(), 'agb-settings-home-'));
+  const savedHome = process.env.AGB_HOME_DIR;
+  process.env.AGB_HOME_DIR = tmpHome;
+  try {
+    const res = await runAgy({
+      bin: FAKE_AGY,
+      model: 'gemini-4-neon-medium',
+      prompt: 'settings rejection test',
+      role: 'prosecutor',
+      worker: { mode: 'readonly' },
+      settings: { mcpServersDisabled: true },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /Error: --settings: unknown setting "mcpServersDisabled"/);
+  } finally {
+    if (savedHome === undefined) delete process.env.AGB_HOME_DIR;
+    else process.env.AGB_HOME_DIR = savedHome;
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
 });
 
 test('stageIsolatedGeminiHome stages only Library/Keychains on darwin for agy 1.5.17 OAuth', () => {
@@ -743,6 +769,188 @@ test('stageIsolatedGeminiHome stages only Library/Keychains on darwin for agy 1.
     stageIsolatedGeminiHome(agbLinux, userHome, { mode: 'readonly', platform: 'linux' });
     assert.equal(existsSync(join(agbLinux, 'Library')), false);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareBuilderContainment darwin Seatbelt write-protects enclosing tmpdir repo while allowing worktree and denying .agb_home_stash + readonly-runtime', { skip: process.platform === 'win32' }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-sbpl-enc-')));
+  const userHome = join(root, 'home');
+  const tmpRepo = join(root, 'repo');
+  const wt = join(tmpRepo, '.worktrees', 'agb-t1');
+  const fakeSbDir = join(root, 'sb-bin');
+  const fakeState = join(root, 'fake-state');
+  let cleanup = null;
+  const savedPath = process.env.PATH;
+  try {
+    mkdirSync(join(userHome, '.gemini'), { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(fakeSbDir, { recursive: true });
+    mkdirSync(fakeState, { recursive: true });
+    writeFileSync(join(fakeSbDir, 'sandbox-exec'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    process.env.PATH = `${fakeSbDir}:${savedPath}`;
+
+    const prep = await prepareBuilderContainment({
+      agyBin: FAKE_AGY,
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: { ...process.env, FAKE_STATE_DIR: fakeState },
+      userHome,
+      platform: 'darwin',
+    });
+    cleanup = prep.cleanup;
+    assert.equal(prep.ok, true, prep.error);
+    assert.equal(prep.launchBin, 'sandbox-exec');
+    assert.equal(prep.launchArgs[0], '-p');
+    const sbProfile = prep.launchArgs[1];
+    const canonicalTmp = realpathSync(tmpdir());
+    const allowTmpIdx = sbProfile.indexOf(`(allow file-write* (subpath "${canonicalTmp}"))`);
+    const denyRepoIdx = sbProfile.indexOf(`(deny file-write* (subpath "${tmpRepo}"))`);
+    const allowWtAfterIdx = sbProfile.lastIndexOf(`(allow file-write* (subpath "${wt}"))`);
+    const allowStateIdx = sbProfile.lastIndexOf(`(allow file-write* (subpath "${fakeState}"))`);
+    assert.ok(allowTmpIdx !== -1 && denyRepoIdx > allowTmpIdx, 'enclosing tmpRepo write-deny must follow canonical tmpdir write-allow');
+    assert.ok(allowWtAfterIdx > denyRepoIdx, 'worktree write-allow must be re-emitted after enclosing tmpRepo write-deny');
+    assert.ok(allowStateIdx > denyRepoIdx, 'FAKE_STATE_DIR write-allow must follow enclosing tmpRepo write-deny');
+    assert.ok(sbProfile.includes(`(deny file-read* (subpath "${join(tmpRepo, '.worktrees', '.agb_home_stash')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(tmpRepo, '.worktrees', '.agb_home_stash')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-read* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
+    assert.ok(sbProfile.includes(`(deny file-write* (subpath "${join(userHome, '.adlc', 'readonly-runtime')}"))`));
+    assert.ok(
+      sbProfile.indexOf(`(deny file-write-unlink (literal "${root}"))`) > allowTmpIdx,
+      'Seatbelt builder profile must deny file-write-unlink on intermediate tmpdir ancestors to prevent rename(2) bypass',
+    );
+    assert.ok(
+      sbProfile.indexOf(`(deny file-write-unlink (literal "${userHome}"))`) > allowTmpIdx,
+      'Seatbelt builder profile must deny file-write-unlink on userHome ancestor',
+    );
+  } finally {
+    process.env.PATH = savedPath;
+    try { cleanup?.(); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareBuilderContainment masks uncreated AGB_HOLDOUT_DIR under symlinked parent across Linux/Darwin (honoring env.PATH + process.env fallback) and buildSpawnEnv honors env.AGB_HOME_DIR', { skip: process.platform === 'win32' }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-containment-hd-')));
+  const realHoldoutBase = join(root, 'real-hd-base');
+  const symHoldoutParent = join(root, 'sym-hd-parent');
+  const uncreatedHoldout = join(symHoldoutParent, 'nested-holdouts');
+  const userHome = join(root, 'home');
+  const envHome = join(root, 'env-home');
+  const procHome = join(root, 'proc-home');
+  const wt = join(root, 'wt');
+  const insideWtHoldout = join(wt, 'inside-wt-holdout');
+  const customToolsDir = join(root, 'custom-tools');
+  const cleanups = [];
+  const savedHoldoutEnv = process.env.AGB_HOLDOUT_DIR;
+  try {
+    mkdirSync(realHoldoutBase, { recursive: true });
+    symlinkSync(realHoldoutBase, symHoldoutParent, 'dir');
+    mkdirSync(join(userHome, '.gemini'), { recursive: true });
+    mkdirSync(join(envHome, '.gemini'), { recursive: true });
+    mkdirSync(join(procHome, '.gemini'), { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(customToolsDir, { recursive: true });
+    writeFileSync(join(customToolsDir, 'agy'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(
+      join(customToolsDir, 'bwrap'),
+      '#!/bin/sh\nexit 0\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(customToolsDir, 'sandbox-exec'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    // (1) buildSpawnEnv with omitted userHome resolves AGB_HOME_DIR from effectiveEnv over processEnv
+    const spawnedEnv = buildSpawnEnv({
+      agbHome: join(root, 'worker-agb-home'),
+      env: { AGB_HOME_DIR: envHome },
+      processEnv: { AGB_HOME_DIR: procHome, PATH: '/usr/bin:/bin' },
+      mode: 'builder',
+      ticketId: 'T-ENV-HOME',
+    });
+    assert.equal(spawnedEnv.AGB_USER_HOME, envHome);
+
+    // (2) Linux bwrap_pid: pre-creates uncreated AGB_HOLDOUT_DIR outside wt, resolves symlinked parent, and binds bare 'agy' from env.PATH
+    assert.equal(existsSync(uncreatedHoldout), false);
+    const linuxPrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: {
+        PATH: `${customToolsDir}:/usr/bin:/bin`,
+        AGB_HOLDOUT_DIR: uncreatedHoldout,
+      },
+      userHome,
+      platform: 'linux',
+      verifiedBypass: { pid: true, net: true },
+    });
+    cleanups.push(linuxPrep.cleanup);
+    assert.equal(linuxPrep.ok, true, linuxPrep.error);
+    assert.equal(existsSync(join(realHoldoutBase, 'nested-holdouts')), true, 'Linux builder containment must pre-create uncreated external AGB_HOLDOUT_DIR');
+    const canonicalHoldout = join(realHoldoutBase, 'nested-holdouts');
+    const findTmpfs = (p) =>
+      linuxPrep.launchArgs.findIndex((tok, i) => tok === '--tmpfs' && linuxPrep.launchArgs[i + 1] === p);
+    assert.notEqual(findTmpfs(canonicalHoldout), -1, 'bwrap must --tmpfs canonical holdout path');
+    const expectedCustomAgy = join(customToolsDir, 'agy');
+    assert.ok(
+      linuxPrep.launchArgs.some((tok, i) => tok === '--ro-bind' && linuxPrep.launchArgs[i + 1] === expectedCustomAgy),
+      'prepareBuilderContainment must resolve bare agyBin via env.PATH',
+    );
+
+    // Refuses to materialize AGB_HOLDOUT_DIR when nested inside builder worktree
+    const insidePrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: {
+        PATH: `${customToolsDir}:/usr/bin:/bin`,
+        AGB_HOLDOUT_DIR: insideWtHoldout,
+      },
+      userHome,
+      platform: 'linux',
+      verifiedBypass: { pid: true, net: true },
+    });
+    cleanups.push(insidePrep.cleanup);
+    assert.equal(insidePrep.ok, true, insidePrep.error);
+    assert.equal(existsSync(insideWtHoldout), false, 'must never mkdir AGB_HOLDOUT_DIR inside candidate worktree');
+
+    // (3) Darwin seatbelt: honors process.env.AGB_HOLDOUT_DIR even when scrubbed from opts.env, emitting lexical + canonical denies + ancestor unlink denies + custom PATH agy read-allow
+    const uncreatedDarwinHoldout = join(symHoldoutParent, 'darwin-uncreated-hd');
+    process.env.AGB_HOLDOUT_DIR = uncreatedDarwinHoldout;
+    const darwinPrep = await prepareBuilderContainment({
+      agyBin: 'agy',
+      args: ['--print', 'hi'],
+      cwd: wt,
+      repo: wt,
+      sandbox: true,
+      containment: true,
+      env: { PATH: `${customToolsDir}:/usr/bin:/bin` },
+      userHome,
+      platform: 'darwin',
+    });
+    cleanups.push(darwinPrep.cleanup);
+    assert.equal(darwinPrep.ok, true, darwinPrep.error);
+    const sbpl = darwinPrep.launchArgs[1];
+    const canonicalDarwinHoldout = join(realHoldoutBase, 'darwin-uncreated-hd');
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${uncreatedDarwinHoldout}"))`), 'Seatbelt must deny lexical symlinked holdout path');
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${canonicalDarwinHoldout}"))`), 'Seatbelt must deny canonical ancestor-resolved holdout path');
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${canonicalDarwinHoldout}"))`), 'Seatbelt must write-deny canonical holdout path');
+    assert.ok(sbpl.includes(`(deny file-write-unlink (literal "${realHoldoutBase}"))`), 'Seatbelt must deny file-write-unlink on canonical holdout parent');
+    assert.ok(sbpl.includes(`(allow file-read* (subpath "${customToolsDir}"))`), 'Seatbelt must resolve bare agyBin via env.PATH');
+  } finally {
+    if (savedHoldoutEnv === undefined) delete process.env.AGB_HOLDOUT_DIR;
+    else process.env.AGB_HOLDOUT_DIR = savedHoldoutEnv;
+    for (const fn of cleanups) {
+      try { fn?.(); } catch {}
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });

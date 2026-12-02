@@ -21,3 +21,10 @@ Now covered by <https://www.agybooster.com/docs/reference/environment> (includin
 
 ## 6. Antigravity Booster (`agb`) vs. Built-in `/boost`
 Now covered by <https://www.agybooster.com/docs/concepts/agb-vs-boost>.
+
+## 7. Saved CLI Conversation Maintenance (`agy >= 1.5.20`)
+Non-sandboxed `agb` probes (`agb plan`, `agb preflight`, `agb review`, prosecutor calls) record trajectories in Antigravity's CLI store alongside `agb brains`. On `agy >= 1.5.20` (`RECOMMENDED_AGY_VERSION`), reclaim disk space without affecting repository state via:
+- `agy conversations list` — inspect saved CLI conversation count, sizes, and backup usage.
+- `agy conversations compact --yes` — deduplicate turn metadata in idle conversations (with `--undo` / `--delete-backups`).
+- `agy conversations clean --older-than 14d --keep-recent 20 --yes` — prune aged trajectories and their subagents.
+- Custom or plugin `agents/*.md` subagents must declare abstract `model` tiers (`inherit`, `pro`, `flash`, or `flash_lite`), never concrete model slugs (`agy plugin validate --strict`).

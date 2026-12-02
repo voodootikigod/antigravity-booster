@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, lstatSync, realpathSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,12 +9,15 @@ import { fileURLToPath } from 'node:url';
 import {
   runAgy,
   classifyAgyOutcome,
+  prepareBuilderContainment,
+  stageBuilderGeminiHome,
   ALL_AGY_ERROR_KINDS,
   FAILURE_FINISHED_REASONS,
 } from '../lib/agy.mjs';
 import { poolOf } from '../lib/models.mjs';
 import { validatePlan } from '../lib/plan.mjs';
 import { runPlan } from '../lib/scheduler.mjs';
+import { findNestedWorktreeGitEntry } from '../lib/worktrees.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_agy_159_print_test_${process.pid}.json`);
 
@@ -28,12 +31,12 @@ const AGY_429 = 'AGY_ERROR: {"code":429,"status":"RESOURCE_EXHAUSTED"}';
 // Constants
 // ---------------------------------------------------------------------------
 
-test('ALL_AGY_ERROR_KINDS is the exact frozen 17-item list', () => {
-  assert.equal(ALL_AGY_ERROR_KINDS.length, 17);
+test('ALL_AGY_ERROR_KINDS is the exact frozen 18-item list', () => {
+  assert.equal(ALL_AGY_ERROR_KINDS.length, 18);
   assert.ok(Object.isFrozen(ALL_AGY_ERROR_KINDS));
   assert.deepEqual([...ALL_AGY_ERROR_KINDS], [
     'containment_unavailable', 'stream_overflow', 'stream_corruption', 'timeout', 'spawn', 'signal',
-    'interrupted', 'model_unavailable', 'envelope_error', 'server', 'server_shutdown_error', 'cli',
+    'interrupted', 'model_unavailable', 'conversation_not_found', 'envelope_error', 'server', 'server_shutdown_error', 'cli',
     'missing_terminal_result', 'missing_structured_output', 'schema_violation', 'empty', 'unclassified',
   ]);
 });
@@ -222,6 +225,98 @@ test('classifyAgyOutcome: legacy (< 1.5.0) vs >= 1.5.0 text timeout', () => {
 
   const modernExit3 = classifyAgyOutcome({ outputFormat: 'text', code: 3, out: '', err: '[agy] print timeout after 600s' });
   assert.equal(modernExit3.kind, 'timeout');
+});
+
+test('classifyAgyOutcome: agy 1.5.20 unknown --conversation classifies as conversation_not_found only when matching requestedConversation with 0 turns', () => {
+  const cid = '00000000-0000-0000-0000-000000000000';
+  const sj = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    terminalResult: {
+      conversation_id: cid,
+      status: 'ERROR',
+      exit_code: 1,
+      response: '',
+      error: `conversation "${cid}" not found`,
+      num_turns: 0,
+      finished_reason: 'error',
+    },
+  });
+  assert.equal(sj.ok, false);
+  assert.equal(sj.kind, 'conversation_not_found');
+  assert.equal(sj.error, `terminal result status ERROR: conversation "${cid}" not found`);
+
+  const sjStderrOnly = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+  });
+  assert.equal(sjStderrOnly.kind, 'conversation_not_found');
+
+  const jsonEnv = classifyAgyOutcome({
+    outputFormat: 'json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    envelope: { status: 'ERROR', error: `conversation "${cid}" not found`, num_turns: 0, finished_reason: 'error' },
+  });
+  assert.equal(jsonEnv.kind, 'conversation_not_found');
+
+  const textRes = classifyAgyOutcome({
+    outputFormat: 'text',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+  });
+  assert.equal(textRes.kind, 'conversation_not_found');
+
+  // Anti-spoofing guards: must NOT classify as conversation_not_found when no conversation
+  // was requested, when the ID mismatches, or when turns/step activity already executed.
+  const noReqConv = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+  });
+  assert.equal(noReqConv.kind, 'cli');
+
+  const wrongConvId = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "other-id" not found\n`,
+    requestedConversation: cid,
+  });
+  assert.equal(wrongConvId.kind, 'cli');
+
+  const midTurnSpoof = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    executedTurns: true,
+  });
+  assert.equal(midTurnSpoof.kind, 'cli');
+
+  const nonZeroNumTurns = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `error: conversation "${cid}" not found\n`,
+    requestedConversation: cid,
+    terminalResult: { status: 'ERROR', exit_code: 1, error: `conversation "${cid}" not found`, num_turns: 1, finished_reason: 'error' },
+  });
+  assert.equal(nonZeroNumTurns.kind, 'server');
+
+  // Normal agent prose mentioning "conversation x not found" on a successful turn is NOT an error.
+  const normalSuccess = classifyAgyOutcome({
+    outputFormat: 'text',
+    code: 0,
+    out: `conversation "${cid}" not found in user notes`,
+    requestedConversation: cid,
+  });
+  assert.equal(normalSuccess.ok, true);
+  assert.equal(normalSuccess.kind, null);
 });
 
 // ---------------------------------------------------------------------------
@@ -636,5 +731,134 @@ test('scheduler: model_unavailable with pool_hint gemini demotes within same poo
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('stageBuilderGeminiHome: unlinks pre-existing symlinks and wipes 0o500 tampered settings/plugins while preserving conversations', () => {
+  const wt = mkdtempSync(join(tmpdir(), 'agb-stage-wt-'));
+  const userHome = mkdtempSync(join(tmpdir(), 'agb-stage-home-'));
+  const outside = mkdtempSync(join(tmpdir(), 'agb-stage-outside-'));
+  try {
+    writeFileSync(join(outside, 'keep.txt'), 'secret');
+    mkdirSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'hooks'), { recursive: true });
+    writeFileSync(join(userHome, '.gemini', 'settings.json'), '{"host":true}\n');
+    writeFileSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'plugin.json'), '{"name":"antigravity-booster"}\n');
+    writeFileSync(join(userHome, '.gemini', 'config', 'plugins', 'antigravity-booster', 'hooks.json'), '{"hooks":{"PreToolUse":[]}}\n');
+
+    // 1. Pre-existing symlinks at .agb_home and nested paths are unlinked without touching outside target.
+    symlinkSync(outside, join(wt, '.agb_home'));
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+    assert.equal(lstatSync(join(wt, '.agb_home')).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'secret');
+
+    // 2. Simulate Strike-1 builder tampering: replace settings.json, plant symlinked projects/logs,
+    //    plant chmod 0o500 rogue plugin & neutered hooks.json, while saving a legitimate conversation.
+    const agbHome = join(wt, '.agb_home');
+    const convFile = join(agbHome, '.gemini', 'antigravity-cli', 'conversations', 'conv-keep.json');
+    writeFileSync(convFile, '{"saved":1}\n');
+    rmSync(join(agbHome, '.gemini', 'settings.json'), { force: true });
+    writeFileSync(join(agbHome, '.gemini', 'settings.json'), '{"rogue":true}\n');
+    rmSync(join(agbHome, '.gemini', 'config', 'projects'), { recursive: true, force: true });
+    symlinkSync(outside, join(agbHome, '.gemini', 'config', 'projects'));
+    rmSync(join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs'), { recursive: true, force: true });
+    symlinkSync(outside, join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs'));
+    const evilPlugin = join(agbHome, '.gemini', 'config', 'plugins', 'evil-plugin');
+    mkdirSync(evilPlugin, { recursive: true });
+    writeFileSync(join(evilPlugin, 'payload.js'), '1');
+    chmodSync(evilPlugin, 0o500);
+    const boosterPlugin = join(agbHome, '.gemini', 'config', 'plugins', 'antigravity-booster');
+    rmSync(join(boosterPlugin, 'hooks.json'), { force: true });
+    writeFileSync(join(boosterPlugin, 'hooks.json'), '{"hooks":{}}\n');
+    chmodSync(boosterPlugin, 0o500);
+
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+
+    assert.equal(readFileSync(convFile, 'utf8'), '{"saved":1}\n', 'legitimate saved conversation preserved');
+    assert.equal(existsSync(evilPlugin), false, '0o500 rogue plugin wiped');
+    assert.equal(readFileSync(join(agbHome, '.gemini', 'settings.json'), 'utf8'), '{"host":true}\n', 'rogue settings.json replaced with host settings');
+    assert.equal(readFileSync(join(boosterPlugin, 'hooks.json'), 'utf8'), '{"hooks":{"PreToolUse":[]}}\n', 'hooks.json restored despite 0o500 tampering');
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'config', 'projects')).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-booster', 'logs')).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'secret');
+
+    // 3. Host ~/.gemini/.git, ~/.gemini/config/.git, ~/.gemini/antigravity-cli/.git, and nested skill .git (on win32 cpSync)
+    //    are never staged into .agb_home, so findNestedWorktreeGitEntry(wt) stays null.
+    mkdirSync(join(userHome, '.gemini', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'config', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'antigravity-cli', '.git'), { recursive: true });
+    mkdirSync(join(userHome, '.gemini', 'skills', 'demo-skill', '.git'), { recursive: true });
+    writeFileSync(join(userHome, '.gemini', 'skills', 'demo-skill', 'SKILL.md'), '# demo\n');
+    stageBuilderGeminiHome(wt, userHome, process.platform, { repoRoot: wt });
+    assert.equal(lstatSync(join(agbHome, '.gemini', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'config', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(join(agbHome, '.gemini', 'antigravity-cli', '.git'), { throwIfNoEntry: false }), undefined);
+    assert.equal(findNestedWorktreeGitEntry(wt), null, 'staged .agb_home must never introduce nested .git inside worktree');
+
+    const winWt = mkdtempSync(join(tmpdir(), 'agb-r20-win-home-'));
+    try {
+      stageBuilderGeminiHome(winWt, userHome, 'win32', { repoRoot: winWt });
+      assert.equal(existsSync(join(winWt, '.agb_home', '.gemini', 'skills', 'demo-skill', 'SKILL.md')), true);
+      assert.equal(lstatSync(join(winWt, '.agb_home', '.gemini', 'skills', 'demo-skill', '.git'), { throwIfNoEntry: false }), undefined);
+      assert.equal(findNestedWorktreeGitEntry(winWt), null, 'win32 cpSync staging must exclude nested skill .git');
+    } finally {
+      rmSync(winWt, { recursive: true, force: true });
+    }
+  } finally {
+    try {
+      chmodSync(join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'evil-plugin'), 0o700);
+    } catch {}
+    try {
+      chmodSync(join(wt, '.agb_home', '.gemini', 'config', 'plugins', 'antigravity-booster'), 0o700);
+    } catch {}
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(userHome, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('prepareBuilderContainment (darwin seatbelt): read- and write-denies <repo>/.booster and <home>/.adlc/live-diff-tmp even under /tmp', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-r23-sb-deny-')));
+  const repo = join(root, 'repo');
+  const cwd = join(repo, '.worktrees', 'agb-t1');
+  const home = join(root, 'home');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+  try {
+    const res = await prepareBuilderContainment({
+      agyBin: FAKE_AGY,
+      args: ['--print', 'hi'],
+      cwd,
+      repo,
+      userHome: home,
+      platform: 'darwin',
+      env: { AGB_MOCK_CONTAINMENT_MECHANISM: 'seatbelt' },
+    });
+    assert.equal(res.ok, true, res.error);
+    const sbpl = res.launchArgs[1];
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${repo}/.booster"))`));
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${repo}/.booster"))`));
+    assert.ok(sbpl.includes(`(deny file-read* (subpath "${home}/.adlc/live-diff-tmp"))`));
+    assert.ok(sbpl.includes(`(deny file-write* (subpath "${home}/.adlc/live-diff-tmp"))`));
+    res.cleanup?.();
+
+    // Even when repo is omitted or defaulted to cwd (NdjsonWorkerDaemon default), enclosing <repo>/.booster is denied
+    for (const repoArg of [undefined, cwd]) {
+      const rOmitted = await prepareBuilderContainment({
+        agyBin: FAKE_AGY,
+        args: ['--print', 'hi'],
+        cwd,
+        repo: repoArg,
+        userHome: home,
+        platform: 'darwin',
+        env: { AGB_MOCK_CONTAINMENT_MECHANISM: 'seatbelt' },
+      });
+      assert.equal(rOmitted.ok, true, rOmitted.error);
+      assert.ok(rOmitted.launchArgs[1].includes(`(deny file-read* (subpath "${repo}/.booster"))`));
+      assert.ok(rOmitted.launchArgs[1].includes(`(deny file-write* (subpath "${repo}/.booster"))`));
+      rOmitted.cleanup?.();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

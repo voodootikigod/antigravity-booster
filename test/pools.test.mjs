@@ -2080,12 +2080,70 @@ test('withLockSync and withLock: timeout measures lock waiting only, not the sta
   }
 });
 
-test('probeQuota and refreshQuota default to defaultAgyBin() via resolveAgyBinary()', () => {
+test('probeQuota and refreshQuota default to defaultAgyBin() via resolveAgyBinary() and honor partial opts.env', async () => {
   const src = readFileSync(new URL('../lib/pools.mjs', import.meta.url), 'utf8');
   assert.match(src, /function defaultAgyBin\(\)/);
   assert.match(src, /resolveAgyBinary\(\)/);
   assert.match(src, /probeQuota\(agyBin = defaultAgyBin\(\)/);
   assert.match(src, /refreshQuota\(agyBin = defaultAgyBin\(\)/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agb-pools-partial-env-'));
+  const savedAgyBin = process.env.AGB_AGY_BIN;
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  delete process.env.AGB_AGY_BIN;
+  process.env.AGB_POOLS_DIR = dir;
+  try {
+    mkdirSync(join(dir, '.local', 'bin'), { recursive: true });
+    symlinkSync(QUOTA_FAKE_AGY, join(dir, '.local', 'bin', 'agy'));
+    const probed = await probeQuota(undefined, { env: { AGB_HOME_DIR: dir } });
+    assert.equal(typeof probed.gemini.fiveHourRemainingPercent, 'number');
+
+    const pools = new PoolSet(undefined, { repo: dir });
+    const seededQuota = {
+      gemini: {
+        fiveHourRemainingPercent: 88,
+        fiveHourResetTime: futureIso(3600),
+        weeklyRemainingPercent: 84,
+        weeklyResetTime: futureIso(86400),
+      },
+      claude_gpt: {
+        fiveHourRemainingPercent: 77,
+        fiveHourResetTime: futureIso(3600),
+        weeklyRemainingPercent: 75,
+        weeklyResetTime: futureIso(86400),
+      },
+    };
+    assert.equal(writeStatusLineQuotaCache(seededQuota, { minWriteIntervalMs: 0 }), true);
+
+    const cachedRefresh = await pools.refreshQuota(undefined, {
+      allowStatusCache: true,
+      env: { AGB_HOME_DIR: dir },
+    });
+    assert.equal(cachedRefresh.ok, true);
+    assert.equal(cachedRefresh.fromStatusCache, true, 'seeded statusline cache must be used when neither ignore flag nor custom bin is set');
+
+    const refreshed = await pools.refreshQuota(undefined, {
+      allowStatusCache: true,
+      env: { AGB_HOME_DIR: dir, AGB_IGNORE_STATUS_QUOTA_CACHE: '1' },
+    });
+    assert.equal(refreshed.ok, true, refreshed.error);
+    assert.equal(refreshed.fromStatusCache, undefined, 'AGB_IGNORE_STATUS_QUOTA_CACHE=1 in opts.env must bypass populated statusline cache');
+
+    // Re-seed with fresh values after probeQuota updated statusline cache, then verify caller env.AGB_AGY_BIN bypasses statusline cache
+    assert.equal(writeStatusLineQuotaCache(seededQuota, { minWriteIntervalMs: 0 }), true);
+    const customBinRefresh = await pools.refreshQuota(undefined, {
+      allowStatusCache: true,
+      env: { AGB_HOME_DIR: dir, AGB_AGY_BIN: QUOTA_FAKE_AGY },
+    });
+    assert.equal(customBinRefresh.ok, true, customBinRefresh.error);
+    assert.equal(customBinRefresh.fromStatusCache, undefined, 'caller opts.env.AGB_AGY_BIN must bypass statusline cache');
+  } finally {
+    if (savedAgyBin === undefined) delete process.env.AGB_AGY_BIN;
+    else process.env.AGB_AGY_BIN = savedAgyBin;
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('withLock + withLockSync: synchronous withLock callback releases lock in the same tick without self-deadlocking concurrent withLockSync', async () => {

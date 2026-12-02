@@ -17,15 +17,18 @@ import {
   ALL_MODELS,
   ARL_LENS_MODELS,
   CODE_ARL_LENSES,
+  ENTERPRISE_MODEL_ALIASES,
   MODELS,
   MODEL_ALIASES,
   PLAN_ARL_LENSES,
+  RETIRED_MODEL_MAP,
   ROLE_MODELS,
   familyOf,
   poolOf,
   resolveModelSlug,
 } from '../lib/models.mjs';
 import {
+  KNOWN_COMPAT_MODEL_SLUGS,
   agyModelsStdoutSync,
   compareModelCatalog,
   parseAgyModelRows,
@@ -36,6 +39,7 @@ const DISPLAY_BY_SLUG = new Map(
     slug,
     alias
       .replace(/\b[a-z]/g, (c) => c.toUpperCase())
+      .replace(/\(Xhigh\)/g, '(XHigh)')
       .replace(/^Gpt-Oss\b/, 'GPT-OSS')
       .replace(/\b(\d+)b\b/, (_, n) => `${n}B`),
   ])
@@ -59,24 +63,35 @@ export function auditModels(liveModels) {
   const comparison = compareModelCatalog(
     liveSlugs,
     ALL_MODELS,
-    Object.keys(MODEL_ALIASES)
+    [...Object.keys(MODEL_ALIASES), ...KNOWN_COMPAT_MODEL_SLUGS]
   );
 
   for (const item of liveModels) {
     const slug = typeof item === 'string' ? item : item.slug;
     const displayName = typeof item === 'string' ? item : (item.displayName ?? slug);
+    const slugLower = slug.toLowerCase();
+    const displayLower = displayName.toLowerCase();
     const isMapped = Object.values(MODELS).some((list) => list.includes(slug) || list.includes(displayName));
-    const resolvedSlug = resolveModelSlug(slug);
+    const retiredTarget = Object.hasOwn(RETIRED_MODEL_MAP, slugLower)
+      ? RETIRED_MODEL_MAP[slugLower]
+      : (Object.hasOwn(RETIRED_MODEL_MAP, displayLower) ? RETIRED_MODEL_MAP[displayLower] : null);
+    const enterpriseTarget = Object.hasOwn(ENTERPRISE_MODEL_ALIASES, slugLower)
+      ? ENTERPRISE_MODEL_ALIASES[slugLower]
+      : (Object.hasOwn(ENTERPRISE_MODEL_ALIASES, displayLower) ? ENTERPRISE_MODEL_ALIASES[displayLower] : null);
+    const resolvedSlug = retiredTarget ?? enterpriseTarget ?? resolveModelSlug(slug);
     const hasAlias = Boolean(
-      Object.hasOwn(MODEL_ALIASES, slug.toLowerCase()) ||
-      Object.hasOwn(MODEL_ALIASES, displayName.toLowerCase())
+      retiredTarget ||
+      enterpriseTarget ||
+      Object.hasOwn(MODEL_ALIASES, slugLower) ||
+      Object.hasOwn(MODEL_ALIASES, displayLower)
     );
 
     let pool = 'unassigned';
     let family = 'unassigned';
     try {
-      pool = poolOf(slug);
-      family = familyOf(slug);
+      const targetForPool = retiredTarget ?? enterpriseTarget ?? slug;
+      pool = poolOf(targetForPool);
+      family = familyOf(targetForPool);
     } catch {
       // unassigned
     }
@@ -111,13 +126,15 @@ export function buildModelsReferencePayload(liveModels = parseAgyModelsOutput(CA
   const audit = auditModels(liveModels);
   return {
     schema_version: '1.0',
-    catalog: audit.report.map((r) => ({
-      slug: r.slug,
-      display_name: r.displayName,
-      pool: r.pool,
-      family: r.family,
-      status: r.status,
-    })),
+    catalog: audit.report
+      .filter((r) => r.status === 'MAPPED')
+      .map((r) => ({
+        slug: r.slug,
+        display_name: r.displayName,
+        pool: r.pool,
+        family: r.family,
+        status: r.status,
+      })),
     code_lenses: Object.fromEntries(
       CODE_ARL_LENSES.map((lens) => [lens, ARL_LENS_MODELS[lens]])
     ),

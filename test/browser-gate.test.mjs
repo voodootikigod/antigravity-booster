@@ -228,7 +228,7 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
       assert.equal(gtSkip.stages.browserGate.reason, 'skipBrowser');
       mode = 'ok';
 
-      // Symlinked screenshot source is rejected
+      // Symlinked screenshot source (leaf and symlinked ancestor directory) is rejected, and sensitive env vars are scrubbed from checkCmd (SEC-R42-03)
       const symShot = join(shotTmp, 'sym.png');
       symlinkSync(extShot, symShot);
       await assert.rejects(
@@ -246,6 +246,127 @@ test('runBrowserGate enforces Wave 2 A9 policy (enforced vs advisory), captures 
           ),
         /symbolic link not allowed/i
       );
+
+      const symParentDir = join(repo, 'sym-shot-dir');
+      symlinkSync(shotTmp, symParentDir, 'dir');
+      await assert.rejects(
+        () =>
+          runBrowserGate(
+            repo,
+            {
+              id: 'T-BG-1',
+              browserGate: {
+                url: localUrl,
+                checkCmd: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({ screenshots: ["sym-shot-dir/home.png"] }))'`,
+              },
+            },
+            { changedFiles: ['app/View.tsx'], env: {} }
+          ),
+        /symbolic link not allowed/i
+      );
+      rmSync(symParentDir, { force: true });
+
+      const envScrubRes = await runBrowserGate(
+        repo,
+        {
+          id: 'T-BG-1',
+          browserGate: {
+            url: localUrl,
+            checkCmd: `${JSON.stringify(process.execPath)} -e 'if (process.env.ADLC_ADMIN_KEY || process.env.AGB_HOLDOUT_DIR || process.env.OPENAI_API_KEY) process.exit(9); console.log(JSON.stringify({ consoleErrors: [], serverErrors: [] }))'`,
+          },
+        },
+        {
+          changedFiles: ['app/View.tsx'],
+          env: {
+            ...process.env,
+            ADLC_ADMIN_KEY: 'secret-admin-key',
+            AGB_HOLDOUT_DIR: '/tmp/secret-holdouts',
+            OPENAI_API_KEY: 'sk-secret',
+          },
+        },
+      );
+      assert.equal(envScrubRes.ok, true, `expected checkCmd env secrets to be scrubbed: ${JSON.stringify(envScrubRes)}`);
+
+      // 7. R43: worktree-relative screenshot resolution (baseCwd = checkCwd) and out-of-bounds / .adlc screenshot rejection
+      const origProcTmpDir = process.env.TMPDIR;
+      const isolatedSysTmp = mkdtempSync(join(tmpdir(), 'agb-bg-isotmp-'));
+      const bgWt = mkdtempSync(join(tmpdir(), 'agb-bg-wt-'));
+      const nonTmpOutsideParent = mkdtempSync(join(tmpdir(), 'agb-bg-outside-'));
+      try {
+        process.env.TMPDIR = isolatedSysTmp;
+        mkdirSync(join(bgWt, '.adlc'), { recursive: true });
+        mkdirSync(join(bgWt, '.ADLC'), { recursive: true });
+        mkdirSync(join(bgWt, '.BOOSTER'), { recursive: true });
+        writeFileSync(join(bgWt, 'wt-rel.png'), ONE_PIXEL_PNG);
+        writeFileSync(join(bgWt, '.adlc', 'adlc-secret.png'), ONE_PIXEL_PNG);
+        writeFileSync(join(bgWt, '.ADLC', 'upper-adlc.png'), ONE_PIXEL_PNG);
+        writeFileSync(join(bgWt, '.BOOSTER', 'upper-booster.png'), ONE_PIXEL_PNG);
+        const outsideLeakShot = join(nonTmpOutsideParent, 'outside-leak.png');
+        writeFileSync(outsideLeakShot, ONE_PIXEL_PNG);
+
+        const wtShotRes = await runBrowserGate(
+          repo,
+          {
+            id: 'T-BG-WT',
+            browserGate: {
+              url: localUrl,
+              routes: ['/'],
+              checkCmd: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({ screenshots: ["wt-rel.png", ".adlc/adlc-secret.png", ".ADLC/upper-adlc.png", ".BOOSTER/upper-booster.png", ${JSON.stringify(outsideLeakShot)}] }))'`,
+            },
+          },
+          {
+            worktree: bgWt,
+            changedFiles: ['app/View.tsx'],
+            runId: 'r43-wt',
+            env: {},
+          },
+        );
+        assert.equal(wtShotRes.ok, true, JSON.stringify(wtShotRes));
+        assert.equal(wtShotRes.screenshots.length, 1, 'must stage worktree-relative screenshot and ignore .adlc / out-of-bounds paths');
+        assert.equal(wtShotRes.screenshots[0].name, '01-wt-rel.png');
+        assert.equal(existsSync(join(repo, wtShotRes.screenshots[0].path)), true);
+
+        if (process.platform === 'linux') {
+          const { spawnSync } = await import('node:child_process');
+          const canBwrap =
+            spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'true'], { stdio: 'ignore' }).status === 0;
+          if (canBwrap) {
+            const bgHome = mkdtempSync(join(tmpdir(), 'agb-bg-home-'));
+            try {
+              const sbxShotCmd = `${JSON.stringify(process.execPath)} -e 'const fs=require("fs"),p=require("path");const out=p.join(process.env.TMPDIR,"sbx.png");fs.writeFileSync(out,Buffer.from(${JSON.stringify(ONE_PIXEL_PNG.toString('base64'))},"base64"));console.log(JSON.stringify({screenshots:[out,${JSON.stringify(extShot)}]}))'`;
+              const sbxShotRes = await runBrowserGate(
+                repo,
+                {
+                  id: 'T-BG-SBX',
+                  browserGate: {
+                    url: localUrl,
+                    routes: ['/'],
+                    checkCmd: sbxShotCmd,
+                  },
+                },
+                {
+                  worktree: bgWt,
+                  sandbox: true,
+                  changedFiles: ['app/View.tsx'],
+                  runId: 'r43-sbx',
+                  env: { ...process.env, AGB_HOME_DIR: bgHome },
+                },
+              );
+              assert.equal(sbxShotRes.ok, true, JSON.stringify(sbxShotRes));
+              assert.equal(sbxShotRes.screenshots.length, 1, 'sandboxed browserGate must stage TMPDIR screenshot and drop host tmpdir path outside scratch');
+              assert.equal(sbxShotRes.screenshots[0].name, '01-sbx.png');
+            } finally {
+              rmSync(bgHome, { recursive: true, force: true });
+            }
+          }
+        }
+      } finally {
+        if (origProcTmpDir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = origProcTmpDir;
+        rmSync(isolatedSysTmp, { recursive: true, force: true });
+        rmSync(bgWt, { recursive: true, force: true });
+        rmSync(nonTmpOutsideParent, { recursive: true, force: true });
+      }
     } finally {
       rmSync(shotTmp, { recursive: true, force: true });
     }

@@ -1,0 +1,20 @@
+{
+  "body": "After Wave 1 and Wave 2 land, update USAGE.md and website/content/docs/** to reflect RECOMMENDED_AGY_VERSION = '1.5.20', document agy conversations compact / agy conversations clean alongside agb brains and agb sweep for reclaiming local CLI trajectory disk usage, note valid abstract model tiers (inherit, pro, flash, flash_lite) for custom/plugin agents/*.md, and run node website/scripts/gen-reference.mjs so website/generated/** has zero drift.\n\nAcceptance criteria:\n1. website/generated/** has zero drift. Verify: node website/scripts/gen-reference.mjs --check\n2. Suite passes. Verify: npm test",
+  "category": "docs",
+  "completed": true,
+  "duration": 1,
+  "edges": [],
+  "id": "t-docs-refresh-1-5-20",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs"
+  ],
+  "scope": [
+    "USAGE.md",
+    "website/content/docs/**",
+    "website/generated/**"
+  ],
+  "title": "Update operational docs and regenerate website reference pages for agy 1.5.20"
+}

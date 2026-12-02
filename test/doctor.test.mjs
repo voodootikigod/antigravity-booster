@@ -40,9 +40,9 @@ test('checkAgyBinary: passes when fake-agy is provided', async () => {
   assert.equal(res.version, RECOMMENDED_AGY_VERSION);
 });
 
-test('checkAgyBinary: version bands (< 1.5.17 fail, >= 1.5.17 pass)', async () => {
+test('checkAgyBinary: version bands (< 1.5.17 fail, 1.5.17..1.5.19 warn, >= 1.5.20 pass)', async () => {
   assert.equal(MIN_AGY_VERSION, '1.5.17');
-  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.17');
+  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.20');
   const FAKE_AGY = join(process.cwd(), 'test/fixtures/fake-agy');
   const at = (v) => checkAgyBinary({ env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: v } });
 
@@ -53,12 +53,23 @@ test('checkAgyBinary: version bands (< 1.5.17 fail, >= 1.5.17 pass)', async () =
     assert.match(fail.fix, /Upgrade agy to >= 1\.5\.17/);
   }
 
-  for (const v of ['1.5.17', '1.6.0']) {
+  for (const v of ['1.5.17', '1.5.18', '1.5.19']) {
+    const warn = await at(v);
+    assert.equal(warn.level, 'warn', v);
+    assert.equal(warn.version, v);
+    assert.match(warn.fix, /Upgrade agy to >= 1\.5\.20/);
+  }
+
+  for (const v of ['1.5.20', '1.6.0']) {
     const pass = await at(v);
     assert.equal(pass.level, 'pass', v);
     assert.equal(pass.version, v);
     assert.equal(pass.fix, null);
   }
+
+  const malformed = await at('dev-snapshot');
+  assert.equal(malformed.level, 'fail');
+  assert.match(malformed.detail, /unrecognized version output/);
 });
 
 test('checkHookLogDir: pass when healthy, warn on marker or symlinked log dir/file', () => {
@@ -555,6 +566,7 @@ test('checkModelCatalog: passes against the live-catalog fixture', async () => {
   const res = await checkModelCatalog({ env: { AGB_AGY_BIN: FAKE_AGY } });
   assert.strictEqual(res.name, 'Model catalog');
   assert.strictEqual(res.level, 'pass');
+  assert.strictEqual(res.detail, '19 models match');
   assert.strictEqual(res.fix, null);
 });
 
@@ -643,6 +655,54 @@ test('checkModelCatalog: retired-only and unrecognized-only drift each warn on t
   } finally {
     rmSync(retiredOnly.dir, { recursive: true, force: true });
     rmSync(unknownOnly.dir, { recursive: true, force: true });
+  }
+});
+
+test('checkModelCatalog: passes when all ALL_MODELS match plus known Enterprise or sunset-overlap aliases', async () => {
+  const { MODELS } = await import('../lib/models.mjs');
+  const all = Object.values(MODELS).flat();
+  const row = (s) => `${s}\t${s}`;
+  const withCompat = fakeAgyModels([
+    ...all.map(row),
+    row('gemini-3.7-flash-high'),
+    row('gemini-3.1-pro-high'),
+    row('gemini-4-argon-high'),
+    row('gemini-3.8-flash-high'),
+    row('gpt-oss-120b-medium'),
+  ]);
+  const fakeBadAgentDir = mkdtempSync(join(tmpdir(), 'agb-fake-plugin-bad-tier-'));
+  try {
+    const res = await checkModelCatalog({ env: { AGB_AGY_BIN: withCompat.bin } });
+    assert.strictEqual(res.level, 'pass');
+    assert.match(res.detail, /19 models match \(\+5 compat\/sunset aliases\)/);
+    assert.strictEqual(res.fix, null);
+
+    // Duplicate PTY rows of an existing ALL_MODELS slug must NOT report false compat/sunset aliases.
+    const dupOnly = await checkModelCatalog({
+      env: {},
+      modelsPromise: Promise.resolve([...all, all[0], all[1]].map(row).join('\n')),
+    });
+    assert.strictEqual(dupOnly.level, 'pass');
+    assert.strictEqual(dupOnly.detail, '19 models match');
+
+    // Also verify fake-agy plugin validate --json enforces valid agent model tiers like agy 1.5.20.
+    writeFileSync(join(fakeBadAgentDir, 'plugin.json'), '{"name":"bad-tier"}\n');
+    mkdirSync(join(fakeBadAgentDir, 'agents'), { recursive: true });
+    writeFileSync(
+      join(fakeBadAgentDir, 'agents', 'bad.md'),
+      '---\nname: bad\ndescription: test\nmodel: gemini-4-neon-high\n---\nprompt\n',
+    );
+    const FAKE_AGY = join(process.cwd(), 'test/fixtures/fake-agy');
+    const vRes = spawnSync(FAKE_AGY, ['plugin', 'validate', '--strict', '--json', fakeBadAgentDir], { encoding: 'utf8' });
+    assert.strictEqual(vRes.status, 1);
+    const parsed = JSON.parse(vRes.stdout);
+    assert.strictEqual(parsed.valid, false);
+    assert.strictEqual(parsed.components.agents, 0);
+    assert.strictEqual(parsed.findings.length, 1);
+    assert.match(parsed.findings[0].message, /Invalid model tier gemini-4-neon-high/);
+  } finally {
+    rmSync(withCompat.dir, { recursive: true, force: true });
+    rmSync(fakeBadAgentDir, { recursive: true, force: true });
   }
 });
 

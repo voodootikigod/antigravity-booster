@@ -1131,21 +1131,32 @@ test('runAgy builder: forwards spawn env to attestation verification on Windows'
   }
 });
 
-test('runAgy builder: bwrap containment mounts external gitdir and alternates read-write and read-only', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-bwrap-git-wt-'));
-  const extGitDir = mkdtempSync(join(tmpdir(), 'agb-bwrap-extgit-'));
-  const altDir = mkdtempSync(join(tmpdir(), 'agb-bwrap-altobjects-'));
+test('runAgy builder: bwrap containment mounts contained external gitdir and repo alternates while rejecting out-of-repo or cross-ticket targets', async () => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'agb-bwrap-git-repo-'));
+  const rogueDir = mkdtempSync(join(tmpdir(), 'agb-bwrap-rogue-'));
   const savedMech = process.env.AGB_MOCK_CONTAINMENT_MECHANISM;
 
   try {
     process.env.AGB_MOCK_CONTAINMENT_MECHANISM = 'bwrap_pid';
 
+    const dir = join(repoDir, '.worktrees', 'agb-t1');
+    const extGitDir = join(repoDir, '.worktrees', '.attempt_git', 'agb-t1');
+    const otherGitDir = join(repoDir, '.worktrees', '.attempt_git', 'agb-t2');
+    const altDir = join(repoDir, '.git', 'objects');
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(extGitDir, 'objects', 'info'), { recursive: true });
+    mkdirSync(otherGitDir, { recursive: true });
+    mkdirSync(altDir, { recursive: true });
+    mkdirSync(rogueDir, { recursive: true });
+    writeFileSync(join(extGitDir, 'HEAD'), 'ref: refs/heads/candidate\n');
+    writeFileSync(join(otherGitDir, 'HEAD'), 'ref: refs/heads/candidate\n');
+    writeFileSync(join(rogueDir, 'HEAD'), 'ref: refs/heads/rogue\n');
+
     // Configure .git pointer file in worktree
     writeFileSync(join(dir, '.git'), `gitdir: ${extGitDir}\n`);
 
-    // Configure alternates file in external gitdir
-    mkdirSync(join(extGitDir, 'objects', 'info'), { recursive: true });
-    writeFileSync(join(extGitDir, 'objects', 'info', 'alternates'), `${altDir}\n`);
+    // Configure alternates file with BOTH canonical repo objects and a rogue host path
+    writeFileSync(join(extGitDir, 'objects', 'info', 'alternates'), `${altDir}\n${rogueDir}\n`);
 
     let spawnedArgs = null;
     let spawnedBin = null;
@@ -1154,6 +1165,7 @@ test('runAgy builder: bwrap containment mounts external gitdir and alternates re
       model: 'gemini-flash',
       prompt: 'Ticket T1 TICKET-DONE',
       cwd: dir,
+      repo: repoDir,
       bin: FAKE_AGY,
       outputFormat: 'stream-json',
       role: 'builder',
@@ -1168,26 +1180,55 @@ test('runAgy builder: bwrap containment mounts external gitdir and alternates re
 
     assert.ok(spawnedBin && spawnedBin.endsWith('bwrap'));
 
-    let realExtGitDir;
-    try { realExtGitDir = realpathSync(extGitDir); } catch { realExtGitDir = extGitDir; }
-    let realAltDir;
-    try { realAltDir = realpathSync(altDir); } catch { realAltDir = altDir; }
+    const realExtGitDir = realpathSync(extGitDir);
+    const realAltDir = realpathSync(altDir);
+    const realRogueDir = realpathSync(rogueDir);
+    const realOtherGitDir = realpathSync(otherGitDir);
 
-    // extGitDir must be bound read-write (--bind)
+    // extGitDir must be bound read-write (--bind), followed by --ro-bind submounts for hooks, info, objects/info, and alternates
     const extGitIdx = spawnedArgs.indexOf(realExtGitDir);
     assert.ok(extGitIdx >= 2, 'external gitdir must be in spawnargs');
     assert.equal(spawnedArgs[extGitIdx - 1], '--bind', 'external gitdir must be mounted --bind (read-write)');
+    for (const roSub of ['hooks', 'info', join('objects', 'info'), join('objects', 'info', 'alternates')]) {
+      const realRo = realpathSync(join(extGitDir, roSub));
+      const roIdx = spawnedArgs.indexOf(realRo);
+      assert.ok(roIdx > extGitIdx, `${roSub} must be mounted after external gitdir --bind`);
+      assert.equal(spawnedArgs[roIdx - 1], '--ro-bind', `${roSub} must be mounted --ro-bind`);
+    }
 
-    // altDir must be bound read-only (--ro-bind)
+    // canonical repo .git/objects must be bound read-only (--ro-bind), rogueDir must NOT be mounted
     const altIdx = spawnedArgs.indexOf(realAltDir);
     assert.ok(altIdx >= 2, 'alternates dir must be in spawnargs');
     assert.equal(spawnedArgs[altIdx - 1], '--ro-bind', 'alternates dir must be mounted --ro-bind (read-only)');
+    assert.equal(spawnedArgs.includes(realRogueDir), false, 'unvalidated alternates path must be rejected');
+
+    // Cross-ticket and out-of-repo .git pointers must NOT be mounted
+    for (const badTarget of [otherGitDir, rogueDir]) {
+      writeFileSync(join(dir, '.git'), `gitdir: ${badTarget}\n`);
+      let badArgs = null;
+      await runAgy({
+        model: 'gemini-flash',
+        prompt: 'Ticket T1 TICKET-DONE',
+        cwd: dir,
+        repo: repoDir,
+        bin: FAKE_AGY,
+        outputFormat: 'stream-json',
+        role: 'builder',
+        sandbox: true,
+        containment: true,
+        platform: 'linux',
+        onSpawn: (p) => {
+          badArgs = p.spawnargs;
+        },
+      });
+      assert.equal(badArgs.includes(realOtherGitDir), false, 'cross-ticket gitdir must not be mounted');
+      assert.equal(badArgs.includes(realRogueDir), false, 'out-of-repo gitdir must not be mounted');
+    }
   } finally {
     if (savedMech === undefined) delete process.env.AGB_MOCK_CONTAINMENT_MECHANISM;
     else process.env.AGB_MOCK_CONTAINMENT_MECHANISM = savedMech;
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(extGitDir, { recursive: true, force: true });
-    rmSync(altDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(rogueDir, { recursive: true, force: true });
   }
 });
 
@@ -1431,24 +1472,32 @@ test('runAgy builder: bwrap containment launches resolved executable when agyBin
   }
 });
 
-test('runAgy builder: seatbelt containment profile includes external gitdir and alternates rules on darwin', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-seatbelt-git-'));
-  const extGitDir = mkdtempSync(join(tmpdir(), 'agb-seatbelt-extgit-'));
-  const altDir = mkdtempSync(join(tmpdir(), 'agb-seatbelt-alt-'));
+test('runAgy builder: seatbelt containment profile includes contained external gitdir and repo alternates while rejecting out-of-repo targets on darwin', async () => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'agb-seatbelt-repo-'));
+  const rogueDir = mkdtempSync(join(tmpdir(), 'agb-seatbelt-rogue-'));
   const savedMech = process.env.AGB_MOCK_CONTAINMENT_MECHANISM;
 
   try {
     process.env.AGB_MOCK_CONTAINMENT_MECHANISM = 'seatbelt';
 
-    writeFileSync(join(dir, '.git'), `gitdir: ${extGitDir}\n`);
+    const dir = join(repoDir, '.worktrees', 'agb-t1');
+    const extGitDir = join(repoDir, '.worktrees', '.attempt_git', 'agb-t1');
+    const altDir = join(repoDir, '.git', 'objects');
+    mkdirSync(dir, { recursive: true });
     mkdirSync(join(extGitDir, 'objects', 'info'), { recursive: true });
-    writeFileSync(join(extGitDir, 'objects', 'info', 'alternates'), `${altDir}\n`);
+    mkdirSync(altDir, { recursive: true });
+    writeFileSync(join(extGitDir, 'HEAD'), 'ref: refs/heads/candidate\n');
+    writeFileSync(join(rogueDir, 'HEAD'), 'ref: refs/heads/rogue\n');
+
+    writeFileSync(join(dir, '.git'), `gitdir: ${extGitDir}\n`);
+    writeFileSync(join(extGitDir, 'objects', 'info', 'alternates'), `${altDir}\n${rogueDir}\n`);
 
     let capturedArgs = null;
     await runAgy({
       model: 'gemini-flash',
       prompt: 'Ticket T1',
       cwd: dir,
+      repo: repoDir,
       bin: FAKE_AGY,
       role: 'builder',
       platform: 'darwin',
@@ -1463,20 +1512,205 @@ test('runAgy builder: seatbelt containment profile includes external gitdir and 
     assert.equal(capturedArgs[1], '-p');
     const profile = capturedArgs[2];
 
-    let realExtGitDir;
-    try { realExtGitDir = realpathSync(extGitDir); } catch { realExtGitDir = extGitDir; }
-    let realAltDir;
-    try { realAltDir = realpathSync(altDir); } catch { realAltDir = altDir; }
+    const realExtGitDir = realpathSync(extGitDir);
+    const realAltDir = realpathSync(altDir);
+    const realRogueDir = realpathSync(rogueDir);
+    const realAltFile = realpathSync(join(extGitDir, 'objects', 'info', 'alternates'));
 
+    const allowExtWriteIdx = profile.indexOf(`(allow file-write* (subpath "${realExtGitDir}"))`);
     assert.ok(profile.includes(`(allow file-read* (subpath "${realExtGitDir}"))`), 'profile must allow reading external gitdir');
-    assert.ok(profile.includes(`(allow file-write* (subpath "${realExtGitDir}"))`), 'profile must allow writing external gitdir');
-    assert.ok(profile.includes(`(allow file-read* (subpath "${realAltDir}"))`), 'profile must allow reading alternates');
+    assert.ok(allowExtWriteIdx >= 0, 'profile must allow writing external gitdir');
+    for (const denySub of [
+      realpathSync(join(extGitDir, 'hooks')),
+      realpathSync(join(extGitDir, 'info')),
+      `${realExtGitDir}/commondir`,
+      `${realExtGitDir}/objects/info`,
+      realAltFile,
+    ]) {
+      const denyIdx = profile.indexOf(`(deny file-write* (subpath "${denySub}"))`);
+      assert.ok(denyIdx > allowExtWriteIdx, `profile must deny writing ${denySub} after allow rule`);
+    }
+    assert.ok(profile.includes(`(allow file-read* (subpath "${realAltDir}"))`), 'profile must allow reading canonical alternates');
+    assert.equal(profile.includes(`(allow file-read* (subpath "${realRogueDir}"))`), false, 'profile must reject rogue alternates');
+
+    writeFileSync(join(dir, '.git'), `gitdir: ${rogueDir}\n`);
+    let badCapturedArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T1',
+      cwd: dir,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      role: 'builder',
+      platform: 'darwin',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        badCapturedArgs = p.spawnargs;
+      },
+    });
+    assert.equal(badCapturedArgs[2].includes(realRogueDir), false, 'profile must reject out-of-repo gitdir');
+
+    // R44 (F-006): Linux bwrap parity — creates missing objects/info and mounts hooks, info, objects/info, and existing commondir read-only
+    const bwrapLinkedGitDir = join(repoDir, '.git', 'worktrees', 'agb-t1');
+    mkdirSync(join(bwrapLinkedGitDir, 'objects'), { recursive: true });
+    writeFileSync(join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(bwrapLinkedGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(bwrapLinkedGitDir, 'commondir'), '../..\n');
+    assert.equal(existsSync(join(bwrapLinkedGitDir, 'objects', 'info')), false, 'precondition: objects/info initially absent');
+    writeFileSync(join(dir, '.git'), `gitdir: ${bwrapLinkedGitDir}\n`);
+
+    process.env.AGB_MOCK_CONTAINMENT_MECHANISM = 'bwrap_pid';
+    let linuxGitSpawnArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T1 TICKET-DONE',
+      cwd: dir,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        linuxGitSpawnArgs = p.spawnargs;
+      },
+    });
+    assert.ok(linuxGitSpawnArgs, 'expected Linux bwrap spawn');
+    const realLinkedGit = realpathSync(bwrapLinkedGitDir);
+    const bindGitIdx = linuxGitSpawnArgs.findIndex(
+      (a, idx) => a === '--bind' && linuxGitSpawnArgs[idx + 1] === realLinkedGit && linuxGitSpawnArgs[idx + 2] === realLinkedGit,
+    );
+    assert.ok(bindGitIdx >= 0, 'expected --bind for external gitdir');
+    assert.equal(existsSync(join(realLinkedGit, 'objects', 'info')), true, 'missing objects/info must be pre-created for --ro-bind');
+    for (const roTarget of [
+      realpathSync(join(realLinkedGit, 'hooks')),
+      realpathSync(join(realLinkedGit, 'info')),
+      realpathSync(join(realLinkedGit, 'objects', 'info')),
+      join(realLinkedGit, 'commondir'),
+    ]) {
+      const roIdx = linuxGitSpawnArgs.findIndex(
+        (a, idx) => a === '--ro-bind' && linuxGitSpawnArgs[idx + 1] === roTarget && linuxGitSpawnArgs[idx + 2] === roTarget,
+      );
+      assert.ok(roIdx > bindGitIdx, `Linux bwrap must --ro-bind ${roTarget} after --bind ${realLinkedGit}`);
+    }
+
+    // R45 (F-009): symlinked objects/ or symlinked commondir inside external gitdir must not mkdir outside repo or bind gitdir
+    const poisonedGitDir = join(repoDir, '.git', 'worktrees', 'agb-t2');
+    const dirT2 = join(repoDir, '.worktrees', 'agb-t2');
+    mkdirSync(dirT2, { recursive: true });
+    mkdirSync(poisonedGitDir, { recursive: true });
+    writeFileSync(join(poisonedGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    symlinkSync(rogueDir, join(poisonedGitDir, 'objects'), 'dir');
+    writeFileSync(join(dirT2, '.git'), `gitdir: ${poisonedGitDir}\n`);
+    let poisonedSpawnArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T2 TICKET-DONE',
+      cwd: dirT2,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        poisonedSpawnArgs = p.spawnargs;
+      },
+    });
+    assert.equal(existsSync(join(rogueDir, 'info')), false, 'symlinked objects/ must never cause mkdirSync(rogueDir/info)');
+    assert.equal(
+      poisonedSpawnArgs.includes(realpathSync(poisonedGitDir)),
+      false,
+      'gitdir containing symlinked objects/ must not be --bind mounted',
+    );
+
+    // R46 (F-007, F-008): symlinked commondir AND non-writable objects/ (where objects/info cannot be pre-created) both fail closed without --bind
+    const poisonedCommonGitDir = join(repoDir, '.git', 'worktrees', 'agb-t3');
+    const dirT3 = join(repoDir, '.worktrees', 'agb-t3');
+    mkdirSync(dirT3, { recursive: true });
+    mkdirSync(join(poisonedCommonGitDir, 'objects'), { recursive: true });
+    writeFileSync(join(poisonedCommonGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    symlinkSync(join(rogueDir, 'HEAD'), join(poisonedCommonGitDir, 'commondir'));
+    writeFileSync(join(dirT3, '.git'), `gitdir: ${poisonedCommonGitDir}\n`);
+    let poisonedCommonArgs = null;
+    await runAgy({
+      model: 'gemini-flash',
+      prompt: 'Ticket T3 TICKET-DONE',
+      cwd: dirT3,
+      repo: repoDir,
+      bin: FAKE_AGY,
+      outputFormat: 'stream-json',
+      role: 'builder',
+      platform: 'linux',
+      sandbox: true,
+      containment: true,
+      onSpawn: (p) => {
+        poisonedCommonArgs = p.spawnargs;
+      },
+    });
+    assert.equal(
+      poisonedCommonArgs.includes(realpathSync(poisonedCommonGitDir)),
+      false,
+      'gitdir containing symlinked commondir must not be --bind mounted',
+    );
+
+    if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+      const unwritableGitDir = join(repoDir, '.git', 'worktrees', 'agb-t4');
+      const dirT4 = join(repoDir, '.worktrees', 'agb-t4');
+      mkdirSync(dirT4, { recursive: true });
+      mkdirSync(join(unwritableGitDir, 'objects'), { recursive: true });
+      writeFileSync(join(unwritableGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+      chmodSync(join(unwritableGitDir, 'objects'), 0o500);
+      writeFileSync(join(dirT4, '.git'), `gitdir: ${unwritableGitDir}\n`);
+      try {
+        let unwritableSpawnArgs = null;
+        await runAgy({
+          model: 'gemini-flash',
+          prompt: 'Ticket T4 TICKET-DONE',
+          cwd: dirT4,
+          repo: repoDir,
+          bin: FAKE_AGY,
+          outputFormat: 'stream-json',
+          role: 'builder',
+          platform: 'linux',
+          sandbox: true,
+          containment: true,
+          onSpawn: (p) => {
+            unwritableSpawnArgs = p.spawnargs;
+          },
+        });
+        assert.equal(
+          unwritableSpawnArgs.includes(realpathSync(unwritableGitDir)),
+          false,
+          'gitdir whose objects/info overlay cannot be created must fail closed without --bind',
+        );
+      } finally {
+        chmodSync(join(unwritableGitDir, 'objects'), 0o700);
+      }
+    }
+
+    // R44 (F-002): runAgy without explicit bin resolves opts.env.AGB_AGY_BIN when process.env.AGB_AGY_BIN is unset
+    const savedProcAgyBin = process.env.AGB_AGY_BIN;
+    delete process.env.AGB_AGY_BIN;
+    try {
+      const envOnlyRes = await runAgy({
+        model: 'gemini-flash',
+        prompt: 'hello',
+        role: 'prosecutor',
+        env: { AGB_AGY_BIN: FAKE_AGY },
+      });
+      assert.equal(envOnlyRes.ok, true, `expected opts.env.AGB_AGY_BIN to resolve when process.env.AGB_AGY_BIN is unset: ${JSON.stringify(envOnlyRes)}`);
+    } finally {
+      if (savedProcAgyBin !== undefined) process.env.AGB_AGY_BIN = savedProcAgyBin;
+    }
   } finally {
     if (savedMech === undefined) delete process.env.AGB_MOCK_CONTAINMENT_MECHANISM;
     else process.env.AGB_MOCK_CONTAINMENT_MECHANISM = savedMech;
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(extGitDir, { recursive: true, force: true });
-    rmSync(altDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(rogueDir, { recursive: true, force: true });
   }
 });
 

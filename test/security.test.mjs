@@ -630,3 +630,69 @@ test('assertStillHeld: names the repo and the usurper so the abort is diagnosabl
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('scripts/run-tests.mjs: preserves writable non-symlink HOME and allocates + cleans up .adlc/tmp-hermetic-home-* on missing or symlinked HOME', { skip: process.platform === 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { symlinkSync } = await import('node:fs');
+  const runnerScript = fileURLToPath(new URL('../scripts/run-tests.mjs', import.meta.url));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agb-run-tests-home-')));
+  const runnerCwd = join(root, 'cwd');
+  const writableHome = join(root, 'writable-home');
+  const symlinkHome = join(root, 'symlink-home');
+  const symSubHome = join(root, 'symsub-home');
+  const reportFile = join(root, 'seen-home.txt');
+  try {
+    mkdirSync(join(runnerCwd, 'test'), { recursive: true });
+    mkdirSync(writableHome, { recursive: true });
+    symlinkSync(writableHome, symlinkHome, 'dir');
+    mkdirSync(join(symSubHome, '.adlc'), { recursive: true });
+    symlinkSync(writableHome, join(symSubHome, '.adlc', 'readonly-runtime'), 'dir');
+
+    writeFileSync(
+      join(runnerCwd, 'test', 'probe.test.mjs'),
+      [
+        "import { test } from 'node:test';",
+        "import { writeFileSync } from 'node:fs';",
+        "test('record home', () => {",
+        '  writeFileSync(process.env.SEEN_HOME_OUT, process.env.HOME || "");',
+        '});',
+      ].join('\n'),
+    );
+
+    const runProbe = (homeVal) => {
+      const probeEnv = { ...process.env, HOME: homeVal, SEEN_HOME_OUT: reportFile };
+      delete probeEnv.NODE_TEST_CONTEXT;
+      execFileSync(process.execPath, [runnerScript, 'test/probe.test.mjs'], {
+        cwd: runnerCwd,
+        env: probeEnv,
+        stdio: 'pipe',
+      });
+      return readFileSync(reportFile, 'utf8');
+    };
+
+    // 1. Writable real directory HOME is preserved verbatim (never replaced by fallbackTestHome)
+    assert.equal(runProbe(writableHome), writableHome);
+
+    // 2. Nonexistent HOME triggers .adlc/tmp-hermetic-home-* fallback and cleans it up on exit
+    const expectedFallbackPrefix = join(runnerCwd, '.adlc', 'tmp-hermetic-home-');
+    const missingSeen = runProbe(join(root, 'does-not-exist'));
+    assert.ok(missingSeen.startsWith(expectedFallbackPrefix), `expected fallback home prefix ${expectedFallbackPrefix}, got ${missingSeen}`);
+    assert.deepEqual(
+      readdirSync(join(runnerCwd, '.adlc')).filter((n) => n.startsWith('tmp-hermetic-home-')),
+      [],
+      'fallbackTestHome must be removed before run-tests.mjs exits',
+    );
+
+    // 3. Symlink HOME and symlink .adlc/readonly-runtime both trigger fallbackTestHome and clean up
+    const symSeen = runProbe(symlinkHome);
+    assert.ok(symSeen.startsWith(expectedFallbackPrefix));
+    const symSubSeen = runProbe(symSubHome);
+    assert.ok(symSubSeen.startsWith(expectedFallbackPrefix));
+    assert.deepEqual(
+      readdirSync(join(runnerCwd, '.adlc')).filter((n) => n.startsWith('tmp-hermetic-home-')),
+      [],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

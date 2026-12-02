@@ -482,18 +482,18 @@ async function runStage1LiveProbe(targetAgyVer, targetAdlcVer) {
 
   const modelsIdentified = [];
   const candidateModels = [
-    'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
-    'gemini-4-argon-high', 'gemini-4-argon-medium', 'gemini-4-argon-low',
-    'gemini-4-carbon-high', 'gemini-4-carbon-medium', 'gemini-4-carbon-low',
     'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
     'gemini-4-neon-xhigh', 'gemini-4-neon-high', 'gemini-4-neon-medium', 'gemini-4-neon-low',
-    'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon', 'gemini-pro-orchestrator-neon',
+    'gemini-4-carbon-high', 'gemini-4-carbon-medium', 'gemini-4-carbon-low',
+    'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator',
     'claude-sonnet-5-5-high', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low',
     'claude-opus-5-5-high', 'claude-opus-5-5-medium', 'claude-opus-5-5-low',
-    'gpt-oss-120b-medium'
   ];
   for (const m of candidateModels) {
-    if (agyModelsText.includes(m)) modelsIdentified.push(m);
+    const escaped = m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![a-z0-9._-])${escaped}(?![a-z0-9._-])`).test(agyModelsText)) {
+      modelsIdentified.push(m);
+    }
   }
 
   if (!agyVersion || agyVersion === 'unavailable') {

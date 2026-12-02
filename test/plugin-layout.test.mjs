@@ -32,6 +32,7 @@ const EXPECTED_COMMANDS = [
   'plan-review.md',
 ];
 const EXPECTED_AGENTS = ['fleet-scheduler.md', 'prosecutor.md', 'spec-linter.md'];
+const VALID_AGENT_MODEL_TIERS = new Set(['inherit', 'pro', 'flash', 'flash_lite']);
 
 /** Parse a leading `---` YAML frontmatter block of flat `key: value` lines. */
 export function parseFrontmatter(text) {
@@ -158,6 +159,12 @@ test('layout: agents/ holds the 3 converted subagents with name/description/tool
     assert.ok(fm.fields.tools, `${file} must declare tools`);
     const tools = fm.fields.tools.split(',').map((t) => t.trim());
     assert.ok(tools.length > 0 && tools.every(Boolean), `${file} tools must be a comma list`);
+    if (fm.fields.model !== undefined) {
+      assert.ok(
+        VALID_AGENT_MODEL_TIERS.has(fm.fields.model),
+        `${file} frontmatter model '${fm.fields.model}' must be a valid Antigravity subagent tier (inherit|pro|flash|flash_lite), never a concrete model slug`,
+      );
+    }
     assert.ok(fm.body.trim().length > 0, `${file} must carry the system prompt as its body`);
   }
 });

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { runAdlcTool } from '../lib/adlc-tool.mjs';
+import { isSensitiveGateEnvKey, runAdlcTool, scrubDeterministicAdlcEnv, scrubLlmAdlcEnv } from '../lib/adlc-tool.mjs';
 import { applyModelRouterTiers } from '../lib/plan.mjs';
 import { applyMergeForecast } from '../lib/preflight.mjs';
 import { runHollowTest } from '../lib/prosecute.mjs';
@@ -291,8 +291,10 @@ test('refactored call sites forward exact expected CLI arguments including --jso
 
     const prevSandbox = process.env.AGB_SANDBOX_GATES;
     process.env.AGB_SANDBOX_GATES = '0';
+    const htWt = join(tmpDir, 'ht-wt');
+    mkdirSync(htWt, { recursive: true });
     try {
-      const ht = await runHollowTest({ worktree: REPO_ROOT, testCmd: 'npm test', base: 'origin/custom-base', adlcBin });
+      const ht = await runHollowTest({ worktree: htWt, testCmd: 'npm test', base: 'origin/custom-base', adlcBin });
       assert.equal(ht.ok, true);
       assert.equal(ht.total, 3);
     } finally {
@@ -335,4 +337,120 @@ test('runAdlcTool: forwards wrapCommand to execFileAuthenticatedAdlc', async () 
     assert.equal(res.parsed.wrapped, true);
     assert.deepEqual(res.parsed.args, ['hollow-test', '--json']);
   });
+});
+
+test('runAdlcTool & scrubDeterministicAdlcEnv / scrubLlmAdlcEnv: strips host/admin/signing secrets while scoping LLM keys to consensus-fix', async () => {
+  const sampleEnv = {
+    PATH: '/usr/bin',
+    OPENAI_API_KEY: 'sk-secret',
+    GITHUB_TOKEN: 'ghp-secret',
+    AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE',
+    AWS_SECRET_ACCESS_KEY: 'aws-secret',
+    ADLC_ADMIN_KEY: 'admin-hmac',
+    ADLC_MANIFEST_KEY: 'manifest-hmac',
+    DATABASE_URL: 'postgres://u:p@host/db',
+    LD_PRELOAD: '/tmp/evil.so',
+    CUSTOM_SERVICE_PASSWORD: 'pw',
+    AGB_HOLDOUT_DIR: '/tmp/sealed-holdout-store',
+    AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+    AGB_CUSTOM_FLAG: 'keep',
+  };
+  assert.equal(isSensitiveGateEnvKey(''), false);
+  assert.equal(isSensitiveGateEnvKey(null), false);
+  assert.equal(isSensitiveGateEnvKey(undefined), false);
+  assert.equal(isSensitiveGateEnvKey('PATH'), false);
+  assert.equal(isSensitiveGateEnvKey('AGB_ALLOW_CUSTOM_ADLC_CLI'), false);
+  assert.equal(isSensitiveGateEnvKey('ADLC_P4_ENFORCEMENT'), false);
+  assert.equal(isSensitiveGateEnvKey('ADLC_ADMIN_KEY'), true);
+  assert.equal(isSensitiveGateEnvKey('ADLC_MANIFEST_KEY'), true);
+  assert.equal(isSensitiveGateEnvKey('AGB_HOLDOUT_DIR'), true);
+
+  const scrubbed = scrubDeterministicAdlcEnv(sampleEnv);
+  assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(scrubbed.AGB_ALLOW_CUSTOM_ADLC_CLI, '1');
+  assert.equal(scrubbed.AGB_CUSTOM_FLAG, 'keep');
+  assert.equal(scrubbed.GIT_NO_REPLACE_OBJECTS, 'yes');
+  for (const k of [
+    'OPENAI_API_KEY', 'GITHUB_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+    'ADLC_ADMIN_KEY', 'ADLC_MANIFEST_KEY', 'DATABASE_URL', 'LD_PRELOAD', 'CUSTOM_SERVICE_PASSWORD',
+    'AGB_HOLDOUT_DIR',
+  ]) {
+    assert.equal(scrubbed[k], undefined, `${k} must be scrubbed from 0-LLM ADLC env`);
+  }
+
+  const llmScrubbed = scrubLlmAdlcEnv(sampleEnv);
+  assert.equal(llmScrubbed.OPENAI_API_KEY, 'sk-secret');
+  assert.equal(llmScrubbed.ADLC_ADMIN_KEY, undefined, 'consensus-fix must never inherit ADLC_ADMIN_KEY');
+  assert.equal(llmScrubbed.ADLC_MANIFEST_KEY, undefined, 'consensus-fix must never inherit ADLC_MANIFEST_KEY');
+  assert.equal(llmScrubbed.GITHUB_TOKEN, undefined, 'consensus-fix must never inherit GITHUB_TOKEN');
+  assert.equal(llmScrubbed.AGB_HOLDOUT_DIR, undefined, 'consensus-fix must never inherit AGB_HOLDOUT_DIR');
+
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevAdmin = process.env.ADLC_ADMIN_KEY;
+  process.env.OPENAI_API_KEY = 'sk-live-secret';
+  process.env.ADLC_ADMIN_KEY = 'admin-live-secret';
+  try {
+    await withFakeAdlc(`
+      console.log(JSON.stringify({
+        hasOpenAi: Boolean(process.env.OPENAI_API_KEY),
+        hasAdminKey: Boolean(process.env.ADLC_ADMIN_KEY),
+        customSafe: process.env.CUSTOM_SAFE_FLAG ?? null,
+        noReplace: process.env.GIT_NO_REPLACE_OBJECTS,
+      }));
+      process.exit(0);
+    `, async ({ adlcBin }) => {
+      const ht = await runAdlcTool({ tool: 'hollow-test', adlcBin, cwd: REPO_ROOT });
+      assert.equal(ht.ok, true);
+      assert.equal(ht.parsed.hasOpenAi, false, 'hollow-test must not inherit OPENAI_API_KEY');
+      assert.equal(ht.parsed.hasAdminKey, false, 'hollow-test must not inherit ADLC_ADMIN_KEY');
+      assert.equal(ht.parsed.noReplace, 'yes');
+
+      const cf = await runAdlcTool({ tool: 'consensus-fix', adlcBin, cwd: REPO_ROOT });
+      assert.equal(cf.ok, true);
+      assert.equal(cf.parsed.hasOpenAi, true, 'consensus-fix preserves LLM API keys');
+      assert.equal(cf.parsed.hasAdminKey, false, 'consensus-fix scrubs ADLC_ADMIN_KEY');
+      assert.equal(cf.parsed.noReplace, 'yes');
+
+      // Verify opts.env (partial override + env: null) across both deterministic and LLM branches
+      delete process.env.OPENAI_API_KEY;
+      const cfOptsEnv = await runAdlcTool({
+        tool: 'consensus-fix',
+        adlcBin,
+        cwd: REPO_ROOT,
+        env: {
+          OPENAI_API_KEY: 'sk-from-opts-env',
+          ADLC_ADMIN_KEY: 'admin-from-opts-env',
+          CUSTOM_SAFE_FLAG: 'llm-opts-ok',
+        },
+      });
+      assert.equal(cfOptsEnv.ok, true);
+      assert.equal(cfOptsEnv.parsed.hasOpenAi, true, 'consensus-fix must read OPENAI_API_KEY from opts.env');
+      assert.equal(cfOptsEnv.parsed.hasAdminKey, false, 'consensus-fix must scrub ADLC_ADMIN_KEY from opts.env');
+      assert.equal(cfOptsEnv.parsed.customSafe, 'llm-opts-ok');
+
+      const htOptsEnv = await runAdlcTool({
+        tool: 'hollow-test',
+        adlcBin,
+        cwd: REPO_ROOT,
+        env: {
+          OPENAI_API_KEY: 'sk-from-opts-env',
+          ADLC_ADMIN_KEY: 'admin-from-opts-env',
+          CUSTOM_SAFE_FLAG: 'det-opts-ok',
+        },
+      });
+      assert.equal(htOptsEnv.ok, true);
+      assert.equal(htOptsEnv.parsed.hasOpenAi, false, 'deterministic branch must scrub OPENAI_API_KEY from opts.env');
+      assert.equal(htOptsEnv.parsed.hasAdminKey, false);
+      assert.equal(htOptsEnv.parsed.customSafe, 'det-opts-ok');
+
+      const nullEnvRes = await runAdlcTool({ tool: 'hollow-test', adlcBin, cwd: REPO_ROOT, env: null });
+      assert.equal(nullEnvRes.ok, true);
+      assert.equal(nullEnvRes.parsed.noReplace, 'yes');
+    });
+  } finally {
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevAdmin === undefined) delete process.env.ADLC_ADMIN_KEY;
+    else process.env.ADLC_ADMIN_KEY = prevAdmin;
+  }
 });
