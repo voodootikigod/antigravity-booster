@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-02T12:43:44.778Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "2d57b000c386ac7536ec400d80f4c6aa62de376617187618b1a61b10518512e8",
+    "ticketHash": "db01b74b6454b53ea33ba2c7ad34e9d79f26ecf8b0b43f3f78bec12c07ca0630",
+    "version": 1
+  },
   "body": "1. Update lib/doctor-models.mjs checkModelCatalog to pass known slug keys from ENTERPRISE_MODEL_ALIASES and RETIRED_MODEL_MAP so Enterprise accounts and sunset-overlap windows pass when all 19 ALL_MODELS are present while still warning on missing ALL_MODELS or genuinely unknown slugs.\n2. Keep MIN_AGY_VERSION at 1.5.17 and bump RECOMMENDED_AGY_VERSION to 1.5.20 in lib/doctor.mjs with warn on 1.5.17-1.5.19; update test/fixtures/fake-agy, test/doctor.test.mjs, and evals/v13-enhancements-bench.mjs.\n3. Validate agent frontmatter model tiers (inherit, pro, flash, flash_lite) in test/fixtures/fake-agy plugin validate.\n4. Normalize (XHigh) in scripts/sync-models.mjs and regenerate skills/adversarial-review/references/models.json.\n5. Update maintainer-skills/modernize/scripts/audit.mjs Stage 1 candidateModels to the 19 post-Nov-30 slugs, sync skill mirrors, update test/modernize-skill.test.mjs to 1.5.20, and rebuild dist.\n\nAcceptance criteria:\n1. Unit tests pass. Verify: node --test test/doctor.test.mjs test/sync-models.test.mjs test/modernize-skill.test.mjs\n2. Live doctor passes. Verify: node bin/agb.mjs doctor",
   "category": "feature",
   "completed": true,
