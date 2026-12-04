@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-02T12:43:45.264Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "733b9c6a9d5b69bd097f24ae6cc3994d7bf8daf0e43805512b0076a497dba020",
+    "ticketHash": "19d410b47fe75954c903b8e6212379f46bd33a103c8b2e500c41f614792f9f83",
+    "version": 1
+  },
   "body": "After Wave 1 and Wave 2 land, update USAGE.md and website/content/docs/** to reflect RECOMMENDED_AGY_VERSION = '1.5.20', document agy conversations compact / agy conversations clean alongside agb brains and agb sweep for reclaiming local CLI trajectory disk usage, note valid abstract model tiers (inherit, pro, flash, flash_lite) for custom/plugin agents/*.md, and run node website/scripts/gen-reference.mjs so website/generated/** has zero drift.\n\nAcceptance criteria:\n1. website/generated/** has zero drift. Verify: node website/scripts/gen-reference.mjs --check\n2. Suite passes. Verify: npm test",
   "category": "docs",
   "completed": true,

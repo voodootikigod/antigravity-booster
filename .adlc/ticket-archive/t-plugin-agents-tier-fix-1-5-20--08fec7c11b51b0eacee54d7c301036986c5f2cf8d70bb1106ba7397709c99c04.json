@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-02T12:43:43.800Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "0cea2f63e7a29e6745f5dad64cc18199ac644218d146695f053fa9ab0db77c7a",
+    "ticketHash": "c8ee06b777a9f29edfea470558bcb44e3b9566f13ea61e4fd7c231266d010f5e",
+    "version": 1
+  },
   "body": "Fix the 3 errors reported by npm run plugin:validate (agy plugin validate --strict --json) where agy 1.5.20 skips all 3 bundled subagents due to concrete model slugs in model frontmatter. Update agents/fleet-scheduler.md, agents/prosecutor.md, and agents/spec-linter.md model frontmatter to inherit so all 3 pass agy plugin validate --strict and inherit the caller session model without routing onto 3.8 Flash. In test/plugin-layout.test.mjs, assert that every bundled agent declaring a model frontmatter key uses one of inherit, pro, flash, or flash_lite.\n\nAcceptance criteria:\n1. Layout tests pass and reject invalid model tiers. Verify: node --test test/plugin-layout.test.mjs\n2. Live strict plugin validation passes with 3 agents and 0 findings. Verify: npm run plugin:validate",
   "category": "bugfix",
   "completed": true,

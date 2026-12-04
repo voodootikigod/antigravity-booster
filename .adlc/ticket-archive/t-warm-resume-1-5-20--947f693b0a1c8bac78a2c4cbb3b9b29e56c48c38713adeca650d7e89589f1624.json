@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-02T12:43:44.287Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "39fee8f960b6c6e72e8d8fb7ea86820824c703a54ebf83ffb1f10f4a7903fa96",
+    "ticketHash": "9a7c2a2bebef27c832c752f9d4b620d316e5f21e8d81e9ef18d05c23dbc77ee8",
+    "version": 1
+  },
   "body": "Adapt Strike-2 warmResume to agy 1.5.20, which exits 1 with conversation not found (status ERROR) instead of starting a fresh session when --conversation id is missing.\n1. In lib/worktrees.mjs and lib/scheduler.mjs, stash worktree .agb_home under .worktrees/.agb_home_stash/<safeTicketId> (validated against symlinks and repo containment) before checkRailsGuard / runConfiguredGates and restore it in safeResetToBase, while mergeWorktree, removeWorktree, and final cleanup permanently delete both .agb_home and any stash.\n2. In lib/agy.mjs, classify conversation not found errors as kind conversation_not_found.\n3. In lib/scheduler.mjs buildOnce, when useWarmResume is true and runAgy returns kind conversation_not_found, retry once in the same lease with cold prompt and Strike-1 effort without consuming a strike or incrementing fleetCliFailures.\n4. Add fake-agy emulation and tests in test/agy-1-5-9-print.test.mjs and test/scheduler.test.mjs, and rebuild dist.\n\nAcceptance criteria:\n1. Outcome classification and scheduler warmResume + cold fallback tests pass. Verify: node --test test/agy-1-5-9-print.test.mjs test/scheduler.test.mjs\n2. Bundles have zero drift. Verify: npm run build",
   "category": "bugfix",
   "completed": true,
