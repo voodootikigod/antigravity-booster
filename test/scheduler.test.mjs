@@ -4046,42 +4046,6 @@ function makePost429AgyWrapper(binDir, stateDir) {
   return { wrapperPath, eventsFile };
 }
 
-/**
- * On Darwin, use real /usr/bin/sandbox-exec and /bin/ps when available, falling
- * back only when running inside an outer Seatbelt builder container where
- * Darwin rejects nested sandbox_init() and setuid /bin/ps with EPERM.
- */
-function makeNestedSeatbeltFallbackShim(binDir) {
-  if (process.platform !== 'darwin') return;
-  writeFileSync(
-    join(binDir, 'sandbox-exec'),
-    [
-      '#!/bin/sh',
-      "if /usr/bin/sandbox-exec -p '(version 1) (allow default)' true 2>/dev/null; then",
-      '  exec /usr/bin/sandbox-exec "$@"',
-      'fi',
-      'if [ "$1" = "-f" ] || [ "$1" = "-p" ]; then shift 2; fi',
-      'exec "$@"',
-    ].join('\n') + '\n',
-    { mode: 0o755 },
-  );
-  writeFileSync(
-    join(binDir, 'ps'),
-    [
-      '#!/bin/sh',
-      'if /bin/ps "$@" 2>/dev/null; then',
-      '  exit 0',
-      'fi',
-      'if [ "$1" = "-p" ] && [ -n "$2" ] && kill -0 "$2" 2>/dev/null; then',
-      '  echo "Mon Jan  1 00:00:00 2026"',
-      '  exit 0',
-      'fi',
-      'exit 1',
-    ].join('\n') + '\n',
-    { mode: 0o755 },
-  );
-}
-
 test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and merges on strike 2', async () => {
   const repo = makeRepo();
   const state = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-state-'));
@@ -4090,7 +4054,6 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
   try {
     process.env.AGB_POOLS_DIR = state;
     const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
-    makeNestedSeatbeltFallbackShim(binDir);
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
@@ -4104,7 +4067,6 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
 
     await withEnv(
       {
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
         AGB_AGY_BIN: wrapperPath,
         AGB_SANDBOX_GATES: '0',
         AGB_QUOTA_TIMEOUT_MS: '100',
@@ -4121,6 +4083,11 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
         );
         assert.deepEqual(report.merged, ['T1']);
         assert.equal(post429RefreshCount, 1);
+        const runJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+        assert.ok(
+          Object.values(runJson.modelStats ?? {}).some((s) => (s?.rateLimits ?? 0) >= 1),
+          'build.rateLimited === true branch must fire on Strike 1',
+        );
       },
     );
   } finally {
@@ -4140,7 +4107,6 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
   try {
     process.env.AGB_POOLS_DIR = state;
     const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
-    makeNestedSeatbeltFallbackShim(binDir);
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
@@ -4156,7 +4122,6 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
 
     await withEnv(
       {
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
         AGB_AGY_BIN: wrapperPath,
         AGB_SANDBOX_GATES: '0',
         AGB_QUOTA_TIMEOUT_MS: '100',
@@ -4175,6 +4140,11 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
         assert.match(report.failed.T1 ?? '', /circuit breaker/i);
         assert.equal(post429RefreshCount, 1);
         assert.equal(pools.quotaRefreshFailures, 1);
+        const runJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+        assert.ok(
+          Object.values(runJson.modelStats ?? {}).some((s) => (s?.rateLimits ?? 0) >= 1),
+          'build.rateLimited === true branch must fire before circuit breaker trips',
+        );
       },
     );
   } finally {
@@ -4189,11 +4159,9 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
 test('post-429: non-rate-limited builder failure still invokes refreshQuota once post-dispatch', async () => {
   const repo = makeRepo();
   const state = mkdtempSync(join(tmpdir(), 'agb-post429-ctrl-state-'));
-  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-ctrl-bin-'));
   const savedPoolsDir = process.env.AGB_POOLS_DIR;
   try {
     process.env.AGB_POOLS_DIR = state;
-    makeNestedSeatbeltFallbackShim(binDir);
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
     const argvLog = join(state, 'agy-argv-seen');
 
@@ -4209,7 +4177,6 @@ test('post-429: non-rate-limited builder failure still invokes refreshQuota once
 
     await withEnv(
       {
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
         AGB_AGY_BIN: FAKE_AGY,
         FAKE_BUILDER_MODE: 'missing-result',
         FAKE_STATE_DIR: state,
@@ -4235,7 +4202,6 @@ test('post-429: non-rate-limited builder failure still invokes refreshQuota once
     else process.env.AGB_POOLS_DIR = savedPoolsDir;
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
-    rmSync(binDir, { recursive: true, force: true });
   }
 });
 

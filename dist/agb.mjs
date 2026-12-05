@@ -11164,7 +11164,7 @@ You are an ADLC specification auditor. Verify that every ticket declares disjoin
             schedule: "*/30 * * * *",
             timezone: "UTC",
             commandExecutionPolicy: "sandbox",
-            prompt: 'Run `agb status .` (or `~/.local/bin/agb status .` when `~/.local/bin` is not on PATH) and inspect `.booster/run.json`: proceed ONLY when `.booster/run.json` exists with `done === false`, shows a quota-paused state (`pools.quota.paused === true` or a ticket in `tickets` has `phase === "paused"` with `quota` in `reason` or `detail`), and `updatedAt` is at least 60 seconds old so upstream quota deductions have settled (otherwise stop as a no-op). Next run `agy usage --json` (never `agy -p /quota`) and verify exit `0`, `status === "SUCCESS"`, and at least one group in `command.data.groups[]` with finite `remaining_fraction >= 0.10` on both `window === "5h"` and `window === "weekly"` buckets (if the probe fails or capacity is still `< 0.10`, stop fail-closed without resuming). Resolve `plan.json` (or `.booster/plan.json` if `plan.json` is absent) and invoke `agb run <plan-file> --resume` (treating lock contention from an already-running coordinator as a clean no-op), then summarize merged vs remaining tickets.'
+            prompt: 'Run `agb status .` (or `~/.local/bin/agb status .` when `~/.local/bin` is not on PATH) and inspect `.booster/run.json`: proceed ONLY when `.booster/run.json` exists with `done === false`, shows a quota-paused state (`pools.quota.paused === true` or a ticket in `tickets` has `phase === "paused"` with `quota` in `reason` or `detail`), and `updatedAt` is at least 60 seconds old so upstream quota deductions have settled (otherwise stop as a no-op). Next run `agy usage --json` (never `agy -p /quota`) and verify exit `0`, `status === "SUCCESS"`, and at least one group in `command.data.groups[]` with finite `remaining_fraction >= 0.10` on both `window === "5h"` and `window === "weekly"` buckets (if the probe fails or capacity is still `< 0.10`, stop fail-closed without resuming). Resolve `plan.json` (or `.booster/plan.json` if `plan.json` is absent) and invoke `agb run <plan-file> --resume` (or `~/.local/bin/agb run <plan-file> --resume` when `~/.local/bin` is not on PATH; treating lock contention from an already-running coordinator as a clean no-op), then summarize merged vs remaining tickets.'
           },
           null,
           2
@@ -12626,7 +12626,8 @@ async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TI
     });
     return parseQuotaProbeOutput(stdout2);
   } catch (err) {
-    const e = new Error(`Quota probe failed: ${err.message}`);
+    const upgradeHint = err?.code === 2 ? " (requires agy >= 1.5.22; run `agy update`)" : "";
+    const e = new Error(`Quota probe failed${upgradeHint}: ${err.message}`);
     e.kind = "quota_probe_failure";
     throw e;
   } finally {

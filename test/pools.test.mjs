@@ -2294,8 +2294,8 @@ if (mode === 'oversized') {
 
     await assert.rejects(
       probeQuota(stubBin, { env: { TEST_QUOTA_CASE: 'exit2' } }),
-      (e) => e.kind === 'quota_probe_failure',
-      'non-zero exit (exit 2) must fail closed',
+      (e) => e.kind === 'quota_probe_failure' && /requires agy >= 1\.5\.22/.test(e.message),
+      'non-zero exit (exit 2) must fail closed with agy >= 1.5.22 upgrade hint',
     );
     await assert.rejects(
       probeQuota(join(workDir, 'missing-agy-bin')),
