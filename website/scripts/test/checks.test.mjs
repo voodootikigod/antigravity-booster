@@ -233,4 +233,44 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
       assert.ok(benchmarkHeadingSlugs.has(m[1]), `${label} links to missing benchmarks.mdx heading anchor #${m[1]}`);
     }
   }
+
+  // F-014: verify every arm's verification and end-to-end token cells across page.tsx, token-efficiency.mdx, and benchmarks.mdx
+  // match the generated Section 6l table in docs/benchmarks/marketplace-eval-report.md.
+  const evalReport = readFileSync(
+    path.join(websiteRoot, '..', 'docs', 'benchmarks', 'marketplace-eval-report.md'),
+    'utf8',
+  );
+  const section6l = evalReport.split('### 6l. 8-Arm Decision Gemma')[1]?.split('### 6m.')[0] ?? '';
+  const stripMd = (s) => s.replace(/\*\*/g, '').replace(/`/g, '').trim();
+  const parsedRows = [...section6l.matchAll(/^\|\s*\*\*\d+\.\s*`([A-Za-z0-9]+)`[^|]*\|(.+)\|$/gm)].map((m) => {
+    const cells = m[2].split('|').map(stripMd);
+    return {
+      arm: m[1],
+      buildPlusVerif: cells[0],
+      gateReqs: cells[1],
+      httpPosts: cells[2],
+      sys1In: cells[3],
+      outTok: cells[4],
+      verifTok: cells[5],
+      totalTok: cells[6],
+    };
+  });
+  assert.equal(parsedRows.length, 8, 'expected 8 comparator rows in marketplace-eval-report.md Section 6l');
+  for (const row of parsedRows) {
+    for (const [docName, docText] of [
+      ['page.tsx', homePage],
+      ['token-efficiency.mdx', tokenEffDoc],
+      ['benchmarks.mdx', benchmarksDoc],
+    ]) {
+      assert.ok(docText.includes(row.arm), `expected ${docName} to include arm ${row.arm}`);
+      assert.ok(
+        docText.includes(row.verifTok),
+        `expected ${docName} to include verification tokens ${row.verifTok} for ${row.arm}`,
+      );
+      assert.ok(
+        docText.includes(row.totalTok),
+        `expected ${docName} to include end-to-end tokens ${row.totalTok} for ${row.arm}`,
+      );
+    }
+  }
 });

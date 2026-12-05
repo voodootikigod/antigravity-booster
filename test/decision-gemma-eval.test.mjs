@@ -94,6 +94,11 @@ test('comparator: hermetic 8-arm harness shape and acceptance checks', { timeout
   assert.ok(r.comparisons.agyPoolRequestsSavedVsFlashJsonGate > 0, diag);
   assert.ok(r.comparisons.verificationTokenReductionVsPreV2Pct >= 85, diag);
   assert.ok(r.comparisons.tokenReductionVsPreV2Pct >= 75, diag);
+  assert.ok(r.arms.agbTier1Codegraph.verificationBillableTokens < r.arms.agbTier0Core.verificationBillableTokens);
+  assert.ok(r.arms.agbDecisionGemma.verificationBillableTokens < r.arms.agbFlashJsonGate.verificationBillableTokens);
+  assert.ok(r.arms.agbFlashJsonGate.verificationBillableTokens < r.arms.agbPerItemSystem1Jev.verificationBillableTokens);
+  assert.ok(r.arms.agbPerItemSystem1Jev.verificationBillableTokens < r.arms.agbTier1Codegraph.verificationBillableTokens);
+  assert.ok(r.arms.agbTier0Core.verificationBillableTokens < r.arms.preV2Agb.verificationBillableTokens);
   assert.equal(r.ok, true, diag);
 
   assert.deepEqual(r.calibrationPriors, {

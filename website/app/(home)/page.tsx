@@ -241,8 +241,8 @@ const DECISION_GEMMA_ARMS = [
     role: 'Legacy multi-dry rounds + LLM arbiter',
     poolReqs: '6 build + 65 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    verifTokens: '428,934',
-    billable: '472,195',
+    verifTokens: '436,509',
+    billable: '479,770',
     recall: '2/2 (100%)',
     optimal: false,
   },
@@ -251,8 +251,8 @@ const DECISION_GEMMA_ARMS = [
     role: 'Provenance cache + 1-round dry + deterministic arbiter',
     poolReqs: '6 build + 34 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    verifTokens: '90,166',
-    billable: '133,427',
+    verifTokens: '92,046',
+    billable: '135,307',
     recall: '2/2 (100%)',
     optimal: false,
   },
@@ -261,38 +261,38 @@ const DECISION_GEMMA_ARMS = [
     role: 'Tier 0 + .codegraph/ blast-radius & symbol slicing',
     poolReqs: '6 build + 34 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    verifTokens: '90,166',
-    billable: '133,427',
+    verifTokens: '90,406',
+    billable: '133,667',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbFlashJsonGate',
     role: 'Tier 1 + generative Flash-tier --json-schema gate',
-    poolReqs: '6 build + 12 verif + 19 gate',
-    wire: '0 POSTs · 1,520 gate out',
-    verifTokens: '63,776',
-    billable: '107,037',
+    poolReqs: '6 build + 13 verif + 18 gate',
+    wire: '0 POSTs · 1,440 gate out',
+    verifTokens: '64,536',
+    billable: '107,797',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbPerItemSystem1Jev',
     role: 'Tier 1 + per-item System-1 (no shared input)',
-    poolReqs: '6 build + 12 verif',
-    wire: '19 POSTs · 37,842 in / 0 out',
-    verifTokens: '79,797',
-    billable: '123,058',
+    poolReqs: '6 build + 13 verif',
+    wire: '18 POSTs · 35,556 in / 0 out',
+    verifTokens: '80,801',
+    billable: '124,062',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbDecisionGemma',
     role: 'Tier 1 + gemini-decision-1 shared input + mixed batch()',
-    poolReqs: '6 build + 12 verif',
-    wire: '12 POSTs · 15,318 in / 0 out',
-    verifTokens: '57,273',
-    billable: '100,534',
+    poolReqs: '6 build + 13 verif',
+    wire: '11 POSTs · 13,028 in / 0 out',
+    verifTokens: '58,273',
+    billable: '101,534',
     recall: '2/2 (100%)',
     optimal: true,
   },
@@ -547,9 +547,9 @@ function DecisionGemmaFactoryPanel() {
             arm + 2 planted critical hazards): <InlineCode>mockAgy</InlineCode> meters System-2 turns deterministically
             while <InlineCode>DecisionEngine</InlineCode> serializes real <InlineCode>/v1beta/decisions</InlineCode>{' '}
             shared-<InlineCode>input</InlineCode> + mixed-primitive <InlineCode>batch()</InlineCode> envelopes (
-            <InlineCode>-86.65%</InlineCode> verification tokens and <InlineCode>-78.71%</InlineCode> end-to-end vs.{' '}
-            <InlineCode>preV2Agb</InlineCode>, <InlineCode>-59.52%</InlineCode> System-1 wire tokens vs. per-item
-            System-1, <InlineCode>-19</InlineCode> <InlineCode>agy</InlineCode> pool requests and{' '}
+            <InlineCode>-86.65%</InlineCode> verification tokens and <InlineCode>-78.84%</InlineCode> end-to-end vs.{' '}
+            <InlineCode>preV2Agb</InlineCode>, <InlineCode>-63.36%</InlineCode> System-1 wire tokens vs. per-item
+            System-1, <InlineCode>-18</InlineCode> <InlineCode>agy</InlineCode> pool requests and{' '}
             <InlineCode>0</InlineCode> output tokens vs. <InlineCode>agbFlashJsonGate</InlineCode>).
           </p>
         </div>

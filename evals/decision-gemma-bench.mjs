@@ -10,6 +10,7 @@
 //
 // Both benchmarks are offline, OS-invariant and restore env + temp dirs in `finally`.
 
+import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -23,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { HERMETIC_DECISION_ENV_KEYS } from './hermetic-env.mjs';
 import {
   DecisionEngine,
   MAX_DECISION_DIFF_CHARS,
@@ -62,13 +64,7 @@ const HERMETIC_ENV_KEYS = [
   'AGB_POOLS_DIR',
   'AGB_QUOTA_STATE',
   'AGB_CODEGRAPH',
-  'AGB_DECISION_ENGINE',
-  'AGB_DECISION_PROVIDER',
-  'AGB_DECISION_BATCH',
-  'GEMINI_API_KEY',
-  'TYPESAFE_API_KEY',
-  'AGB_KEV_API_KEY',
-  'AGB_KEV_BASE_URL',
+  ...HERMETIC_DECISION_ENV_KEYS,
   'FAKE_HOLLOW_TEST_MODE',
   'FAKE_STATE_DIR',
   'FAKE_PROSECUTOR_VERDICT',
@@ -390,19 +386,66 @@ function writeFixtureRepo(repoDir) {
     mkdirSync(join(abs, '..'), { recursive: true });
     writeFileSync(abs, text, 'utf8');
   };
-  put('src/format.mjs', 'export function formatCurrency(amount, currency = "USD") {\n  const value = Number(amount ?? 0);\n  return `${currency} ${value.toFixed(2)}`;\n}\n');
+  const padded = (rel, body, pad = 36) =>
+    [
+      ...Array.from(
+        { length: pad },
+        (_, i) =>
+          `// ${rel} maintenance note ${i + 1}: preserve behaviour for existing callers and keep edge cases covered by tests`,
+      ),
+      body,
+    ].join('\n');
+  put(
+    'src/format.mjs',
+    padded(
+      'src/format.mjs',
+      'export function formatCurrency(amount, currency = "USD") {\n  const value = Number(amount ?? 0);\n  return `${currency} ${value.toFixed(2)}`;\n}\n',
+    ),
+  );
   for (let i = 1; i <= 4; i++) {
     put(
       `src/notes-${i}.mjs`,
       `// Historical note ${i}: formatCurrency(10) used to live in legacy utils.\n// ${'context padding '.repeat(35)}\nexport function noteHelper${i}() {\n  return 'see formatCurrency(10) in docs';\n}\n`,
     );
   }
-  put('src/slug.mjs', "export function slugify(text) {\n  return String(text).toLowerCase().replace(/\\s+/g, '-');\n}\n");
-  put('src/config.mjs', 'export function loadConfig(path) {\n  return JSON.parse(String(path));\n}\n');
-  put('src/loader.mjs', 'export function loadAll(paths) {\n  return paths.map(loadConfigPath);\n}\n');
-  put('src/cache.mjs', 'export function cacheKey(parts) {\n  return parts.join(":");\n}\n');
-  put('src/report.mjs', 'export function buildReport(rows) {\n  return rows;\n}\n');
-  put('lib/auth.mjs', 'export function verifySessionToken(token, expected) {\n  if (!token || !expected) return false;\n  return token === expected;\n}\n');
+  put(
+    'src/slug.mjs',
+    padded(
+      'src/slug.mjs',
+      "export function slugify(text) {\n  return String(text).toLowerCase().replace(/\\s+/g, '-');\n}\n",
+    ),
+  );
+  put(
+    'src/config.mjs',
+    padded('src/config.mjs', 'export function loadConfig(path) {\n  return JSON.parse(String(path));\n}\n'),
+  );
+  put(
+    'src/loader.mjs',
+    padded('src/loader.mjs', 'export function loadAll(paths) {\n  return paths.map(loadConfigPath);\n}\n'),
+  );
+  put(
+    'src/cache.mjs',
+    padded('src/cache.mjs', 'export function cacheKey(parts) {\n  return parts.join(":");\n}\n'),
+  );
+  put(
+    'src/report.mjs',
+    padded('src/report.mjs', 'export function buildReport(rows) {\n  return rows;\n}\n'),
+  );
+  put(
+    'lib/auth.mjs',
+    padded(
+      'lib/auth.mjs',
+      'export function verifySessionToken(token, expected) {\n  if (!token || !expected) return false;\n  return token === expected;\n}\n',
+    ),
+  );
+  const g = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' });
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 'eval@agb.local');
+  g('config', 'user.name', 'agb-eval');
+  g('config', 'commit.gpgsign', 'false');
+  put('.gitignore', '.codegraph/\n');
+  g('add', '-A');
+  g('commit', '-qm', 'init');
 }
 
 function mockCodegraphSource() {
@@ -815,13 +858,8 @@ export async function runDecisionGemmaComparatorBenchmark() {
 
     // --- agb arms ---
     async function runAgbArm(label, opts) {
-      const logPath = startArm(label, { legacyMultiTurn: false, codegraph: opts.enableCodegraph });
+      const logPath = startArm(label, { legacyMultiTurn: opts.legacyMultiTurn, codegraph: opts.enableCodegraph });
       await runSixBuilds();
-      writeFileSync(
-        modeFile,
-        JSON.stringify({ logPath, legacyMultiTurn: opts.legacyMultiTurn, paths: normPaths, flashSlugs }),
-        'utf8',
-      );
       const meter = { requests: 0, inputTokens: 0, outputTokens: 0 };
       let engine = false;
       let provider = 'none';
@@ -1005,6 +1043,7 @@ export async function runDecisionGemmaComparatorBenchmark() {
       allArms.every(
         (a) => a.buildAgyRequests === 6 && a.buildBillableTokens === arms.defaultAgy.buildBillableTokens,
       ) &&
+      arms.agbTier1Codegraph.verificationBillableTokens < arms.agbTier0Core.verificationBillableTokens &&
       agbArms.every((a) => a.recall === 1.0) &&
       gemma.system1OutputTokens === 0 &&
       gemma.gateOutputTokens === 0 &&

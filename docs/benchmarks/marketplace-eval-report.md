@@ -273,19 +273,19 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Execution Layer | Min (ms) | Median P50 (ms) | P95 (ms) | Mean (ms) |
 | :--- | :---: | :---: | :---: | :---: |
-| **In-Process `evaluatePayload()`** | 0.47 ms | **0.51 ms** | 0.59 ms | 0.52 ms |
-| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 56.3 ms | **60.3 ms** | 71.3 ms | 62.7 ms |
-| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 69.5 ms | **73.1 ms** | 75.1 ms | 72.8 ms |
-| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 98.1 ms | **100.0 ms** | 104.8 ms | 100.7 ms |
+| **In-Process `evaluatePayload()`** | 0.48 ms | **0.53 ms** | 0.68 ms | 0.56 ms |
+| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 54.6 ms | **58.2 ms** | 61.9 ms | 58.8 ms |
+| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 70.3 ms | **71.6 ms** | 74.4 ms | 71.8 ms |
+| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 99.9 ms | **102.3 ms** | 104.8 ms | 102.6 ms |
 
 ### 6c. Pure-Node Orchestrator Overhead vs. 8-Ticket Build Wall-Clock Time
 
 | Orchestrator Subsystem | Measured Wall-Clock Overhead (ms) | Share of 149.2s 8-Ticket DAG Build |
 | :--- | :---: | :---: |
-| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 2.40 ms | 0.0016% |
+| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 2.48 ms | 0.0017% |
 | **16 Quota-Pool State Lock Cycles (`lib/pools.mjs` `withLockSync`)** | 1.45 ms | 0.0010% |
-| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.86 ms | 0.0019% |
-| **Total Pure-Node Orchestration Overhead** | **6.71 ms** | **0.0045%** |
+| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.84 ms | 0.0019% |
+| **Total Pure-Node Orchestration Overhead** | **6.77 ms** | **0.0045%** |
 
 ### 6d. Plan Compiler, Scope-Overlap & Gate-Integrity Golden Corpus (`lib/plan.mjs`, `lib/preflight.mjs`)
 
@@ -318,8 +318,8 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Fuzz Partition | Cases | Blocked / Passed | Rate | P50 / P95 Latency | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.51 ms / 0.93 ms | **PASS** |
-| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.51 ms / 0.93 ms | **PASS** |
+| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
+| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
 
 ### 6h. v1.3 `agy 1.5.9` 60-Tool Zero-`ask` Matrix & 64-Vector Policy Corpus (`evals/v13-enhancements-bench.mjs`)
 
@@ -367,16 +367,16 @@ Evaluates an apples-to-apples 8-arm comparator ladder across a 6-ticket software
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **1. `defaultAgy` (Builder Only)** | 6 + 0 | 0 | 0 | 0 | 0 | 0 | 43,261 | 0 / 2 (0.0%) |
 | **2. `agyBestPractices` (Same-Model `--json-schema` Self-Review)** | 6 + 6 | 0 | 0 | 0 | 0 | 43,406 | 86,667 | 1 / 2 (50.0%) |
-| **3. `preV2Agb` (Legacy 2-Dry / 5-Max Rounds + LLM Arbiter)** | 6 + 65 | 0 | 0 | 0 | 0 | 428,934 | 472,195 | **2 / 2 (100.0%)** |
-| **4. `agbTier0Core` (Provenance Cache + 1-Round Dry + Deterministic Arbiter)** | 6 + 34 | 0 | 0 | 0 | 0 | 90,166 | 133,427 | **2 / 2 (100.0%)** |
-| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius & Symbol Slicing)** | 6 + 34 | 0 | 0 | 0 | 0 | 90,166 | 133,427 | **2 / 2 (100.0%)** |
-| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | 6 + 12 | 19 | 0 | 0 | 1,520 | 63,776 | 107,037 | **2 / 2 (100.0%)** |
-| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | 6 + 12 | 0 | 19 | 37,842 | 0 | 79,797 | 123,058 | **2 / 2 (100.0%)** |
-| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + Mixed `batch()`)** | **6 + 12** | **0** | **12** | **15,318** | **0** | **57,273** | **100,534** | **2 / 2 (100.0%)** |
+| **3. `preV2Agb` (Legacy 2-Dry / 5-Max Rounds + LLM Arbiter)** | 6 + 65 | 0 | 0 | 0 | 0 | 436,509 | 479,770 | **2 / 2 (100.0%)** |
+| **4. `agbTier0Core` (Provenance Cache + 1-Round Dry + Deterministic Arbiter)** | 6 + 34 | 0 | 0 | 0 | 0 | 92,046 | 135,307 | **2 / 2 (100.0%)** |
+| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius & Symbol Slicing)** | 6 + 34 | 0 | 0 | 0 | 0 | 90,406 | 133,667 | **2 / 2 (100.0%)** |
+| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | 6 + 13 | 18 | 0 | 0 | 1,440 | 64,536 | 107,797 | **2 / 2 (100.0%)** |
+| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | 6 + 13 | 0 | 18 | 35,556 | 0 | 80,801 | 124,062 | **2 / 2 (100.0%)** |
+| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + Mixed `batch()`)** | **6 + 13** | **0** | **11** | **13,028** | **0** | **58,273** | **101,534** | **2 / 2 (100.0%)** |
 
-- **Decision Gemma vs. Legacy Pre-`v2.0` `agb`:** **-86.65%** verification billable tokens (`428,934` $\rightarrow$ `57,273`), **-78.71%** end-to-end billable tokens (`472,195` $\rightarrow$ `100,534`), and **-53** System-2 `agy` pool requests.
-- **Decision Gemma vs. Generative Flash-Tier `--json-schema` Gate (`agbFlashJsonGate`):** **-10.20%** verification billable tokens (**-6.08%** end-to-end), **0** System-1 output tokens (vs. `1,520` generative JSON output tokens), and **-19** `agy` pool requests saved because `gemini-decision-1` runs over `v1beta/decisions` without occupying `gemini-flash` CLI worker slots.
-- **Decision Gemma Shared-`input` + Mixed `batch()` vs. Per-Item System-1 (`agbPerItemSystem1Jev`):** **-59.52%** System-1 wire input tokens (`37,842` $\rightarrow$ `15,318`) and **-7** HTTP POST round-trips (`19` $\rightarrow$ `12`), achieving `100%` (`2/2`) hazard recall at only `+16.00%` end-to-end tokens over single-model self-review (`agyBestPractices`, `50%` recall).
+- **Decision Gemma vs. Legacy Pre-`v2.0` `agb`:** **-86.65%** verification billable tokens (`436,509` $\rightarrow$ `58,273`), **-78.84%** end-to-end billable tokens (`479,770` $\rightarrow$ `101,534`), and **-52** System-2 `agy` pool requests.
+- **Decision Gemma vs. Generative Flash-Tier `--json-schema` Gate (`agbFlashJsonGate`):** **-9.70%** verification billable tokens (**-5.81%** end-to-end), **0** System-1 output tokens (vs. `1,440` generative JSON output tokens), and **-18** `agy` pool requests saved because `gemini-decision-1` runs over `v1beta/decisions` without occupying `gemini-flash` CLI worker slots.
+- **Decision Gemma Shared-`input` + Mixed `batch()` vs. Per-Item System-1 (`agbPerItemSystem1Jev`):** **-63.36%** System-1 wire input tokens (`35,556` $\rightarrow$ `13,028`) and **-7** HTTP POST round-trips (`18` $\rightarrow$ `11`), achieving `100%` (`2/2`) hazard recall at only `+17.15%` end-to-end tokens over single-model self-review (`agyBestPractices`, `50%` recall).
 
 ### 6m. 24-Case Decision Gemma Wire & Safety-Floor Verification (`evals/decision-gemma-bench.mjs`)
 

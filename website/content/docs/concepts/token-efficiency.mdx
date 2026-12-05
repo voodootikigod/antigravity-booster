@@ -84,18 +84,18 @@ To isolate the exact contribution of `gemini-decision-1` against both single-mod
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `defaultAgy` (builder only) | `6 + 0` | `0` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
 | `agyBestPractices` (same-model `--json-schema` review) | `6 + 6` | `0` | `0` | `0` | `0` | `43,406` | `86,667` | `1 / 2` (`50.0%`) |
-| `preV2Agb` (legacy multi-dry + LLM arbiter) | `6 + 65` | `0` | `0` | `0` | `0` | `428,934` | `472,195` | **`2 / 2` (`100.0%`)** |
-| `agbTier0Core` (zero-dependency core) | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
-| `agbTier1Codegraph` (+ `.codegraph/` index) | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
-| `agbFlashJsonGate` (+ generative Flash-tier `--json-schema` gate) | `6 + 12` | `19` | `0` | `0` | `1,520` | `63,776` | `107,037` | **`2 / 2` (`100.0%`)** |
-| `agbPerItemSystem1Jev` (+ per-item System-1 without shared `input`) | `6 + 12` | `0` | `19` | `37,842` | `0` | `79,797` | `123,058` | **`2 / 2` (`100.0%`)** |
-| **`agbDecisionGemma` (`gemini-decision-1` shared `input` + `batch()`)** | **`6 + 12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`100,534`** | **`2 / 2` (`100.0%`)** |
+| `preV2Agb` (legacy multi-dry + LLM arbiter) | `6 + 65` | `0` | `0` | `0` | `0` | `436,509` | `479,770` | **`2 / 2` (`100.0%`)** |
+| `agbTier0Core` (zero-dependency core) | `6 + 34` | `0` | `0` | `0` | `0` | `92,046` | `135,307` | **`2 / 2` (`100.0%`)** |
+| `agbTier1Codegraph` (+ `.codegraph/` index) | `6 + 34` | `0` | `0` | `0` | `0` | `90,406` | `133,667` | **`2 / 2` (`100.0%`)** |
+| `agbFlashJsonGate` (+ generative Flash-tier `--json-schema` gate) | `6 + 13` | `18` | `0` | `0` | `1,440` | `64,536` | `107,797` | **`2 / 2` (`100.0%`)** |
+| `agbPerItemSystem1Jev` (+ per-item System-1 without shared `input`) | `6 + 13` | `0` | `18` | `35,556` | `0` | `80,801` | `124,062` | **`2 / 2` (`100.0%`)** |
+| **`agbDecisionGemma` (`gemini-decision-1` shared `input` + `batch()`)** | **`6 + 13`** | **`0`** | **`11`** | **`13,028`** | **`0`** | **`58,273`** | **`101,534`** | **`2 / 2` (`100.0%`)** |
 
 Why `gemini-decision-1` (`agbDecisionGemma`) outperforms a Flash-tier generative `--json-schema` gate (`agbFlashJsonGate`) and per-item System-1 (`agbPerItemSystem1Jev`):
 
-- **Zero System-1 output tokens (`0` vs. `1,520`):** Generative JSON gates emit structured output tokens on every coldstart, lens-skip, fast-ship, and arbiter check; `gemini-decision-1` scores `noul`, `choice`, and `score` questions in a single forward pass with `0` output tokens (`-10.20%` verification billable tokens and `-6.08%` end-to-end vs. `agbFlashJsonGate`, `-86.65%` verification and `-78.71%` end-to-end vs. `preV2Agb`).
-- **Zero `agy` CLI pool slots consumed (`-19` `agy` pool requests vs. `agbFlashJsonGate`):** Running gating inside `agy` competes for the `gemini-flash` CLI semaphore (`cap: 8`), whereas `v1beta/decisions` executes over direct HTTPS without occupying builder or specialist-lens worker slots.
-- **Shared-`input` + mixed-primitive `batch()` (`-59.52%` System-1 wire tokens, `-7` HTTP POSTs vs. `agbPerItemSystem1Jev`):** Sending the diff once in `body.input` and packing `choice + score + noul` triage and coldstart questions into one POST cuts System-1 wire tokens from `37,842` to `15,318` and HTTP round-trips from `19` to `12`, achieving `100%` (`2/2`) hazard recall for only `+16.00%` more end-to-end tokens than `agyBestPractices` (`100,534` vs. `86,667`, `50.0%` recall).
+- **Zero System-1 output tokens (`0` vs. `1,440`):** Generative JSON gates emit structured output tokens on every coldstart, lens-skip, fast-ship, and arbiter check; `gemini-decision-1` scores `noul`, `choice`, and `score` questions in a single forward pass with `0` output tokens (`-9.70%` verification billable tokens and `-5.81%` end-to-end vs. `agbFlashJsonGate`, `-86.65%` verification and `-78.84%` end-to-end vs. `preV2Agb`).
+- **Zero `agy` CLI pool slots consumed (`-18` `agy` pool requests vs. `agbFlashJsonGate`):** Running gating inside `agy` competes for the `gemini-flash` CLI semaphore (`cap: 8`), whereas `v1beta/decisions` executes over direct HTTPS without occupying builder or specialist-lens worker slots.
+- **Shared-`input` + mixed-primitive `batch()` (`-63.36%` System-1 wire tokens, `-7` HTTP POSTs vs. `agbPerItemSystem1Jev`):** Sending the diff once in `body.input` and packing `choice + score + noul` triage and coldstart questions into one POST cuts System-1 wire tokens from `35,556` to `13,028` and HTTP round-trips from `18` to `11`, achieving `100%` (`2/2`) hazard recall for only `+17.15%` more end-to-end tokens than `agyBestPractices` (`101,534` vs. `86,667`, `50.0%` recall).
 
 See [8-Arm Decision Gemma and Token-Efficiency Comparator](/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator) for the full comparative charts and ratchet thresholds.
 

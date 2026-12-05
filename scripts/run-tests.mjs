@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { forceRemoveTree } from '../lib/worktrees.mjs';
 import { checkKernelContainment } from '../lib/doctor.mjs';
+import { HERMETIC_DECISION_ENV_KEYS } from '../evals/hermetic-env.mjs';
 
 for (const k of [
   'AGB_ALLOW_DIRTY',
@@ -17,13 +18,7 @@ for (const k of [
   'ADLC_P4_ENFORCEMENT',
   'AGY_WORKSPACE',
   'ANTIGRAVITY_WORKSPACE',
-  'AGB_DECISION_ENGINE',
-  'AGB_DECISION_PROVIDER',
-  'AGB_DECISION_BATCH',
-  'GEMINI_API_KEY',
-  'TYPESAFE_API_KEY',
-  'AGB_KEV_API_KEY',
-  'AGB_KEV_BASE_URL',
+  ...HERMETIC_DECISION_ENV_KEYS,
 ]) {
   delete process.env[k];
 }

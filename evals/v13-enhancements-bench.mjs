@@ -42,6 +42,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { initializeDirectoryStore } from '@adlc/tickets';
+import { HERMETIC_DECISION_ENV_KEYS } from './hermetic-env.mjs';
 
 import { evaluatePayload } from '../hooks/policy/evaluate.mjs';
 import { boosterDataRoots } from '../hooks/policy/paths.mjs';
@@ -1280,13 +1281,7 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
     'AGB_QUOTA_STATE',
     'AGB_POOLS_V2',
     'AGB_POOLS_LOCK',
-    'AGB_DECISION_ENGINE',
-    'AGB_DECISION_PROVIDER',
-    'AGB_DECISION_BATCH',
-    'GEMINI_API_KEY',
-    'TYPESAFE_API_KEY',
-    'AGB_KEV_API_KEY',
-    'AGB_KEV_BASE_URL',
+    ...HERMETIC_DECISION_ENV_KEYS,
     'FAKE_AGY_VERSION',
     'FAKE_BUILDER_MODE',
     'FAKE_STATE_DIR',

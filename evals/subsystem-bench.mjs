@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { mulberry32, median, p95 } from './stats.mjs';
+import { HERMETIC_DECISION_ENV_KEYS } from './hermetic-env.mjs';
 import {
   validatePlan,
   normalizePathspec,
@@ -58,13 +59,7 @@ const HERMETIC_ENV_KEYS = [
   'AGB_POOLS_V2',
   'AGB_POOLS_LOCK',
   'AGB_QUOTA_STATE',
-  'AGB_DECISION_ENGINE',
-  'AGB_DECISION_PROVIDER',
-  'AGB_DECISION_BATCH',
-  'GEMINI_API_KEY',
-  'TYPESAFE_API_KEY',
-  'AGB_KEV_API_KEY',
-  'AGB_KEV_BASE_URL',
+  ...HERMETIC_DECISION_ENV_KEYS,
   'FAKE_STATE_DIR',
   'FAKE_PROSECUTOR_VERDICT',
   'FAKE_HOLLOW_TEST_MODE',
