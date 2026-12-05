@@ -8,10 +8,16 @@ import { forceRemoveTree } from '../lib/worktrees.mjs';
 import { checkKernelContainment } from '../lib/doctor.mjs';
 
 delete process.env.AGB_ALLOW_DIRTY;
-if (process.platform === 'linux' && process.env.AGB_SANDBOX_GATES === undefined) {
+let outerBwrapNpmCache = null;
+if (process.platform === 'linux') {
   const outerContainment = checkKernelContainment('linux', { env: process.env });
   if (!outerContainment.supported && outerContainment.kind === 'bwrap_unusable') {
-    process.env.AGB_SANDBOX_GATES = '0';
+    if (process.env.AGB_SANDBOX_GATES === undefined) {
+      process.env.AGB_SANDBOX_GATES = '0';
+    }
+    outerBwrapNpmCache = mkdtempSync(join(os.tmpdir(), 'agb-npm-cache-'));
+    process.env.npm_config_cache = outerBwrapNpmCache;
+    process.env.npm_config_fetch_retries = '0';
   }
 }
 
@@ -37,6 +43,8 @@ try {
 const cleanupFallbackHome = () => {
   forceRemoveTree(fallbackTestHome);
   fallbackTestHome = null;
+  forceRemoveTree(outerBwrapNpmCache);
+  outerBwrapNpmCache = null;
 };
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
