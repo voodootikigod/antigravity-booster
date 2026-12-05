@@ -4057,7 +4057,8 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
-    pools.refreshQuota = async () => {
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, wrapperPath);
       const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
       if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
         post429RefreshCount += 1;
@@ -4110,7 +4111,8 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
-    pools.refreshQuota = async () => {
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, wrapperPath);
       const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
       if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
         post429RefreshCount += 1;
@@ -4166,7 +4168,8 @@ test('post-429: non-rate-limited builder failure still invokes refreshQuota once
     const argvLog = join(state, 'agy-argv-seen');
 
     let postFailureRefreshCount = 0;
-    pools.refreshQuota = async () => {
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, FAKE_AGY);
       const argvLines = existsSync(argvLog) ? readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean) : [];
       const builderDispatches = argvLines.filter((l) => l.includes('--model')).length;
       if (builderDispatches === 1) {
