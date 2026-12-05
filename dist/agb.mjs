@@ -8909,23 +8909,89 @@ function resolveDecisionConfig({ repo, env = process.env, enabled } = {}) {
     ...autoDetected ? { autoDetected: true } : {}
   };
 }
+function isPlainObject2(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+function hasExactOwnKeys(obj, expectedKeys) {
+  if (!isPlainObject2(obj)) return false;
+  const ownKeys = Object.keys(obj);
+  if (ownKeys.length !== expectedKeys.length) return false;
+  return expectedKeys.every((k) => Object.hasOwn(obj, k));
+}
+function chunkArray(arr, size) {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size));
+  }
+  return chunks;
+}
+function extractInputTokens(json) {
+  return num(
+    json?.usage?.total_input_tokens ?? json?.usage?.totalInputTokens ?? json?.usage?.inputTokens ?? json?.inputTokens
+  ) ?? 0;
+}
+function coerceGeminiScoreCriteria(rawCriteria) {
+  if (rawCriteria === void 0) {
+    return [...DEFAULT_GEMINI_SCORE_CRITERIA];
+  }
+  if (Array.isArray(rawCriteria)) {
+    if (rawCriteria.length < 2 || rawCriteria.length > 255) {
+      throw new Error("invalid score criteria");
+    }
+    const out2 = rawCriteria.map((v) => {
+      if (typeof v !== "string") throw new Error("invalid score criteria");
+      const s = v.trim();
+      if (!s) throw new Error("invalid score criteria");
+      return s;
+    });
+    return out2;
+  }
+  if (!isPlainObject2(rawCriteria)) {
+    throw new Error("invalid score criteria");
+  }
+  const keys = Object.keys(rawCriteria);
+  const len = keys.length;
+  if (len < 2 || len > 255) {
+    throw new Error("invalid score criteria");
+  }
+  const contiguous = keys.every((k) => /^(?:0|[1-9]\d*)$/.test(k) && Number(k) < len);
+  const rawValues = contiguous ? Array.from({ length: len }, (_, i) => rawCriteria[String(i)]) : Object.values(rawCriteria);
+  const out = rawValues.map((v) => {
+    if (v === null || v === void 0) throw new Error("invalid score criteria");
+    const s = String(v).trim();
+    if (!s) throw new Error("invalid score criteria");
+    return s;
+  });
+  if (out.length < 2 || out.length > 255) {
+    throw new Error("invalid score criteria");
+  }
+  return out;
+}
 function buildRequest(provider, { primitive, queries, model, apiKey, input }) {
   const headers = { "content-type": "application/json" };
-  const items = queries.map((q, i) => ({
-    id: String(q.id ?? i),
-    prompt: q.prompt,
-    ...primitive === "choice" ? { choices: q.choices ?? [] } : {},
-    ...q.criteria ? { criteria: q.criteria } : {}
-  }));
+  const items = queries.map((q, i) => {
+    const prim = q.primitive ?? primitive;
+    return {
+      id: String(q.id ?? i),
+      primitive: prim,
+      prompt: q.prompt,
+      ...prim === "choice" ? { choices: q.choices ?? [] } : {},
+      ...q.criteria !== void 0 ? { criteria: q.criteria } : {}
+    };
+  });
   if (provider === "gemini-decisions") {
     if (apiKey) headers["x-goog-api-key"] = apiKey;
     const questions = {};
+    const expectedLevelsById = {};
     for (const item of items) {
-      const qSpec = { type: primitive, instructions: item.prompt };
-      if (primitive === "choice") {
+      const qSpec = { type: item.primitive, instructions: item.prompt };
+      if (item.primitive === "choice") {
         qSpec.criteria = item.criteria ?? Object.fromEntries((item.choices ?? []).map((c) => [String(c), String(c)]));
-      } else if (primitive === "score") {
-        qSpec.criteria = item.criteria ?? DEFAULT_SCORE_CRITERIA;
+      } else if (item.primitive === "score") {
+        qSpec.criteria = coerceGeminiScoreCriteria(item.criteria);
+        expectedLevelsById[item.id] = qSpec.criteria.length;
       }
       questions[item.id] = qSpec;
     }
@@ -8938,19 +9004,32 @@ ${it.prompt}`).join("\n\n");
         input: sharedInput,
         questions
       },
-      questionIds: items.map((it) => it.id)
+      questionIds: items.map((it) => it.id),
+      expectedLevelsById
     };
   }
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const fullItems = typeof input === "string" && input.length > 0 ? items.map((it) => ({ ...it, prompt: `${it.prompt}
-${input}` })) : items;
+  const fullItems = typeof input === "string" && input.length > 0 ? items.map(({ primitive: _p, ...it }) => ({ ...it, prompt: `${it.prompt}
+${input}` })) : items.map(({ primitive: _p, ...it }) => it);
   return {
     headers,
     body: { model, primitive, items: fullItems },
-    questionIds: items.map((it) => it.id)
+    questionIds: items.map((it) => it.id),
+    expectedLevelsById: {}
   };
 }
-function normalizeAnswer(primitive, a) {
+function isValidGeminiLegend(legend, expectedLevels) {
+  if (!isPlainObject2(legend)) return false;
+  const keys = Object.keys(legend);
+  if (keys.length > expectedLevels) return false;
+  for (const k of keys) {
+    if (!/^(?:0|[1-9]\d*)$/.test(k)) return false;
+    const idx = Number(k);
+    if (idx < 0 || idx >= expectedLevels) return false;
+  }
+  return Object.hasOwn(legend, "0") && Object.hasOwn(legend, String(expectedLevels - 1));
+}
+function normalizeAnswer(primitive, a, { provider, expectedLevels } = {}) {
   if (!a || typeof a !== "object") return null;
   const confidence = unitNum(a.confidence);
   if (confidence === null) return null;
@@ -8959,6 +9038,13 @@ function normalizeAnswer(primitive, a) {
     return probability === null ? null : { probability, confidence };
   }
   if (primitive === "score") {
+    if (provider === "gemini-decisions") {
+      if (!Number.isInteger(expectedLevels) || expectedLevels < 2) return null;
+      const rawScore = num(a.score ?? a.value);
+      if (rawScore === null || rawScore < 0 || rawScore > expectedLevels - 1) return null;
+      if (a.legend !== void 0 && !isValidGeminiLegend(a.legend, expectedLevels)) return null;
+      return { score: rawScore / (expectedLevels - 1), confidence };
+    }
     const score = unitNum(a.score ?? a.value);
     return score === null ? null : { score, confidence };
   }
@@ -9042,6 +9128,22 @@ Charge: ${text(c)}`
   if (!chA.every((a) => a.probability < 0.1)) return no("prosecution charge risk too high");
   return { fastShip: true, reason: "all fast-ship conditions met", minConfidence, model: r.model };
 }
+async function runSlicedBatch(engine, items, sliceSize, buildSlice) {
+  const collected = [];
+  for (let offset = 0; offset < items.length; offset += sliceSize) {
+    const slice = items.slice(offset, offset + sliceSize);
+    const { questions, input } = buildSlice(slice, offset);
+    let res;
+    try {
+      res = await engine.batch(questions, { input });
+    } catch {
+      return null;
+    }
+    if (!good(res, questions.length)) return null;
+    collected.push({ slice, answers: res.answers });
+  }
+  return collected;
+}
 async function triageFindingsSystemOne(engine, { findings, targetType, context } = {}) {
   const list = Array.isArray(findings) ? findings : [];
   const escalateAll = (reason) => ({
@@ -9054,29 +9156,71 @@ async function triageFindingsSystemOne(engine, { findings, targetType, context }
   const desc = (f) => `${targetType ?? "change"} finding: ${clip(f?.claim, 800)}
 Evidence: ${clip(f?.evidence, 800)}
 Context: ${clip(context, 800)}`;
-  let v, s, rt, b;
-  try {
-    [v, s, rt, b] = await Promise.all([
-      engine.choice(list.map((f, i) => ({ id: `v-${i}`, prompt: `Verdict for ${desc(f)}`, choices: VERDICTS }))),
-      engine.score(list.map((f, i) => ({ id: `s-${i}`, prompt: `Severity 0-1 of ${desc(f)}` }))),
-      engine.choice(list.map((f, i) => ({ id: `r-${i}`, prompt: `Resolution route for ${desc(f)}`, choices: ROUTES }))),
-      engine.noul(list.map((f, i) => ({ id: `b-${i}`, prompt: `Does this have wide blast radius? ${desc(f)}` })))
-    ]);
-  } catch {
-    return escalateAll("engine error");
+  let vAnswers, sAnswers, rAnswers, bAnswers;
+  if (canUseDecisionBatch(engine)) {
+    const clippedCtx = clip(context, 800);
+    const slices = await runSlicedBatch(engine, list, TRIAGE_BATCH_FINDINGS, (slice, offset) => {
+      const findingBlocks = slice.map(
+        (f, i) => `[${offset + i}] ${targetType ?? "change"} finding: ${clip(f?.claim, 800)}
+Evidence: ${clip(f?.evidence, 800)}`
+      );
+      const input = [clippedCtx ? `Context: ${clippedCtx}` : "", ...findingBlocks].filter(Boolean).join("\n\n");
+      const questions = slice.flatMap((f, i) => {
+        const idx = offset + i;
+        const claim = clip(f?.claim, 120);
+        return [
+          { id: `v-${idx}`, primitive: "choice", prompt: `Verdict for finding [${idx}] (${claim})`, choices: VERDICTS },
+          { id: `s-${idx}`, primitive: "score", prompt: `Severity of finding [${idx}] (${claim})` },
+          { id: `r-${idx}`, primitive: "choice", prompt: `Resolution route for finding [${idx}] (${claim})`, choices: ROUTES },
+          { id: `b-${idx}`, primitive: "noul", prompt: `Does finding [${idx}] (${claim}) have wide blast radius?` }
+        ];
+      });
+      return { questions, input };
+    });
+    if (slices) {
+      vAnswers = [];
+      sAnswers = [];
+      rAnswers = [];
+      bAnswers = [];
+      for (const { slice, answers } of slices) {
+        for (let i = 0; i < slice.length; i++) {
+          vAnswers.push(answers[i * 4]);
+          sAnswers.push(answers[i * 4 + 1]);
+          rAnswers.push(answers[i * 4 + 2]);
+          bAnswers.push(answers[i * 4 + 3]);
+        }
+      }
+    }
   }
-  const n = list.length;
-  if (![v, s, rt, b].every((r) => good(r, n))) return escalateAll("engine error");
+  if (!vAnswers) {
+    let v, s, rt, b;
+    try {
+      [v, s, rt, b] = await Promise.all([
+        engine.choice(list.map((f, i) => ({ id: `v-${i}`, prompt: `Verdict for ${desc(f)}`, choices: VERDICTS }))),
+        engine.score(list.map((f, i) => ({ id: `s-${i}`, prompt: `Severity 0-1 of ${desc(f)}` }))),
+        engine.choice(list.map((f, i) => ({ id: `r-${i}`, prompt: `Resolution route for ${desc(f)}`, choices: ROUTES }))),
+        engine.noul(list.map((f, i) => ({ id: `b-${i}`, prompt: `Does this have wide blast radius? ${desc(f)}` })))
+      ]);
+    } catch {
+      return escalateAll("engine error");
+    }
+    const n = list.length;
+    if (![v, s, rt, b].every((r) => good(r, n))) return escalateAll("engine error");
+    vAnswers = v.answers;
+    sAnswers = s.answers;
+    rAnswers = rt.answers;
+    bAnswers = b.answers;
+  }
   const triaged = list.map((f, i) => {
-    const conf = Math.min(v.answers[i].confidence, s.answers[i].confidence, rt.answers[i].confidence, b.answers[i].confidence);
+    const conf = Math.min(vAnswers[i].confidence, sAnswers[i].confidence, rAnswers[i].confidence, bAnswers[i].confidence);
     const shape = typeof f?.id === "string" && f.id.startsWith("SHAPE-");
-    const blast = Boolean(f?.blast_radius) || b.answers[i].probability >= 0.5;
-    let severity = SEV_BANDS.find(([min]) => s.answers[i].score >= min)[1];
+    const blast = Boolean(f?.blast_radius) || bAnswers[i].probability >= 0.5;
+    let severity = SEV_BANDS.find(([min]) => sAnswers[i].score >= min)[1];
     if (shape && typeof f?.severity === "string" && (SEV_RANK[f.severity] ?? -1) > (SEV_RANK[severity] ?? -1)) {
       severity = f.severity;
     }
-    const route = ROUTES.includes(rt.answers[i].choice) ? rt.answers[i].choice : "grill-me";
-    let verdict = VERDICTS.includes(v.answers[i].choice) ? v.answers[i].choice : "escalate";
+    const route = ROUTES.includes(rAnswers[i].choice) ? rAnswers[i].choice : "grill-me";
+    let verdict = VERDICTS.includes(vAnswers[i].choice) ? vAnswers[i].choice : "escalate";
     const system2 = conf < MIN_CONFIDENCE;
     if (blast) verdict = "escalate";
     else if (shape && verdict === "reject") verdict = "accept";
@@ -9104,26 +9248,60 @@ async function scoreColdstartTickets(engine, { tickets, gate } = {}) {
   if (!isEngine(engine)) return escalateAll("engine unavailable");
   const body = (t) => `Gate: ${gate ?? "coldstart"}
 Ticket ${t?.id}: ${clip(t?.body ?? t?.spec ?? t?.description ?? JSON.stringify(t), 2e3)}`;
-  let ex, gap;
-  try {
-    [ex, gap] = await Promise.all([
-      engine.score(list.map((t, i) => ({ id: `e-${i}`, prompt: `Executable confidence 0-1 for cold-start agent.
-${body(t)}` }))),
-      engine.noul(list.map((t, i) => ({ id: `g-${i}`, prompt: `Does this ticket have a spec gap blocking execution?
-${body(t)}` })))
-    ]);
-  } catch {
-    return escalateAll("engine error");
+  let exAnswers, gapAnswers;
+  if (canUseDecisionBatch(engine)) {
+    const slices = await runSlicedBatch(engine, list, COLDSTART_BATCH_TICKETS, (slice, offset) => {
+      const input = [
+        `Gate: ${gate ?? "coldstart"}`,
+        ...slice.map(
+          (t, i) => `[${offset + i}] Ticket ${t?.id}: ${clip(t?.body ?? t?.spec ?? t?.description ?? JSON.stringify(t), 2e3)}`
+        )
+      ].join("\n\n");
+      const questions = slice.flatMap((t, i) => {
+        const idx = offset + i;
+        const label = t?.id ?? idx;
+        return [
+          { id: `e-${idx}`, primitive: "score", prompt: `Executable confidence for cold-start agent on ticket [${idx}] (${label}).` },
+          { id: `g-${idx}`, primitive: "noul", prompt: `Does ticket [${idx}] (${label}) have a spec gap blocking execution?` }
+        ];
+      });
+      return { questions, input };
+    });
+    if (slices) {
+      exAnswers = [];
+      gapAnswers = [];
+      for (const { slice, answers } of slices) {
+        for (let i = 0; i < slice.length; i++) {
+          exAnswers.push(answers[i * 2]);
+          gapAnswers.push(answers[i * 2 + 1]);
+        }
+      }
+    }
   }
-  if (!good(ex, list.length) || !good(gap, list.length)) return escalateAll("engine error");
+  if (!exAnswers) {
+    let ex, gap;
+    try {
+      [ex, gap] = await Promise.all([
+        engine.score(list.map((t, i) => ({ id: `e-${i}`, prompt: `Executable confidence 0-1 for cold-start agent.
+${body(t)}` }))),
+        engine.noul(list.map((t, i) => ({ id: `g-${i}`, prompt: `Does this ticket have a spec gap blocking execution?
+${body(t)}` })))
+      ]);
+    } catch {
+      return escalateAll("engine error");
+    }
+    if (!good(ex, list.length) || !good(gap, list.length)) return escalateAll("engine error");
+    exAnswers = ex.answers;
+    gapAnswers = gap.answers;
+  }
   const scores = list.map((t, i) => {
-    const confidence = Math.min(ex.answers[i].confidence, gap.answers[i].confidence);
-    const gapRisk = gap.answers[i].probability;
+    const confidence = Math.min(exAnswers[i].confidence, gapAnswers[i].confidence);
+    const gapRisk = gapAnswers[i].probability;
     const system2 = confidence < MIN_CONFIDENCE || gapRisk >= 0.2;
     return {
       ticket: t?.id,
       executable: !system2,
-      score: ex.answers[i].score,
+      score: exAnswers[i].score,
       gapRisk,
       confidence,
       system2
@@ -9131,12 +9309,13 @@ ${body(t)}` })))
   });
   return { ok: true, scores };
 }
-var PRIMITIVES, DEFAULT_TIMEOUT_MS, MAX_DECISION_DIFF_CHARS, MIN_CONFIDENCE, LOOPBACK_HOSTS, PROVIDERS, DECISION_PROVIDERS, num, unitNum, DEFAULT_SCORE_CRITERIA, DecisionEngine, good, isEngine, clip, VERDICTS, ROUTES, SEV_RANK, SEV_BANDS;
+var PRIMITIVES, DEFAULT_TIMEOUT_MS, MAX_DECISION_DIFF_CHARS, MAX_BATCH_QUESTIONS, MIN_CONFIDENCE, LOOPBACK_HOSTS, PROVIDERS, DECISION_PROVIDERS, num, unitNum, DEFAULT_GEMINI_SCORE_CRITERIA, DecisionEngine, good, isEngine, clip, VERDICTS, ROUTES, SEV_RANK, SEV_BANDS, TRIAGE_BATCH_FINDINGS, COLDSTART_BATCH_TICKETS, canUseDecisionBatch;
 var init_decision_engine = __esm({
   "lib/decision-engine.mjs"() {
     PRIMITIVES = ["noul", "choice", "score"];
     DEFAULT_TIMEOUT_MS = 15e3;
     MAX_DECISION_DIFF_CHARS = 12e3;
+    MAX_BATCH_QUESTIONS = 40;
     MIN_CONFIDENCE = 0.85;
     LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
     PROVIDERS = {
@@ -9155,10 +9334,7 @@ var init_decision_engine = __esm({
     DECISION_PROVIDERS = Object.keys(PROVIDERS);
     num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
     unitNum = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
-    DEFAULT_SCORE_CRITERIA = {
-      0: "0.0 (Lowest / None)",
-      1: "1.0 (Highest / Critical)"
-    };
+    DEFAULT_GEMINI_SCORE_CRITERIA = ["None / Trivial", "Low", "Medium", "High", "Critical"];
     DecisionEngine = class _DecisionEngine {
       constructor({ provider, model, baseUrl, apiKey, transport, timeoutMs } = {}) {
         if (!PROVIDERS[provider]) throw new Error(`unknown decision provider: ${provider}`);
@@ -9185,47 +9361,178 @@ var init_decision_engine = __esm({
           error: scrubSecrets(err?.message ?? err, [this.apiKey])
         };
       }
+      async postDecisions(req) {
+        const res = await this.transport(this.url, {
+          method: "POST",
+          headers: req.headers,
+          body: JSON.stringify(req.body),
+          signal: AbortSignal.timeout(this.timeoutMs)
+        });
+        if (!res || res.ok === false) throw new Error(`HTTP ${res?.status ?? "error"}`);
+        return res.json();
+      }
       async evaluate(primitive, queries, { input } = {}) {
         const started = Date.now();
         try {
           if (!PRIMITIVES.includes(primitive)) throw new Error(`unknown primitive: ${primitive}`);
           if (!Array.isArray(queries) || queries.length === 0) throw new Error("no queries");
-          const { headers, body, questionIds } = buildRequest(this.provider, {
-            primitive,
-            queries,
-            model: this.model,
-            apiKey: this.apiKey,
-            input
+          const indexedQueries = queries.map((q, i) => {
+            if (typeof q === "string") {
+              if (q.trim().length === 0) throw new Error("invalid question prompt");
+              return { id: String(i), prompt: q };
+            }
+            if (!q || typeof q !== "object" || typeof q.prompt !== "string" || q.prompt.trim().length === 0) {
+              throw new Error("invalid question prompt");
+            }
+            return { ...q, id: String(q.id ?? i) };
           });
-          const res = await this.transport(this.url, {
-            method: "POST",
-            headers,
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(this.timeoutMs)
-          });
-          if (!res || res.ok === false) throw new Error(`HTTP ${res?.status ?? "error"}`);
-          const json = await res.json();
-          let raw;
-          if (Array.isArray(json?.answers)) {
-            raw = json.answers;
-          } else if (json?.answers && typeof json.answers === "object") {
-            raw = questionIds.map((id) => json.answers[id]);
-          } else if (Array.isArray(json?.results)) {
-            raw = json.results;
+          const chunks = this.provider === "gemini-decisions" ? chunkArray(indexedQueries, MAX_BATCH_QUESTIONS) : [indexedQueries];
+          const chunkRequests = chunks.map(
+            (chunk) => buildRequest(this.provider, {
+              primitive,
+              queries: chunk,
+              model: this.model,
+              apiKey: this.apiKey,
+              input
+            })
+          );
+          const answers = [];
+          let inputTokens = 0;
+          let responseModel = this.model;
+          for (const req of chunkRequests) {
+            const json = await this.postDecisions(req);
+            let raw;
+            if (Array.isArray(json?.answers)) {
+              raw = json.answers;
+            } else if (isPlainObject2(json?.answers)) {
+              if (this.provider === "gemini-decisions" && !hasExactOwnKeys(json.answers, req.questionIds)) {
+                throw new Error("malformed response");
+              }
+              raw = req.questionIds.map((id) => json.answers[id]);
+            } else if (Array.isArray(json?.results)) {
+              raw = json.results;
+            }
+            if (!Array.isArray(raw) || raw.length !== req.questionIds.length) throw new Error("malformed response");
+            const chunkAnswers = raw.map(
+              (a, idx) => normalizeAnswer(primitive, a, {
+                provider: this.provider,
+                expectedLevels: req.expectedLevelsById[req.questionIds[idx]]
+              })
+            );
+            if (chunkAnswers.some((a) => a === null)) throw new Error("malformed answer");
+            answers.push(...chunkAnswers);
+            inputTokens += extractInputTokens(json);
+            if (json.model) responseModel = json.model;
           }
-          if (!Array.isArray(raw) || raw.length !== queries.length) throw new Error("malformed response");
-          const answers = raw.map((a) => normalizeAnswer(primitive, a));
-          if (answers.some((a) => a === null)) throw new Error("malformed answer");
           return {
             ok: true,
             provider: this.provider,
-            model: json.model ?? this.model,
+            model: responseModel,
             latencyMs: Date.now() - started,
-            inputTokens: num(
-              json.usage?.total_input_tokens ?? json.usage?.totalInputTokens ?? json.usage?.inputTokens ?? json.inputTokens
-            ) ?? 0,
+            inputTokens,
             outputTokens: 0,
             answers
+          };
+        } catch (err) {
+          return this.fail(started, err?.name === "TimeoutError" ? new Error("request timed out") : err);
+        }
+      }
+      async batch(questions, { input } = {}) {
+        const started = Date.now();
+        try {
+          if (!Array.isArray(questions) || questions.length === 0) throw new Error("no questions");
+          const seenIds = /* @__PURE__ */ new Set();
+          const items = questions.map((q, idx) => {
+            if (!q || typeof q !== "object") throw new Error("invalid question");
+            if (!PRIMITIVES.includes(q.primitive)) throw new Error(`unknown primitive: ${q.primitive}`);
+            if (typeof q.prompt !== "string" || q.prompt.trim().length === 0) {
+              throw new Error("invalid question prompt");
+            }
+            const id = String(q.id ?? idx);
+            if (seenIds.has(id)) throw new Error(`duplicate question id: ${id}`);
+            seenIds.add(id);
+            return {
+              id,
+              primitive: q.primitive,
+              prompt: q.prompt,
+              ...q.primitive === "choice" ? { choices: q.choices ?? [] } : {},
+              ...q.criteria !== void 0 ? { criteria: q.criteria } : {}
+            };
+          });
+          if (this.provider === "gemini-decisions") {
+            const chunkRequests = chunkArray(items, MAX_BATCH_QUESTIONS).map(
+              (chunk) => buildRequest(this.provider, {
+                queries: chunk,
+                model: this.model,
+                apiKey: this.apiKey,
+                input
+              })
+            );
+            const answers = [];
+            let inputTokens2 = 0;
+            let responseModel2 = this.model;
+            for (const req of chunkRequests) {
+              const json = await this.postDecisions(req);
+              if (!hasExactOwnKeys(json?.answers, req.questionIds)) throw new Error("malformed response");
+              for (const id of req.questionIds) {
+                const norm = normalizeAnswer(req.body.questions[id].type, json.answers[id], {
+                  provider: this.provider,
+                  expectedLevels: req.expectedLevelsById[id]
+                });
+                if (norm === null) throw new Error("malformed answer");
+                answers.push(norm);
+              }
+              inputTokens2 += extractInputTokens(json);
+              if (json.model) responseModel2 = json.model;
+            }
+            return {
+              ok: true,
+              provider: this.provider,
+              model: responseModel2,
+              latencyMs: Date.now() - started,
+              inputTokens: inputTokens2,
+              outputTokens: 0,
+              answers
+            };
+          }
+          const groups = /* @__PURE__ */ new Map();
+          items.forEach((item, idx) => {
+            if (!groups.has(item.primitive)) groups.set(item.primitive, []);
+            groups.get(item.primitive).push({ idx, item });
+          });
+          const groupEntries = [...groups.entries()];
+          const groupResults = await Promise.all(
+            groupEntries.map(
+              ([primitive, entries]) => this.evaluate(
+                primitive,
+                entries.map((e) => e.item),
+                { input }
+              )
+            )
+          );
+          const reassembled = new Array(items.length);
+          let inputTokens = 0;
+          let responseModel = this.model;
+          for (let g = 0; g < groupEntries.length; g++) {
+            const res = groupResults[g];
+            const entries = groupEntries[g][1];
+            if (!res?.ok || !Array.isArray(res.answers) || res.answers.length !== entries.length) {
+              throw new Error(res?.error || "batch group failed");
+            }
+            inputTokens += num(res.inputTokens) ?? 0;
+            if (res.model) responseModel = res.model;
+            for (let j = 0; j < entries.length; j++) {
+              reassembled[entries[j].idx] = res.answers[j];
+            }
+          }
+          return {
+            ok: true,
+            provider: this.provider,
+            model: responseModel,
+            latencyMs: Date.now() - started,
+            inputTokens,
+            outputTokens: 0,
+            answers: reassembled
           };
         } catch (err) {
           return this.fail(started, err?.name === "TimeoutError" ? new Error("request timed out") : err);
@@ -9253,6 +9560,9 @@ var init_decision_engine = __esm({
       [0.25, "medium"],
       [-Infinity, "low"]
     ];
+    TRIAGE_BATCH_FINDINGS = 10;
+    COLDSTART_BATCH_TICKETS = 20;
+    canUseDecisionBatch = (engine) => engine.provider === "gemini-decisions" && typeof engine.batch === "function" && process.env.AGB_DECISION_BATCH !== "0";
   }
 });
 
@@ -41897,10 +42207,12 @@ function createMeteredDecisionEngine(engine, tel) {
     return res;
   };
   return {
+    provider: engine.provider,
     evaluate: (primitive, queries, opts) => track(() => engine.evaluate(primitive, queries, opts)),
     noul: (queries, opts) => typeof engine.noul === "function" ? track(() => engine.noul(queries, opts)) : track(() => engine.evaluate("noul", queries, opts)),
     choice: (queries, opts) => typeof engine.choice === "function" ? track(() => engine.choice(queries, opts)) : track(() => engine.evaluate("choice", queries, opts)),
-    score: (queries, opts) => typeof engine.score === "function" ? track(() => engine.score(queries, opts)) : track(() => engine.evaluate("score", queries, opts))
+    score: (queries, opts) => typeof engine.score === "function" ? track(() => engine.score(queries, opts)) : track(() => engine.evaluate("score", queries, opts)),
+    ...typeof engine.batch === "function" ? { batch: (questions, opts) => track(() => engine.batch(questions, opts)) } : {}
   };
 }
 function recordReviewTelemetryToLedger({ repo, runId, telemetry, requestsByPool, durationMs, recordLedger }) {
