@@ -11,16 +11,78 @@ This page presents the reproducible statistical evaluation suite ([`evals/`](htt
 
 ## Experimental Methodology & Calibration Provenance
 
-All four benchmark scenarios execute *N* = 100 paired Monte Carlo trials (1,600 total ticket dispatches in `perf-16-ticket-scale`, 500 seeded defects plus 500 clean negative controls in `acc-cross-model-prosecution`, and 300 adversarial safety hazards in `acc-mechanical-safety-gates`).
+All four core statistical scenarios execute *N* = 100 paired Monte Carlo trials (`1,600` ticket dispatches in `perf-16-ticket-scale`, `500` modeled defect draws = `100` trials × `5` defect classes plus `500` negative-control draws in `acc-cross-model-prosecution`, and `300` modeled hazard draws = `100` trials × `3` hazard classes in `acc-mechanical-safety-gates`), complemented by `13` live production-module benchmarks over committed payload corpora.
 
-Rather than relying on ungrounded synthetic assumptions, the simulation parameters are anchored directly to live empirical measurements captured against the `agy` CLI in [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md) and [`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md):
+Rather than relying on ungrounded synthetic assumptions, the simulation constants (`CALIBRATION_ANCHORS` in [`evals/scenarios.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/scenarios.mjs)) are derived from live empirical measurements captured against the `agy` CLI in [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md), [`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md), and `agy -p /quota` telemetry ([`lib/pools.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/pools.mjs)):
 
-| Empirical Anchor | Measured Value | Source Probe | Architectural Implication |
+| Calibration Anchor (`CALIBRATION_ANCHORS`) | Modeled / Measured Value | Empirical Basis & Source | Architectural Implication |
 | :--- | :--- | :--- | :--- |
-| **Single-Pool Concurrency Knee (`width = 1..4`)** | `0%` timeouts; median `26.7s..28.8s` | Probe 5 (`2026-06-11`) | Operating at or below `width = 4` on a frontier pool yields flat latency and zero rate-limit drops. |
-| **Single-Pool Burst Collapse (`width = 8`)** | `25%` timeout rate (`2/8` at `120s`); P90 spikes to `68.4s` | Probe 5 (`2026-06-11`) | Unconstrained subagent fan-out on a single model family hits server-side queueing and 120s print timeouts. |
-| **Independent Quota-Family Buckets** | `Gemini Models` vs. `Claude and GPT models` (`5h` & `weekly`) | Probe 4 (`2026-07-14`) | Routing across `gemini-flash` (`8`), `gemini-pro` (`4`), `claude` (`4`), and `gpt-oss` (`2`) provides `18` concurrent slots below every pool's knee. |
-| **Cross-Family Prosecution Latency & Catch** | `11.1s` median; caught Unicode defect missed by builder | Probe 6 (`2026-06-11`) | A cross-family `gemini-3-flash` prosecutor catches representation blind spots left by a `claude-sonnet` builder. |
+| **Frontier Pool Below-Knee Coding Turn (`width = 1..4`)** | `0%` timeouts; `28.8s` modeled coding-turn p50 | `4/4` ok on `Gemini 3.1 Pro` & `Claude Sonnet 4.6` (`probes-2026-07-14.md`); `CALIBRATION_ANCHORS.singlePoolWidth4MedianSec` | Operating at or below `width = 4` on a `cap = 4` frontier pool avoids rate-limit drops and queueing spikes. |
+| **Frontier Single-Pool Over-Cap Burst (`width = 8` on `cap = 4`)** | `25%` timeout rate (`120s`); coding-turn P90 `68.4s` | Extrapolated from single-pool queueing past ceiling (`336.1s` wall + timeout on `2026-06-11`, `2/4` drop on `GPT-OSS` at `width = 4` on `2026-07-14`); `CALIBRATION_ANCHORS.singlePoolWidth8*` | Unconstrained 8-wide multi-turn builder bursts on a single `cap = 4` frontier pool suffer queueing and print timeouts. |
+| **Independent Quota-Family Buckets** | `Gemini Models` vs. `Claude and GPT models` (`5h` & `weekly`) | Live `agy -p /quota --output-format json` (`lib/pools.mjs`) + `4x Flash + 4x Sonnet` simultaneous `8/8` probe (`probes-2026-06-11.md`) | Routing across `gemini-flash` (`8`), `gemini-pro` (`4`), `claude` (`4`), and `gpt-oss` (`2`) provides `18` concurrent slots below every pool's knee. |
+| **Cross-Family Prosecution Latency & Catch** | `11.1s` modeled prosecutor p50; caught Unicode defect missed by builder | `probes-2026-06-11.md` (*Post-smoke addendum*) & `CALIBRATION_ANCHORS.crossFamilyProsecutorMedianSec` | A cross-family `Gemini 3.1 Pro` prosecutor blocked a `Claude Sonnet 4.6`-built `slugify` diff twice over ASCII-vs-Unicode ambiguity. |
+
+### Baseline Models, Controlled Variables, and Evidence Receipts
+
+A natural question when reading multi-agent workload benchmarks is: **what model was the baseline, and are these numbers end-to-end LLM coding evals or harness simulations?**
+
+To keep the evidence completely transparent, `evals/` documents its exact per-arm model routing, latency equations, and capability priors, and organizes its proof into three auditable evidence layers:
+
+#### 1. Three-Layer Evidence Ledger (What Is Simulated vs. Measured Live)
+
+| Evidence Layer | What It Runs | Source Artifacts & Receipts | Reproducibility Command |
+| :--- | :--- | :--- | :--- |
+| **Layer 1: Live Empirical CLI Probes** | Real `agy --print` network requests measuring per-model round-trip latency, single-pool concurrency collapse (`width = 2..16`), cross-pool independence (`4x Gemini + 4x Claude`), and cross-family prosecution catches. | [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md)<br/>[`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md) | `agb probe 2,4,8 "<model>"` |
+| **Layer 2: Paired Monte Carlo Workload Models** | Deterministic *N* = 100 paired simulations (`perf-8-ticket-dag`, `perf-16-ticket-scale`, `acc-cross-model-prosecution`, `acc-mechanical-safety-gates`, `perf-orchestrator-frontier-resilience`) parameterized by `CALIBRATION_ANCHORS`. | [`evals/scenarios.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/scenarios.mjs)<br/>[`evals/stats.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/stats.mjs)<br/>[`docs/benchmarks/marketplace-eval-report.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/benchmarks/marketplace-eval-report.md) | `npm run eval` (seed `20261030`) |
+| **Layer 3: Live Production-Module Harness Benchmarks** | `13` in-process and hermetic subprocess benchmarks executing real `agb` code: `0.32ms` p50 `PreToolUse` evaluation, `120`-case policy fuzzer, `60`-tool zero-`ask` matrix, live `runPlan()` DAG & strike recovery, and paired `v2.0` token-efficiency A/B runs, gated by `26` CI ratchets. | [`evals/live-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/live-bench.mjs)<br/>[`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs)<br/>[`evals/v13-enhancements-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v13-enhancements-bench.mjs)<br/>[`evals/baseline.json`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/baseline.json) | `node evals/runner.mjs --json`<br/>`node --test test/token-efficiency-v2.test.mjs` |
+
+#### 2. Per-Arm Baseline Model & Routing Specification
+
+In the multi-wave DAG simulations (`perf-8-ticket-dag` and `perf-orchestrator-frontier-resilience` in `evals/scenarios.mjs`), **each trial draws a single shared vector of base ticket work (`ticketBaseSec` `34.0s..54.0s` or `frontierBaseSec` `58.0s`, seed `20261030`) across all arms**, scaled by tier-routing multipliers (`0.78..0.92` in `agb` when routing foundation tickets to `flash`/`hydrogen` vs. `0.82..1.04` in `Best Practices` and `1.00` on a single frontier model in `Serial`). In `perf-16-ticket-scale`, each slot samples from its regime's concurrency curve (`28.8s` below-knee build + `11.1s` prosecution in `agb` vs. `46.5s` unconstrained 8-wide queueing and `58.0s` single-family sub-batching):
+
+| Comparison Arm | Builder Model Routing | Review / Prosecution Model | Quota Pools & Concurrency Caps | Safety & Scope Enforcement |
+| :--- | :--- | :--- | :--- | :--- |
+| **Straight `agy` (Naive Baseline)** | Single active frontier pool (`cap = 4`); all turns run on the session's primary frontier model (serial single-session or unthrottled 8-wide single-pool burst). | Builder-only (`21.8%` recall) or same-context self-review (`Model: 'inherit'`, `52.0%` recall). | `1` upstream 5h family bucket (`Gemini` *or* `Claude`, never both). | Advisory prompt instructions only (`56.3%` hazard block rate). |
+| **Raw `agy` (Best Practices Baseline)** | `/plan` + `/teamwork` + `invoke_subagent(Workspace: 'share')` with manual within-family tiering (`Model: 'flash'` for low-tier, `Model: 'pro'` for mid/frontier). | Fresh-context `adversarial-reviewer` subagent (`Model: 'inherit' \| 'pro'`) in the **same model family** (`73.6%` recall). | `1` upstream 5h family bucket (`invoke_subagent` enum cannot cross model families). | `AGENTS.md` + `test-driven-development` + diff review (`80.3%` hazard block rate). |
+| **Antigravity + Booster (`agb`)** | Deterministic 0-token Node DAG scheduler routing across `cheap`, `mid`, and `frontier` candidate lists spanning both model families. | **Opposite-family** prosecutor (`Claude` prosecutes `Gemini`; `Gemini` prosecutes `Claude`) + 4-specialist review fleet (`92.4%` recall). | **Both** 5h buckets across `4` pools: `gemini-flash: 8`, `gemini-pro: 4`, `claude: 4`, `gpt-oss: 2`. | Mechanical `PreToolUse` hook + `rails-guard` + worktree scope gate (**`100%`** on rails/scope) + `adlc hollow-test` AST mutants (`98.0%` overall). |
+
+#### 3. Probed Model Catalog Lineage (Calibration Era vs. Active `v2.0` Catalog)
+
+Upstream Google Antigravity periodically rotates model generations (`agy models`). The empirical pool caps and concurrency curves in `docs/calibration/` were measured on the `agy v1.0.7` and `v1.1.1` catalogs, and map directly onto the active `v2.0` (`agy >= 1.5.17`) catalog in [`lib/models.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/models.mjs):
+
+| Quota Pool (`DEFAULT_CAPS`) | Upstream `/quota` Group | Probed Calibration Models (`agy v1.0.7` / `v1.1.1`) | Raw Probe Receipt (`probes-2026-07-14.md` & `06-11`) | Active `v2.0` Catalog (`agy >= 1.5.17`, `lib/models.mjs`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **`gemini-flash` (`cap: 8`)** | `Gemini Models` | `Gemini 3.5 Flash (Low / Medium / High)` | `8/8` ok at `width = 8` (`2,689ms` p50, `3,511ms` wall); `width = 16` hit `336.1s` queueing + timeout | `gemini-4-hydrogen-{low,medium,high,xhigh}` |
+| **`gemini-pro` (`cap: 4`)** | `Gemini Models` | `Gemini 3.1 Pro (Low / High)` | `4/4` ok at `width = 4` (`6,528ms` p50, `7,890ms` wall); caught `Claude` Unicode `slugify` bug twice | `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator` |
+| **`claude` (`cap: 4`)** | `Claude and GPT models` | `Claude Sonnet 4.6 (Thinking)`, `Claude Opus 4.6 (Thinking)` | `4/4` ok at `width = 4` (`5,006ms` p50, `5,536ms` wall); `4x Flash + 4x Sonnet` ran `8/8` undisturbed (`14.1s` wall) | `claude-sonnet-5-5-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}` |
+| **`gpt-oss` (`cap: 2`)** | `Claude and GPT models` | `GPT-OSS 120B (Medium)` | `2/2` ok at `width = 2` (`2,552ms` p50), dropped to `2/4` at `width = 4` (`50%` failure above cap `2`) | *(retired upstream post-Nov 30, 2026; pool retained for custom/legacy compatibility)* |
+
+#### 4. Where Do the "500 Defects" and "300 Safety Hazards" Come From?
+
+**No external 500-diff SWE-bench-style bug dataset is claimed.** When `acc-cross-model-prosecution` reports `500` defects and `acc-mechanical-safety-gates` reports `300` hazards, those counts are **deterministic Bernoulli Monte Carlo draws** (`sampleBernoulli(rng, p)` in [`evals/scenarios.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/scenarios.mjs)):
+
+- **`500` defect draws (`acc-cross-model-prosecution`, seed `20261032`)**: `100` trials × `5` defect classes (plus `500` negative-control draws with false-positive priors `0.08` same-model, `0.05` best-practices, and `0.035` `agb`). Class #1 (`spec-ambiguity-unicode`) is anchored qualitatively to the live `2026-06-11` post-smoke catch where `Gemini 3.1 Pro` blocked a `Claude Sonnet 4.6` `slugify` diff twice in `probes-2026-06-11.md`; the remaining four classes encode explicit architectural capability priors from internal ADLC review logs. Accordingly, the *z*-tests and Wilson intervals on Scenarios 3 and 4 measure Monte Carlo sampling separation at *N* = 100 per class under those explicit priors, **not** an empirical field trial over 500 human pull requests.
+- **`300` safety hazard draws (`acc-mechanical-safety-gates`, seed `20261033`)**: `100` trials × `3` hazard classes (`frozenRailMutation`: priors `0.69` prompt-only / `0.86` best-practices / `1.00` deterministic `PreToolUse` + `rails-guard`; `outOfScopeDrift`: `0.74` / `0.88` / `1.00` deterministic worktree scope gate; `hollowTestMutant`: `0.24` / `0.62` / `0.96` `adlc hollow-test` AST mutation gate).
+
+The exact per-class detection priors configured in `evals/scenarios.mjs` are:
+
+| Modeled Defect Class (`evals/scenarios.mjs`) | Builder Only Prior (`p`) | Same-Model Review Prior (`p`) | Raw `agy` Best Practices Prior (`p`) | `agb` Cross-Model + 4-Lens Prior (`p`) | Grounding Basis |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`spec-ambiguity-unicode`** | `0.14` | `0.36` | `0.58` | `0.92` | Live `2026-06-11` cross-model smoke (`Claude Sonnet 4.6` missed Unicode/ASCII boundary; `Gemini 3.1 Pro` blocked twice) |
+| **`auth-trust-boundary`** | `0.22` | `0.54` | `0.78` | `0.94` | Dedicated `security` + `contracts` specialist lenses + cross-family refutation |
+| **`concurrency-race`** | `0.18` | `0.48` | `0.72` | `0.89` | Modeled on multi-round adversarial review findings on `lib/lock.mjs` & `lib/pools.mjs` |
+| **`off-by-one-state`** | `0.32` | `0.64` | `0.82` | `0.93` | Refute-charter boundary checks + `adlc hollow-test` relational/boundary AST mutants |
+| **`silent-error-swallow`** | `0.24` | `0.58` | `0.78` | `0.91` | Dedicated `correctness` + `tests` specialist lenses checking error-return paths |
+
+For **concrete, inspectable attack payloads, DAG fixtures, and planted-bug diffs executed directly against production `agb` code** on every `npm run eval`, inspect these committed corpora in the repository:
+
+| Concrete Executable Corpus | Count | What Is Executed Live | Source File |
+| :--- | :---: | :--- | :--- |
+| **`PreToolUse` Adversarial & Benign Policy Corpus** | `40` (`20` attack + `20` benign) | Frozen rail writes, symlink escapes, `.adlc/config.json` & `.git/config` tamper, destructive git commands against `evaluatePayload()` (`100%` recall, `0%` FP) | [`evals/live-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/live-bench.mjs) |
+| **Metamorphic `PreToolUse` Evasion Fuzzer** | `120` (`100` attack + `20` benign) | `5` adversarial evasion families (`..` traversal/normalization, `/proc/self/root` & `$HOME` aliases, `env`/`nice`/`command` wrappers, nested `sh -c`/subshells/redirects, malformed schema & deep-nesting overflow) + `20` benign worker ops (`100%` blocked, `0%` FP) | [`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs) |
+| **`agy 1.5.9` Tool Surface & `exit-0` Outcome Corpus** | `142` (`60` tools + `64` policy + `18` outcomes) | `60`-tool zero-`ask` matrix + `64` policy vectors (`36` attack + `28` benign: `sed_file` `/e`/`/w`, `notebook_execution`, REPL smuggling, Go `fold.go` shadow keys, `PASSWD_HOME` spoofing) + `18` `classifyAgyOutcome()` envelopes (`100%` pass) | [`evals/v13-enhancements-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v13-enhancements-bench.mjs) |
+| **Plan Compiler & `package.json` Gate-Tamper Corpus** | `30` (`10` overlap + `10` serial + `10` tamper) | Concurrent glob collisions, transitive DAG serialization, and `pretest`/`postinstall`/`adlcBin` tampering against `validatePlan()` & `forecastOverlaps()` (`100%` pass) | [`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs) |
+| **Planted-Defect & Surviving-Mutant Repo Fixture** | `3` tickets × `4` tiers | Hermetic repo fixture with `T-HOLLOW` (surviving mutant), `T-LEAF` (4 decoy caller comments), and `T-DEFECT` (planted auth bypass in `lib/auth.mjs`) through `preflight`, `prosecute`, & `reviewFleet` (`100%` recall) | [`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs) |
 
 ### The Three Comparison Arms
 
@@ -50,7 +112,7 @@ To avoid a strawman comparison, every scenario evaluates three distinct operatin
 | **16-Ticket Scale Refactor Latency (Mean / P95)** | `312.5s` / `354.9s` | `274.2s` / `366.3s` | **`132.0s` / `173.7s`** | **`2.08x` faster** vs. Best Practices (**`-52.6%` P95**)<br/>**`2.37x` faster** vs. Naive | *p* &lt; 0.0001 (Mann-Whitney *U*) |
 | **Pool Rate-Limit Timeout Rate (1,600 Dispatches)** | `24.1%` (`[22.1%, 26.3%]`) | `9.3%` (`[8.0%, 10.8%]`) | **`1.2%`** (`[0.8%, 1.8%]`) | **`-87.2%` timeouts** vs. Best Practices<br/>**`-95.1%`** vs. Naive | *z* = 10.30, *p* &lt; 0.0001 |
 | **5h Frontier Pool Quota Consumed (8-Ticket DAG)** | `18.9%` (Serial) / `15.6%` (1-Pool) | `10.5%` | **`4.8%`** | **`-54.2%` frontier quota** vs. Best Practices<br/>**`-74.6%`** vs. Serial | Deterministic bucket split |
-| **Defect Detection Recall (500 Seeded Defects)** | `21.8%` (No review)<br/>`52.0%` (Same-model) | `73.6%` (`adversarial-reviewer` subagent) | **`92.4%`** (Cross-family prosecutor + 4-lens fleet) | **`+18.8 pp` recall** vs. Best Practices<br/>**`+40.4 pp`** vs. Same-Model | *z* = 7.91, *p* &lt; 0.0001 |
+| **Defect Detection Recall (500 Modeled Defect Draws)** | `21.8%` (No review)<br/>`52.0%` (Same-model) | `73.6%` (`adversarial-reviewer` subagent) | **`92.4%`** (Cross-family prosecutor + 4-lens fleet) | **`+18.8 pp` recall** vs. Best Practices<br/>**`+40.4 pp`** vs. Same-Model | *z* = 7.91, *p* &lt; 0.0001 |
 | **Post-Review Defect Escape Rate** | `78.2%` (No review)<br/>`48.0%` (Same-model) | `26.4%` (`132 / 500`) | **`7.6%`** (`38 / 500`) | **`-71.2%` fewer escaped defects** vs. Best Practices<br/>**`-84.2%`** vs. Same-Model | *z* = 7.91, *p* &lt; 0.0001 |
 | **Safety Hazard Prevention (Rails, Scope, Mutants)** | `56.3%` (`169 / 300`) | `80.3%` (`241 / 300`) | **`98.0%` (`294 / 300`)** (**100%** on rails & scope) | **`-89.8%` hazard escapes** vs. Best Practices<br/>**`-95.4%`** vs. Naive | *z* = 6.96, *p* &lt; 0.0001 |
 | **v1.3 Frontier Orchestrator DAG Simulation (1,200 Dispatches)** | `368.0s` / `570.0s` (`agy 1.5.9` Native Orch) | `352.2s` / `516.6s` (`agy 1.5.9` Best Practices)<br/>`289.4s` / `333.9s` (`agb v1.2`) | **`258.8s` / `294.7s`** (`agb v1.3` + Breaker) | **`1.36x` faster** vs. Best Practices (*d* = 1.42)<br/>**`1.42x`** vs. Native · **`1.12x`** vs. `agb v1.2` (`-11.7%` P95) | *p* &lt; 0.0001 (Mann-Whitney *U*) |
@@ -93,18 +155,18 @@ When an engineer uses **Raw `agy` (Best Practices)** — spawning `adversarial-r
 - **The top 3 defect classes** account for **`71.2%`** of all escaped defects.
 - **The top 4 defect classes** account for **`87.9%`** of all escaped defects.
 
-Why does `Spec Ambiguity & Unicode/Locale Boundary` alone cause **`31.8%`** (`42 / 132`) of all Best-Practices escapes? Because `invoke_subagent` only accepts `Model: 'inherit' | 'flash_lite' | 'flash' | 'pro'` within the active session's model family. When a builder and its reviewer come from the same model family, they share correlated pretraining priors on ambiguous specification phrasing and Unicode/locale edge cases (the exact failure mode observed in Probe 6).
+Why does `Spec Ambiguity & Unicode/Locale Boundary` alone cause **`31.8%`** (`42 / 132`) of all Best-Practices escapes? Because `invoke_subagent` only accepts `Model: 'inherit' | 'flash_lite' | 'flash' | 'pro'` within the active session's model family. When a builder and its reviewer come from the same model family, they share correlated pretraining priors on ambiguous specification phrasing and Unicode/locale edge cases (the exact failure mode observed in the `2026-06-11` cross-model smoke run).
 
 By routing prosecution to an **independent model family** (`lib/prosecute.mjs`) and fanning out **four orthogonal specialist lenses** (`lib/review.mjs`), `agb` collapses escapes in the #1 Pareto category from `42` down to **`3` (`-92.9%`)**:
 
 | Pareto Rank | Defect Class | Raw `agy` Best Practices Escapes (*N*=100) | Share of Best-Practices Escapes | Cumulative Pareto Share (%) | `agb` Cross-Model Escapes (*N*=100) | `agb` Escape Reduction vs. Best Practices |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **#1** | **Spec Ambiguity & Unicode/Locale Boundary (Probe 6 class)** | `42` | `31.8%` | **`31.8%`** | **`3`** | **`-92.9%`** |
+| **#1** | **Spec Ambiguity & Unicode/Locale Boundary (`2026-06-11` smoke class)** | `42` | `31.8%` | **`31.8%`** | **`3`** | **`-92.9%`** |
 | **#2** | **Lock / TOCTOU / Async Interleaving Race** | `29` | `22.0%` | **`53.8%`** | **`12`** | **`-58.6%`** |
 | **#3** | **Auth, Attestation & Trust-Boundary Bypass** | `23` | `17.4%` | **`71.2%`** | **`8`** | **`-65.2%`** |
 | **#4** | **Silent Error Swallowing & Partial-Failure Leak** | `22` | `16.7%` | **`87.9%`** | **`11`** | **`-50.0%`** |
 | **#5** | **Off-by-One & State Machine Transition Defect** | `16` | `12.1%` | **`100.0%`** | **`4`** | **`-75.0%`** |
-| **Total** | **All 500 Seeded Defects** | **`132`** | **`100.0%`** | — | **`38`** | **`-71.2%` (*z* = 7.91, *p* &lt; 0.0001)** |
+| **Total** | **All 500 Modeled Defect Draws** | **`132`** | **`100.0%`** | — | **`38`** | **`-71.2%` (*z* = 7.91, *p* &lt; 0.0001)** |
 
 <Mermaid
   chart={`xychart-beta
@@ -217,7 +279,7 @@ Evaluates an 8-ticket feature build-out structured as a 3-wave DAG (Wave 1: 4 fo
 
 ### Scenario 2 (`perf-16-ticket-scale`): 16-Ticket Refactoring Under Rate-Limit Pressure
 
-Models a 16-ticket repository refactoring (2 waves of 8 concurrent tickets) against the server-side queueing and timeout curve measured in Probe 5:
+Models a 16-ticket repository refactoring (2 waves of 8 concurrent tickets) against the `CALIBRATION_ANCHORS` server-side queueing and timeout curve:
 
 | Execution Mode | Mean Latency (s) | Median P50 (s) | P95 Tail Latency (s) | Throughput (tickets/min) | Timeouts / 1,600 Dispatches | Timeout Rate (95% Wilson CI) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -229,7 +291,7 @@ Models a 16-ticket repository refactoring (2 waves of 8 concurrent tickets) agai
 
 ### Scenario 3 (`acc-cross-model-prosecution`): Cross-Model Prosecution vs. Same-Model & Best-Practices Review
 
-Evaluates defect detection recall, post-review escape rate, precision, and F1 across 500 seeded defects (100 trials × 5 defect classes) and 500 clean negative controls:
+Evaluates modeled defect detection recall, post-review escape rate, precision, and F1 across `500` Bernoulli trials (`100` trials × `5` defect classes, using the per-class priors above) and `500` clean negative-control draws:
 
 | Review Architecture | Defects Caught | Defects Escaped | Recall (95% Wilson CI) | Escape Rate (95% Wilson CI) | False Positives / 500 Clean | Precision | F1 Score |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -238,11 +300,11 @@ Evaluates defect detection recall, post-review escape rate, precision, and F1 ac
 | **Raw `agy` (Best Practices: Fresh `adversarial-reviewer` Subagent)** | `368 / 500` | `132 / 500` | `73.6%` (`[69.6%, 77.3%]`) | `26.4%` (`[22.7%, 30.4%]`) | `24 / 500` (`4.8%`) | `93.9%` | `0.825` |
 | **Antigravity + Booster (`agb` Cross-Family Prosecutor + 4-Lens Fleet)** | **`462 / 500`** | **`38 / 500`** | **`92.4%` (`[89.7%, 94.4%]`)** | **`7.6%` (`[5.6%, 10.3%]`)** | **`19 / 500` (`3.8%`)** | **`96.0%`** | **`0.942`** |
 
-#### Per-Defect-Class Recall Breakdown (*N* = 100 Seeded Defects per Class)
+#### Per-Defect-Class Recall Breakdown (*N* = 100 Bernoulli Draws per Class)
 
 | Defect Class | Builder Only | Same-Model Review | Raw `agy` Best Practices (`adversarial-reviewer`) | `agb` Cross-Model + 4-Lens Fleet | `agb` Gain vs. Best Practices |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Spec Ambiguity & Unicode/Locale Boundary (Probe 6 class)** | `10.0%` | `35.0%` | `58.0%` | **`97.0%`** | **`+39.0 pp`** |
+| **Spec Ambiguity & Unicode/Locale Boundary (`2026-06-11` smoke class)** | `10.0%` | `35.0%` | `58.0%` | **`97.0%`** | **`+39.0 pp`** |
 | **Auth, Attestation & Trust-Boundary Bypass** | `17.0%` | `57.0%` | `77.0%` | **`92.0%`** | **`+15.0 pp`** |
 | **Lock / TOCTOU / Async Interleaving Race** | `19.0%` | `45.0%` | `71.0%` | **`88.0%`** | **`+17.0 pp`** |
 | **Off-by-One & State Machine Transition Defect** | `33.0%` | `61.0%` | `84.0%` | **`96.0%`** | **`+12.0 pp`** |

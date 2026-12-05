@@ -48,6 +48,7 @@ const PLUGIN_ABSENT = fileURLToPath(new URL('../test/fixtures/plugin-does-not-ex
 
 const HERMETIC_ENV_KEYS = [
   'NODE_ENV',
+  'NODE_TEST_CONTEXT',
   'AGB_AGY_BIN',
   'AGB_ADLC_BIN',
   'AGB_ALLOW_CUSTOM_ADLC_CLI',
@@ -79,6 +80,7 @@ async function withHermeticFakes(extraEnv, fn) {
 
   const targetEnv = {
     NODE_ENV: 'test',
+    NODE_TEST_CONTEXT: '1',
     AGB_AGY_BIN: FAKE_AGY,
     AGB_ADLC_BIN: FAKE_ADLC,
     AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
@@ -1498,6 +1500,7 @@ if (printArg) {
   const savedEnv = {};
   const touchedKeys = [
     'NODE_ENV',
+    'NODE_TEST_CONTEXT',
     'PATH',
     'AGB_AGY_BIN',
     'AGB_ADLC_BIN',
@@ -1515,6 +1518,7 @@ if (printArg) {
   for (const k of touchedKeys) savedEnv[k] = process.env[k];
 
   process.env.NODE_ENV = 'test';
+  process.env.NODE_TEST_CONTEXT = '1';
   process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`;
   process.env.AGB_AGY_BIN = mockAgyPath;
   process.env.AGB_ADLC_BIN = FAKE_ADLC;

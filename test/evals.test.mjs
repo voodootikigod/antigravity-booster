@@ -36,6 +36,7 @@ import {
   runLiveSchedulerDagBenchmark,
   runLivePolicyFuzzerBenchmark,
 } from '../evals/subsystem-bench.mjs';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -504,4 +505,33 @@ test('v14HyperHarness: live mechanical benchmark passes all 8 pillar checks', ()
   assert.equal(res.passed, 8);
   assert.equal(res.total, 8);
   assert.equal(res.passRate, 1);
+});
+
+test('standalone evals: hermetic benchmarks succeed outside node --test under NODE_ENV=production without env leaks', () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const cleanEnv = { ...process.env, NODE_ENV: 'production' };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+  const r = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      [
+        'const sub = await import("./evals/subsystem-bench.mjs");',
+        'const v13 = await import("./evals/v13-enhancements-bench.mjs");',
+        'const pr = await sub.runLiveProsecutorAndReviewBenchmark();',
+        'const s = await sub.runLiveSchedulerDagBenchmark();',
+        'const te = await sub.runTokenEfficiencyBenchmark();',
+        'const p = await v13.runLiveAgy159PrintAndSandboxBenchmark();',
+        'const orch = await v13.runLiveOrchestratorSchedulerBenchmark();',
+        'const ok = pr.ok && s.ok && te.ok && p.ok && orch.ok;',
+        'const envRestored = process.env.NODE_ENV === "production" && process.env.NODE_TEST_CONTEXT === undefined;',
+        'if (!ok || !envRestored) {',
+        '  console.error(JSON.stringify({ ok, envRestored, nodeEnv: process.env.NODE_ENV, ntc: process.env.NODE_TEST_CONTEXT }));',
+        '  process.exit(1);',
+        '}',
+      ].join(' '),
+    ],
+    { cwd: repoRoot, env: cleanEnv, encoding: 'utf8' },
+  );
+  assert.equal(r.status, 0, r.stderr || r.stdout);
 });

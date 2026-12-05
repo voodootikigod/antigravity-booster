@@ -1,6 +1,7 @@
 // §7.12: each check script against a passing and a failing fixture under fixtures/.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -83,4 +84,77 @@ test('check-schema-drift: fail fixture names the missing field with file:line', 
   assert.equal(r.status, 1);
   assert.match(r.stderr, /plan-schema\.mdx:7: TypeTable field ghostField not found in lib\/plan\.mjs/);
   assert.doesNotMatch(r.stderr, /field repo/);
+});
+
+test('homepage and docs intro benchmark summaries stay aligned with canonical benchmarks.mdx and evals/baseline.json', () => {
+  const websiteRoot = path.join(HERE, '..', '..');
+  const homePage = readFileSync(path.join(websiteRoot, 'app', '(home)', 'page.tsx'), 'utf8');
+  const docsIndex = readFileSync(path.join(websiteRoot, 'content', 'docs', 'index.mdx'), 'utf8');
+  const benchmarksDoc = readFileSync(path.join(websiteRoot, 'content', 'docs', 'reference', 'benchmarks.mdx'), 'utf8');
+  const baseline = JSON.parse(readFileSync(path.join(websiteRoot, '..', 'evals', 'baseline.json'), 'utf8'));
+
+  const recallPct = `${(baseline.referenceMetrics.accProsecutionRecall * 100).toFixed(1)}%`;
+  const escapePct = `${(baseline.referenceMetrics.accProsecutionEscapeRate * 100).toFixed(1)}%`;
+  const safetyPct = `${(baseline.referenceMetrics.accSafetyHazardBlockRate * 100).toFixed(1)}%`;
+
+  for (const token of [
+    '138.5s',
+    '132.0s',
+    '2.08x faster',
+    '7.40 / min',
+    `${recallPct} caught`,
+    `${escapePct} escape`,
+    `${safetyPct} blocked`,
+    '156/156 attacks stopped',
+    'Parametric model · 100 trials × 5 defect classes (500 draws)',
+    'Where do the 500 bug draws come from?',
+    '73.1s saved · 51.4%',
+    '33.5s saved · 23.6%',
+    'Baseline specification &amp; benchmark receipts',
+    '20261030',
+    'docs/calibration',
+    'evals/scenarios.mjs',
+    'evals/baseline.json',
+  ]) {
+    assert.ok(homePage.includes(token), `expected website/app/(home)/page.tsx to include "${token}"`);
+  }
+
+  for (const token of ['138.5s', '132.0s', '2.08x', recallPct, escapePct, safetyPct, '156/156', '20261030']) {
+    assert.ok(docsIndex.includes(token), `expected website/content/docs/index.mdx to include "${token}"`);
+  }
+
+  for (const docToken of [
+    '138.5s',
+    '132.0s',
+    recallPct,
+    escapePct,
+    safetyPct,
+    '73.1s',
+    '33.5s',
+    '100` attack + `20` benign',
+    'Baseline Models, Controlled Variables, and Evidence Receipts',
+    'Where Do the "500 Defects" and "300 Safety Hazards" Come From?',
+    'No external 500-diff SWE-bench-style bug dataset is claimed.',
+  ]) {
+    assert.ok(benchmarksDoc.includes(docToken), `expected benchmarks.mdx to include "${docToken}"`);
+  }
+
+  // Verify every /docs/reference/benchmarks#<fragment> link resolves to a real heading slug in benchmarks.mdx
+  const slugifyHeading = (heading) =>
+    heading
+      .trim()
+      .toLowerCase()
+      .replace(/[`*"'.,?!:;()[\]{}/\\]/g, '')
+      .replace(/\s+/g, '-');
+  const benchmarkHeadingSlugs = new Set(
+    [...benchmarksDoc.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => slugifyHeading(m[1])),
+  );
+  for (const [label, source] of [
+    ['page.tsx', homePage],
+    ['index.mdx', docsIndex],
+  ]) {
+    for (const m of source.matchAll(/\/docs\/reference\/benchmarks#([a-z0-9-]+)/g)) {
+      assert.ok(benchmarkHeadingSlugs.has(m[1]), `${label} links to missing benchmarks.mdx heading anchor #${m[1]}`);
+    }
+  }
 });
