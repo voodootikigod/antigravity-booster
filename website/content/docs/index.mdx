@@ -30,14 +30,15 @@ Planning stays in Antigravity. `agb plan` compiles the brain artifact (or a Mark
 
 ## Measured impact
 
-Across 100 paired runs per workload (`npm run eval`, calibrated against [live CLI probes](/docs/reference/calibration)), `agb` outperforms both a **default single-session `agy` workflow** and a **well-tuned `agy` + best practices setup** (`/plan` + `/teamwork` + shared worktrees + `adversarial-reviewer` subagents):
+Across 100 paired runs per simulated workload (`npm run eval`, seed `20261030`, calibrated against [live CLI probes](/docs/reference/calibration)) plus live production-module vector corpora, `agb` outperforms both a **default single-pool `agy` workflow** and a **well-tuned `agy` + best practices setup** (`/plan` + `/teamwork` + shared worktrees + manual `flash`/`pro` subagent tiering + `adversarial-reviewer` subagents in one model family). Multi-wave DAG scenarios share common per-trial base ticket draws scaled by tier-routing multipliers while 16-ticket scale models per-slot pool queueing; the `500` bug and `300` safety rows are paired Bernoulli capability models (`100` trials × `5` / `3` classes in `evals/scenarios.mjs`), paired with `224` concrete `PreToolUse` policy vectors (`156` attack + `68` benign) and `30` DAG/gate-tamper cases executed directly against production `agb` modules:
 
-| Workload | Default `agy` | `agy` + best practices | With `agb` | Gain vs. best practices |
-| :--- | :--- | :--- | :--- | :--- |
-| **16-ticket feature build** | `12m 12s` (`1.31 / min`) | `8m 59s` (`1.78 / min`) | **`3m 49s` (`4.20 / min`)** | **`2.36x` faster** (saves `~5m 10s`) |
-| **8-agent parallel burst** | `68.5s` (`25.8%` timeouts) | `57.2s` (`4.2%` timeouts) | **`30.8s` (`0%` timeouts)** | **`1.85x` faster, `0%` drops** |
-| **Pre-merge bug detection** | `28.4%` caught (`71.6%` escape) | `74.6%` caught (`25.4%` escape) | **`94.6%` caught (`5.4%` escape)** | **`4.7x` fewer escaped bugs** |
-| **Protected-file & scope safety** | `31.0%` blocked (`207` breaches) | `74.0%` blocked (`78` breaches) | **`100%` blocked (`0` breaches)** | **Zero rail breaches** |
+| Workload | Basis | Default `agy` | `agy` + best practices | With `agb` | Gain vs. best practices |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **8-ticket feature DAG** | Calibrated Monte Carlo | `576.1s` (`18.9%` 5h quota) | `184.4s` (`10.5%` 5h quota) | **`138.5s` (`4.8%` 5h quota)** | **`1.33x` faster** (`4.16x` vs. serial) |
+| **16-ticket scale refactor** | Calibrated Monte Carlo | `312.5s` (`24.1%` timeouts) | `274.2s` (`9.3%` timeouts) | **`132.0s` (`1.2%` timeouts)** | **`2.08x` faster** (`-87.2%` timeouts) |
+| **Pre-merge bug detection** | Parametric (`100 × 5` draws) | `52.0%` caught (`48.0%` escape) | `73.6%` caught (`26.4%` escape) | **`92.4%` caught (`7.6%` escape)** | **`-71.2%` fewer escapes** (`+18.8 pp`) |
+| **Rail, scope & mutant safety** | Parametric (`100 × 3` draws) | `56.3%` blocked (`131` escapes) | `80.3%` blocked (`59` escapes) | **`98.0%` blocked (`100%` rails/scope)** | **`-89.8%` fewer escapes** (`0` rail breaches) |
+| **Live `PreToolUse` policy corpus** | Executed live (`224` vectors) | Unenforced in CLI | Advisory prompts only | **`100%` blocked (`156/156`, `0` FP)** | **`0.32ms` p50 `PreToolUse` hook** |
 
 ### v2.0 token efficiency (`agb` tiers vs. pre-optimization `agb`)
 
@@ -46,11 +47,13 @@ Reproducible offline via `node --test test/token-efficiency-v2.test.mjs` (`100%`
 | Configuration | Review Reqs | System-2 Reqs | Billable Tokens | Reduction vs. Pre-Optimization |
 | :--- | :---: | :---: | :---: | :---: |
 | Pre-optimization `agb` (tiers disabled) | `29` | `35` | `134,322` | — |
-| **Tier 0 — Zero-Dep Core** (default ON) | `10` (`-65.5%`) | `12` | `16,171` | **`-88.0%`** |
-| **Tier 1 — + CodeGraph** (`.codegraph/`) | `10` (`-65.5%`) | `12` | `14,177` | **`-89.4%`** |
-| **Tier 2 — + Gemini Decisions API** (`GEMINI_API_KEY`) | `6` (`-79.3%`) | `7` | `9,677` | **`-92.8%`** |
+| **Tier 0: Zero-Dep Core** (default ON) | `10` (`-65.5%`) | `12` | `16,171` | **`-88.0%`** |
+| **Tier 1: + CodeGraph** (`.codegraph/`) | `10` (`-65.5%`) | `12` | `14,177` | **`-89.4%`** |
+| **Tier 2: + Gemini Decisions API** (`GEMINI_API_KEY`) | `6` (`-79.3%`) | `7` | `9,677` | **`-92.8%`** |
 
-See [Benchmarks & Statistical Evals](/docs/reference/benchmarks) for the full methodology, hypothesis tests, Pareto frontier charts, and 80/20 root-cause breakdowns.
+In the apples-to-apples [8-arm Decision Gemma (`gemini-decision-1`) comparator](/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator) (`6` tickets with `43,261` shared build tokens across every arm and `2` planted hazards), `agbDecisionGemma` reaches **`58,273` verification tokens (`101,534` end-to-end) at `100%` recall** (`-86.65%` verification and `-78.84%` end-to-end vs. `preV2Agb`, `-9.70%` verification tokens and `-18` `agy` pool requests vs. a generative Flash-tier `--json-schema` gate `agbFlashJsonGate` with `0` System-1 output tokens, and `-63.36%` System-1 wire input tokens vs. per-item System-1 via shared `input` + single-POST mixed `batch()`). Paired with the [`v2.0` Software Factory live suite](/docs/reference/benchmarks#v20-software-factory-live-capability-benchmarks) (`97.2%` 5-lens KV-cache shared prefix, `0`-token `gate.autofix` Strike-0 repair, and sealed `agb holdout` anti-reward-hacking), all **`34` CI regression ratchets** in `evals/baseline.json` run offline on every `npm run eval`.
+
+See [Benchmarks & Statistical Evals](/docs/reference/benchmarks#baseline-models-controlled-variables-and-evidence-receipts) for the baseline model specification, raw CLI probe receipts, hypothesis tests, Pareto frontier charts, and 80/20 root-cause breakdowns.
 
 ## How these docs are organized
 

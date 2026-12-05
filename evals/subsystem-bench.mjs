@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { mulberry32, median, p95 } from './stats.mjs';
+import { HERMETIC_DECISION_ENV_KEYS } from './hermetic-env.mjs';
 import {
   validatePlan,
   normalizePathspec,
@@ -48,6 +49,7 @@ const PLUGIN_ABSENT = fileURLToPath(new URL('../test/fixtures/plugin-does-not-ex
 
 const HERMETIC_ENV_KEYS = [
   'NODE_ENV',
+  'NODE_TEST_CONTEXT',
   'AGB_AGY_BIN',
   'AGB_ADLC_BIN',
   'AGB_ALLOW_CUSTOM_ADLC_CLI',
@@ -57,6 +59,7 @@ const HERMETIC_ENV_KEYS = [
   'AGB_POOLS_V2',
   'AGB_POOLS_LOCK',
   'AGB_QUOTA_STATE',
+  ...HERMETIC_DECISION_ENV_KEYS,
   'FAKE_STATE_DIR',
   'FAKE_PROSECUTOR_VERDICT',
   'FAKE_HOLLOW_TEST_MODE',
@@ -79,10 +82,12 @@ async function withHermeticFakes(extraEnv, fn) {
 
   const targetEnv = {
     NODE_ENV: 'test',
+    NODE_TEST_CONTEXT: '1',
     AGB_AGY_BIN: FAKE_AGY,
     AGB_ADLC_BIN: FAKE_ADLC,
     AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
     AGB_SANDBOX_GATES: '0',
+    AGB_DECISION_ENGINE: '0',
     AGB_PLUGIN_DIR: PLUGIN_ABSENT,
     AGB_POOLS_DIR: poolsDir,
     AGB_QUOTA_STATE: join(poolsDir, 'agb_pools_shared.json'),
@@ -1498,6 +1503,7 @@ if (printArg) {
   const savedEnv = {};
   const touchedKeys = [
     'NODE_ENV',
+    'NODE_TEST_CONTEXT',
     'PATH',
     'AGB_AGY_BIN',
     'AGB_ADLC_BIN',
@@ -1515,6 +1521,7 @@ if (printArg) {
   for (const k of touchedKeys) savedEnv[k] = process.env[k];
 
   process.env.NODE_ENV = 'test';
+  process.env.NODE_TEST_CONTEXT = '1';
   process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`;
   process.env.AGB_AGY_BIN = mockAgyPath;
   process.env.AGB_ADLC_BIN = FAKE_ADLC;

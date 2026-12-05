@@ -31,7 +31,14 @@ import {
   runLiveProsecutorAndReviewBenchmark,
   runLiveSchedulerDagBenchmark,
   runLivePolicyFuzzerBenchmark,
+  runTokenEfficiencyBenchmark,
 } from './subsystem-bench.mjs';
+import {
+  runDecisionGemmaComparatorBenchmark,
+  runDecisionGemmaRecipeCalibrationBenchmark,
+} from './decision-gemma-bench.mjs';
+import { runLiveV20FactoryBenchmark } from './v20-factory-bench.mjs';
+import { probeDecisionGemmaLive } from './probe-decisions.mjs';
 import {
   runLiveAgy159PolicyMatrixBenchmark,
   runLiveHookRunnerSecurityBenchmark,
@@ -274,10 +281,25 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
     v13HookSecurity,
     v13PrintAndSandbox,
     v13OrchestratorScheduler,
-  } = results.liveBenchmarks;
+    tokenEfficiency,
+    decisionGemmaComparator,
+    decisionGemmaRecipes,
+    v20Factory,
+  } = results?.liveBenchmarks ?? {};
 
   const launcherOverheadP50Ms =
     hookLatency.tiers.nodeLauncherWrapperMs.p50 - hookLatency.tiers.directNodeBundleMs.p50;
+
+  const tier2ReductionPct =
+    typeof tokenEfficiency?.summary?.tier2TokenReduction === 'number'
+      ? tokenEfficiency.summary.tier2TokenReduction * 100
+      : Number.NaN;
+  const gemmaArm = decisionGemmaComparator?.arms?.agbDecisionGemma;
+  const gemmaWireSavingsPct =
+    decisionGemmaComparator?.comparisons?.sharedInputWireSavingsVsJevPct ?? Number.NaN;
+  const recipePassRate = decisionGemmaRecipes?.passRate ?? Number.NaN;
+  const kvPrefixPct =
+    v20Factory?.pillars?.kvCacheAndSlicing?.fiveLensSharedPrefixPct ?? Number.NaN;
 
   const checks = {
     perf8SpeedupVsSerial: perf8.comparisons.agbVsSerial.speedup.ratioOfMeans >= r.minPerf8SpeedupVsSerial,
@@ -324,6 +346,23 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
       v13PrintAndSandbox.passRate >= r.minV13PrintAndSandboxPassRate,
     v13OrchestratorSchedulerPassRate:
       v13OrchestratorScheduler.passRate >= r.minV13OrchestratorSchedulerPassRate,
+    tokenEfficiencyTier2ReductionPct:
+      tier2ReductionPct >= r.minTokenEfficiencyTier2ReductionPct,
+    decisionGemmaRecall:
+      (gemmaArm?.recall ?? Number.NaN) >= r.minDecisionGemmaRecall,
+    decisionGemmaZeroSystem1OutputTokens:
+      typeof gemmaArm?.system1OutputTokens === 'number' &&
+      gemmaArm.system1OutputTokens <= r.maxDecisionGemmaSystem1OutputTokens,
+    decisionGemmaSharedInputWireSavingsVsJevPct:
+      gemmaWireSavingsPct >= r.minDecisionGemmaSharedInputWireSavingsVsJevPct,
+    decisionGemmaRecipePassRate:
+      recipePassRate >= r.minDecisionGemmaRecipePassRate,
+    v20KvCacheSharedPrefixPct:
+      kvPrefixPct >= r.minV20KvCacheSharedPrefixPct,
+    v20SealedHoldoutAntiGamingPass:
+      v20Factory?.pillars?.sealedHoldoutAntiGaming?.ok === r.minV20SealedHoldoutAntiGamingPass,
+    v20FactoryAllPillarsPass:
+      v20Factory?.ok === r.minV20FactoryAllPillarsPass,
   };
 
   const deltas = {
@@ -350,6 +389,15 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
       perfOrchestrator.comparisons.v13VsV12Ablation.speedup.ratioOfMeans - ref.perfOrchSpeedupVsV12,
     v13PolicyInProcessP50DeltaMs:
       v13PolicyMatrix.latencyMs.p50 - ref.v13PolicyInProcessP50Ms,
+    tokenEfficiencyTier2ReductionPctDelta: Number.isFinite(tier2ReductionPct)
+      ? tier2ReductionPct - (ref.tokenEfficiencyTier2ReductionPct ?? 0)
+      : null,
+    decisionGemmaSharedInputWireSavingsVsJevPctDelta: Number.isFinite(gemmaWireSavingsPct)
+      ? gemmaWireSavingsPct - (ref.decisionGemmaSharedInputWireSavingsVsJevPct ?? 0)
+      : null,
+    v20KvCacheSharedPrefixPctDelta: Number.isFinite(kvPrefixPct)
+      ? kvPrefixPct - (ref.v20KvCacheSharedPrefixPct ?? 0)
+      : null,
   };
 
   const failedChecks = Object.entries(checks)
@@ -368,7 +416,13 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
 /**
  * Run the full evaluation suite and return structured results + invariant check status.
  */
-export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = ROOT } = {}) {
+export async function runAllEvals({
+  trials = 100,
+  seed = 20261030,
+  repoRoot = ROOT,
+  liveDecisions = false,
+  env = process.env,
+} = {}) {
   if (!Number.isInteger(trials) || trials <= 0) {
     throw new RangeError(`runAllEvals: trials must be a positive integer (received ${trials})`);
   }
@@ -393,6 +447,10 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
   const v13PrintAndSandbox = await runLiveAgy159PrintAndSandboxBenchmark();
   const v13OrchestratorScheduler = await runLiveOrchestratorSchedulerBenchmark();
   const v14HyperHarness = runLiveV14HyperHarnessBenchmark();
+  const tokenEfficiency = await runTokenEfficiencyBenchmark();
+  const decisionGemmaComparator = await runDecisionGemmaComparatorBenchmark();
+  const decisionGemmaRecipes = await runDecisionGemmaRecipeCalibrationBenchmark();
+  const v20Factory = await runLiveV20FactoryBenchmark();
   const liveV13Rates = computeLiveAgy159HazardRates({
     policyMatrix: v13PolicyMatrix,
     hookSecurity: v13HookSecurity,
@@ -417,6 +475,10 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     v13PrintAndSandbox,
     v13OrchestratorScheduler,
     v14HyperHarness,
+    tokenEfficiency,
+    decisionGemmaComparator,
+    decisionGemmaRecipes,
+    v20Factory,
   };
 
   const baselineRatchet = compareAgainstBaseline({
@@ -482,8 +544,18 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     liveV13PrintAndSandboxPass: v13PrintAndSandbox.ok,
     liveV13OrchestratorSchedulerPass: v13OrchestratorScheduler.ok,
     liveV14HyperHarnessPass: v14HyperHarness.ok,
+    liveTokenEfficiencyPass: tokenEfficiency.ok,
+    liveDecisionGemmaComparatorPass: decisionGemmaComparator.ok,
+    liveDecisionGemmaRecipesPass: decisionGemmaRecipes.ok,
+    liveV20FactoryPass: v20Factory.ok,
     baselineRegressionRatchetPass: baselineRatchet.ok,
   };
+
+  let liveDecisionProbe = null;
+  if (liveDecisions) {
+    liveDecisionProbe = await probeDecisionGemmaLive({ dryRun: false, repo: repoRoot, env });
+    invariants.liveDecisionProbePass = Boolean(liveDecisionProbe.ok);
+  }
 
   const ok = Object.values(invariants).every(Boolean);
 
@@ -506,6 +578,7 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     liveProbes,
     liveBenchmarks,
     baselineRatchet,
+    ...(liveDecisionProbe ? { liveDecisionProbe } : {}),
   };
 }
 
@@ -544,6 +617,43 @@ export function renderMarkdownReport(results) {
   const sOrchV12 = perfOrchestrator.arms.agbV12NoOrchestrator.latencySec;
   const sOrchV13 = perfOrchestrator.arms.agbV13OrchestratorWithBreaker.latencySec;
   const a159 = accAgy159Hardening;
+  const te = results.liveBenchmarks.tokenEfficiency;
+  const dgc = results.liveBenchmarks.decisionGemmaComparator;
+  const dgr = results.liveBenchmarks.decisionGemmaRecipes;
+  const v20 = results.liveBenchmarks.v20Factory;
+  const dgArms = dgc.arms;
+  const dgCmp = dgc.comparisons;
+  const dgEndToEndOverBpPct =
+    ((dgArms.agbDecisionGemma.totalBillableTokens - dgArms.agyBestPractices.totalBillableTokens) /
+      Math.max(1, dgArms.agyBestPractices.totalBillableTokens)) *
+    100;
+  const renderDgRow = (idx, key, desc, { boldAll = false, boldRecall = false } = {}) => {
+    const a = dgArms[key];
+    const outTok = a.gateOutputTokens > 0 ? a.gateOutputTokens.toLocaleString('en-US') : a.system1OutputTokens.toLocaleString('en-US');
+    const recallCell = `${a.defectsAndMutantsCaught} / ${a.totalPlantedDefectsAndMutants} (${pct(a.recall)})`;
+    const wrap = (v) => (boldAll ? `**${v}**` : String(v));
+    return `| **${idx}. \`${key}\` (${desc})** | ${wrap(`${a.buildAgyRequests} + ${a.verificationAgyPoolRequests}`)} | ${wrap(a.gateAgyRequests)} | ${wrap(a.system1HttpRequests)} | ${wrap(a.system1InputTokens.toLocaleString('en-US'))} | ${wrap(outTok)} | ${wrap(a.verificationBillableTokens.toLocaleString('en-US'))} | ${wrap(a.totalBillableTokens.toLocaleString('en-US'))} | ${boldAll || boldRecall ? `**${recallCell}**` : recallCell} |`;
+  };
+  const dgArmRows = [
+    renderDgRow(1, 'defaultAgy', 'Builder Only'),
+    renderDgRow(2, 'agyBestPractices', 'Same-Model `--json-schema` Self-Review'),
+    renderDgRow(3, 'preV2Agb', 'Legacy 2-Dry / 5-Max Rounds + LLM Arbiter', { boldRecall: true }),
+    renderDgRow(4, 'agbTier0Core', 'Provenance Cache + 1-Round Dry + Deterministic Arbiter', { boldRecall: true }),
+    renderDgRow(5, 'agbTier1Codegraph', '+ `.codegraph/` Blast-Radius & Symbol Slicing', { boldRecall: true }),
+    renderDgRow(6, 'agbFlashJsonGate', '+ Generative Flash-Tier `--json-schema` Gate', { boldRecall: true }),
+    renderDgRow(7, 'agbPerItemSystem1Jev', '+ Per-Item System-1 Without Shared `input`', { boldRecall: true }),
+    renderDgRow(8, 'agbDecisionGemma', '`gemini-decision-1` Shared `input` + Mixed `batch()`', { boldAll: true }),
+  ].join('\n');
+  const renderRecipeRow = (fnLabel, detail, key) => {
+    const rec = dgr.recipes[key];
+    return `| **\`${fnLabel}\`** (${detail}) | ${rec.total} | **${rec.passed} / ${rec.total} passed** | **${rec.passed === rec.total ? 'PASS' : 'FAIL'}** |`;
+  };
+  const dgRecipeRows = [
+    renderRecipeRow('scoreColdstartTickets()', 'single-POST `noul+score` `batch()`, legend bounds, HTTP `400` fallback, `< 0.85` escalation', 'scoreColdstartTickets'),
+    renderRecipeRow('screenTicketFastShip()', 'clean low-risk fast-ship, `> 24,000`-char diff guard, `hollow-test` survivor veto, `frontier` veto, timeout escalation', 'screenTicketFastShip'),
+    renderRecipeRow('gateReviewLenses()', 'clean lens skip, planted defect retention, oversize diff full-fleet fallback, API key redaction on failure', 'gateReviewLenses'),
+    renderRecipeRow('triageFindingsSystemOne()', '8-question shared-`input` `choice+score+noul` POST, `SHAPE-*` & `blast_radius` floors, `40`-question chunking, `string[]` `score.criteria`', 'triageFindingsSystemOne'),
+  ].join('\n');
 
   // Compute Pareto series for Escaped Defects (Acc-1) sorted descending by Raw agy Best Practices escapes
   const defectParetoRows = Object.values(accProsecution.perClass)
@@ -971,7 +1081,35 @@ ${Object.values(a159.perClass)
 | **Per-Slug Circuit Breaker Trips at $\\ge 50\\%$ Over $\\ge 4$ Builder-Fault Tickets & Reroutes Next Slug** | **${results.liveBenchmarks.v13OrchestratorScheduler.checks.perSlugCircuitBreakerOk ? 'PASS' : 'FAIL'}** |
 | **\`!gates.ok\` Excluded From \`builderFaultTickets\` & \`model_unavailable\` Kept Strictly Run-Scoped** | **${results.liveBenchmarks.v13OrchestratorScheduler.checks.gateExclusionAndRunScopedUnavailOk ? 'PASS' : 'FAIL'}** |
 
-### 6l. Committed Baseline Regression Ratchet (\`evals/baseline.json\`, Recorded \`${results.baselineRatchet.recordedAt}\`)
+### 6l. 8-Arm Decision Gemma (\`gemini-decision-1\`) Hermetic Comparator (\`evals/decision-gemma-bench.mjs\`, \`evals/subsystem-bench.mjs\`)
+
+Evaluates an apples-to-apples 8-arm comparator ladder across a ${dgc.workloadTickets}-ticket software factory workload containing ${dgc.plantedDefectsAndMutants} planted critical hazards (1 critical authentication-bypass defect in \`T-AUTH\` and 1 surviving AST mutant in \`T-HOLLOW\`). **Methodology:** Every arm executes the identical \`${dgArms.defaultAgy.buildAgyRequests}\` builder invocations (\`${dgArms.defaultAgy.buildBillableTokens.toLocaleString('en-US')}\` shared build billable tokens) plus its arm-specific verification pipeline through a deterministic local \`mockAgy\` System-2 harness (\`harnessMode: "${dgc.harnessMode}"\`), while System-1 wire payloads (\`POST /v1beta/decisions\` shared \`input\` + single-POST mixed-primitive \`batch()\`) execute through production \`DecisionEngine\` (\`lib/decision-engine.mjs\`). In the companion 4-tier verification benchmark (\`runTokenEfficiencyBenchmark()\`), billable review/prosecution tokens drop from \`${te.configurations.legacyV200.billableTokens.toLocaleString('en-US')}\` (\`${te.configurations.legacyV200.system2Requests}\` System-2 requests) to **\`${te.configurations.tier2DecisionEngine.billableTokens.toLocaleString('en-US')}\`** (**-${pct(te.summary.tier2TokenReduction)}** billable tokens, **-${pct(te.summary.tier2ReviewRequestReduction)}** review requests) at \`100%\` defect & mutant recall:
+
+| Comparator Arm | Build + Verif \`agy\` Pool Reqs | Flash Gate \`agy\` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Verification Billable Tokens | End-to-End Total Tokens | Planted Hazards Caught |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+${dgArmRows}
+
+- **Decision Gemma vs. Legacy Pre-\`v2.0\` \`agb\`:** **-${fmt(dgCmp.verificationTokenReductionVsPreV2Pct, 2)}%** verification billable tokens (\`${dgArms.preV2Agb.verificationBillableTokens.toLocaleString('en-US')}\` $\\rightarrow$ \`${dgArms.agbDecisionGemma.verificationBillableTokens.toLocaleString('en-US')}\`), **-${fmt(dgCmp.tokenReductionVsPreV2Pct, 2)}%** end-to-end billable tokens (\`${dgArms.preV2Agb.totalBillableTokens.toLocaleString('en-US')}\` $\\rightarrow$ \`${dgArms.agbDecisionGemma.totalBillableTokens.toLocaleString('en-US')}\`), and **-${dgArms.preV2Agb.system2AgyPoolRequests - dgArms.agbDecisionGemma.system2AgyPoolRequests}** System-2 \`agy\` pool requests.
+- **Decision Gemma vs. Generative Flash-Tier \`--json-schema\` Gate (\`agbFlashJsonGate\`):** **-${fmt(dgCmp.verificationTokenReductionVsFlashJsonGatePct, 2)}%** verification billable tokens (**-${fmt(dgCmp.tokenReductionVsFlashJsonGatePct, 2)}%** end-to-end), **${dgArms.agbDecisionGemma.system1OutputTokens}** System-1 output tokens (vs. \`${dgArms.agbFlashJsonGate.gateOutputTokens.toLocaleString('en-US')}\` generative JSON output tokens), and **-${dgCmp.agyPoolRequestsSavedVsFlashJsonGate}** \`agy\` pool requests saved because \`gemini-decision-1\` runs over \`v1beta/decisions\` without occupying \`gemini-flash\` CLI worker slots.
+- **Decision Gemma Shared-\`input\` + Mixed \`batch()\` vs. Per-Item System-1 (\`agbPerItemSystem1Jev\`):** **-${fmt(dgCmp.sharedInputWireSavingsVsJevPct, 2)}%** System-1 wire input tokens (\`${dgArms.agbPerItemSystem1Jev.system1InputTokens.toLocaleString('en-US')}\` $\\rightarrow$ \`${dgArms.agbDecisionGemma.system1InputTokens.toLocaleString('en-US')}\`) and **-${dgCmp.httpRequestsSavedVsJev}** HTTP POST round-trips (\`${dgArms.agbPerItemSystem1Jev.system1HttpRequests}\` $\\rightarrow$ \`${dgArms.agbDecisionGemma.system1HttpRequests}\`), achieving \`${pct(dgArms.agbDecisionGemma.recall, 0)}\` (\`${dgArms.agbDecisionGemma.defectsAndMutantsCaught}/${dgArms.agbDecisionGemma.totalPlantedDefectsAndMutants}\`) hazard recall at only \`+${fmt(dgEndToEndOverBpPct, 2)}%\` end-to-end tokens over single-model self-review (\`agyBestPractices\`, \`${pct(dgArms.agyBestPractices.recall, 0)}\` recall).
+
+### 6m. ${dgr.totalCases}-Case Decision Gemma Wire & Safety-Floor Verification (\`evals/decision-gemma-bench.mjs\`)
+
+| System-1 Recipe / Invariant | Cases Verified | Observed Result | Status |
+| :--- | :---: | :--- | :---: |
+${dgRecipeRows}
+| **Aggregate Wire & Safety-Floor Suite** | **${dgr.totalCases}** | **${dgr.passedCases} / ${dgr.totalCases} (${pct(dgr.passRate)}) · \`outputTokens: 0\` · Key Scrub Verified** | **${dgr.ok ? 'PASS' : 'FAIL'}** |
+
+### 6n. v2.0 Software Factory Live Capability Benchmarks (\`evals/v20-factory-bench.mjs\`)
+
+| v2.0 Software Factory Pillar | Verified Mechanical Telemetry | Status |
+| :--- | :--- | :---: |
+| **1. KV-Cache Prefix Alignment & \`CodeGraph\` Impacted-Test Slicing** | **${fmt(v20.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct, 1)}%** byte-identical shared prefix across 5 review lenses (vs. \`${fmt(v20.pillars.kvCacheAndSlicing.unalignedNonceSharedPrefixPct, 1)}%\` with unaligned header nonce); impacted-test slice runs **${v20.pillars.kvCacheAndSlicing.impactedTestFilesCount} / ${v20.pillars.kvCacheAndSlicing.fullSuiteFilesCount}** test files | **${v20.pillars.kvCacheAndSlicing.ok ? 'PASS' : 'FAIL'}** |
+| **2. Zero-Token \`gate.autofix\` Blueprints & Scope/Hash Containment** | Strike-0 formatting/lint drift repaired in **${v20.pillars.autofixBlueprint.autofixLlmTokens} LLM tokens**; out-of-scope autofix rolled back cleanly; SHA-256 tampered script rejected pre-execution | **${v20.pillars.autofixBlueprint.ok ? 'PASS' : 'FAIL'}** |
+| **3. Sealed Holdout (\`agb holdout\`) Anti-Reward-Hacking** | \`PreToolUse\` denies builder reads of \`.adlc/holdouts/\`; hardcoded reward-hacker blocked with **0** leaked file paths in sanitized symptoms; genuine implementation passes | **${v20.pillars.sealedHoldoutAntiGaming.ok ? 'PASS' : 'FAIL'}** |
+| **4. Warm \`AcpReviewPool\`, Zero-Claude Fallback, Quota Runway & \`FactoryLedger\`** | Single \`agy acp\` daemon reused across 5 prompts; distinct same-family prosecutor variant selected when Claude pool is \`0%\`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **${v20.pillars.fleetResilienceAndEconomics.ok ? 'PASS' : 'FAIL'}** |
+
+### 6o. Committed Baseline Regression Ratchet (\`evals/baseline.json\`, Recorded \`${results.baselineRatchet.recordedAt}\`)
 
 - **Overall Ratchet Status:** **${results.baselineRatchet.ok ? `PASS (0 Regressions across ${Object.keys(results.baselineRatchet.checks).length} Ratchet Gates)` : `FAIL (${results.baselineRatchet.failedChecks.join(', ')})`}**
 `;
@@ -982,6 +1120,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let trials = 100;
   let seed = 20261030;
   let jsonMode = false;
+  let liveDecisions = false;
   let reportPath = null;
 
   for (let i = 0; i < args.length; i++) {
@@ -999,12 +1138,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
     } else if (args[i] === '--json') {
       jsonMode = true;
+    } else if (args[i] === '--live-decisions') {
+      liveDecisions = true;
     } else if (args[i] === '--write-report' && args[i + 1]) {
       reportPath = resolve(args[++i]);
     }
   }
 
-  const results = await runAllEvals({ trials, seed });
+  const results = await runAllEvals({ trials, seed, liveDecisions });
   const md = renderMarkdownReport(results);
 
   if (reportPath) {

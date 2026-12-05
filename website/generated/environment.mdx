@@ -9,6 +9,7 @@
 | AGB_BUILD_MAX_TIMEOUT | 30m | Hard ceiling on a single agy invocation, applied even when AGB_BUILD_TIMEOUT is 0. | honoured |
 | AGB_BUILD_TIMEOUT | 15m | Per-ticket builder timeout passed to agy. For stream-json output, 0 (or empty) means no wall-clock limit; the ceiling and no-progress watchdog still apply. | honoured |
 | AGB_CODEGRAPH | auto when .codegraph/ exists | Set to 0 to disable opt-in CodeGraph (.codegraph/) context slicing, blast-radius scoring, and impacted-test resolution, falling back to zero-dependency static-AST mode. | honoured |
+| AGB_DECISION_BATCH | 1 | Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests. | honoured |
 | AGB_DECISION_ENGINE | auto when GEMINI_API_KEY is set | Set to 0 to disable the System-1 Decision Engine (lens gating, typed Arbiter triage, coldstart screening, and low-risk fast-ship), including GEMINI_API_KEY auto-detection and .adlc/config.json settings. | honoured |
 | AGB_DECISION_PROVIDER | gemini-decisions (auto-detected via GEMINI_API_KEY) | Explicitly selects the System-1 Decision Engine provider (gemini-decisions, jev, or kev) used by lib/decision-engine.mjs, overriding GEMINI_API_KEY auto-detection. | honoured |
 | AGB_DEFAULT_EFFORT | unset | Optional Strike-0 effort level override (low, medium, high, xhigh, max) passed as --effort to agy when ticket.effort is unset. | honoured |

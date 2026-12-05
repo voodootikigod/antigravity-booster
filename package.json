@@ -45,6 +45,7 @@
     "test": "node scripts/run-tests.mjs",
     "plugin:validate": "node scripts/stage-marketplace-plugin.mjs --validate-strict",
     "eval": "node evals/runner.mjs",
+    "eval:decisions": "node evals/probe-decisions.mjs",
     "skills:sync": "node scripts/sync-skills.mjs",
     "skills:check": "node scripts/sync-skills.mjs --check",
     "sync:models": "node scripts/sync-models.mjs --write",

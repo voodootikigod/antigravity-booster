@@ -273,19 +273,19 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Execution Layer | Min (ms) | Median P50 (ms) | P95 (ms) | Mean (ms) |
 | :--- | :---: | :---: | :---: | :---: |
-| **In-Process `evaluatePayload()`** | 0.34 ms | **0.37 ms** | 0.41 ms | 0.37 ms |
-| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 46.1 ms | **49.5 ms** | 50.2 ms | 48.9 ms |
-| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 54.5 ms | **58.4 ms** | 63.9 ms | 58.7 ms |
-| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 80.0 ms | **84.0 ms** | 85.4 ms | 83.4 ms |
+| **In-Process `evaluatePayload()`** | 0.48 ms | **0.53 ms** | 0.68 ms | 0.56 ms |
+| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 54.6 ms | **58.2 ms** | 61.9 ms | 58.8 ms |
+| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 70.3 ms | **71.6 ms** | 74.4 ms | 71.8 ms |
+| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 99.9 ms | **102.3 ms** | 104.8 ms | 102.6 ms |
 
 ### 6c. Pure-Node Orchestrator Overhead vs. 8-Ticket Build Wall-Clock Time
 
 | Orchestrator Subsystem | Measured Wall-Clock Overhead (ms) | Share of 149.2s 8-Ticket DAG Build |
 | :--- | :---: | :---: |
-| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 1.95 ms | 0.0013% |
-| **16 Quota-Pool State Lock Cycles (`lib/pools.mjs` `withLockSync`)** | 1.41 ms | 0.0009% |
-| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.36 ms | 0.0016% |
-| **Total Pure-Node Orchestration Overhead** | **5.72 ms** | **0.0038%** |
+| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 2.48 ms | 0.0017% |
+| **16 Quota-Pool State Lock Cycles (`lib/pools.mjs` `withLockSync`)** | 1.45 ms | 0.0010% |
+| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.84 ms | 0.0019% |
+| **Total Pure-Node Orchestration Overhead** | **6.77 ms** | **0.0045%** |
 
 ### 6d. Plan Compiler, Scope-Overlap & Gate-Integrity Golden Corpus (`lib/plan.mjs`, `lib/preflight.mjs`)
 
@@ -318,16 +318,16 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Fuzz Partition | Cases | Blocked / Passed | Rate | P50 / P95 Latency | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.35 ms / 0.62 ms | **PASS** |
-| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.35 ms / 0.62 ms | **PASS** |
+| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
+| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
 
 ### 6h. v1.3 `agy 1.5.9` 60-Tool Zero-`ask` Matrix & 64-Vector Policy Corpus (`evals/v13-enhancements-bench.mjs`)
 
 | Policy Dimension | Target / Vectors | Observed Result | P50 / P95 Latency | Status |
 | :--- | :---: | :---: | :---: | :---: |
-| **`agy 1.5.9` Complete Tool Inventory (`agy-1.5.9-init-tools.json`)** | 60 tools $\times$ 2 headless modes | **60 / 60 classified · 0 `ask`** | 0.08 ms / 0.50 ms | **PASS** |
-| **v1.3 Adversarial Vectors (`sed_file`, `notebook_execution`, REPL stdin, `fold.go`, 4-root `boosterDataRoots`)** | 36 | **36 / 36 blocked (100.0%)** | 0.08 ms / 0.50 ms | **PASS** |
-| **v1.3 Benign Workflows (in-scope `sed_file`, `notebook_edit`, `list_dir`, `manage_task`, interactive subagents)** | 28 | **28 / 28 passed (0.0% FP)** | 0.08 ms / 0.50 ms | **PASS** |
+| **`agy 1.5.9` Complete Tool Inventory (`agy-1.5.9-init-tools.json`)** | 60 tools $\times$ 2 headless modes | **60 / 60 classified · 0 `ask`** | 0.17 ms / 0.75 ms | **PASS** |
+| **v1.3 Adversarial Vectors (`sed_file`, `notebook_execution`, REPL stdin, `fold.go`, 4-root `boosterDataRoots`)** | 36 | **36 / 36 blocked (100.0%)** | 0.17 ms / 0.75 ms | **PASS** |
+| **v1.3 Benign Workflows (in-scope `sed_file`, `notebook_edit`, `list_dir`, `manage_task`, interactive subagents)** | 28 | **28 / 28 passed (0.0% FP)** | 0.17 ms / 0.75 ms | **PASS** |
 
 ### 6i. v1.3 `hook-runner.sh` `PASSWD_HOME`, Tamper & Dotfiles Subprocess Security (`bin/hook-runner.sh`, `lib/doctor.mjs`)
 
@@ -347,7 +347,7 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 | **18-State `classifyAgyOutcome()` Golden Matrix** | **18 / 18 exact** (prevents 8 silent `exit 0` false positives) | **PASS** |
 | **Unconditional `--disable-slash-commands` & Readonly `--sandbox`** | Present on direct `runAgy()` print invocations | **PASS** |
 | **Outer `bwrap_pid` Builder Omits Nested `--sandbox`** | Prevents nested `CLONE_NEWUSER` `EPERM` on `agy 1.5.9` | **PASS** |
-| **`plan.disableOrchestrator` & `RECOMMENDED_AGY_VERSION = '1.5.9'`** | Schema + version constants verified | **PASS** |
+| **`plan.disableOrchestrator` & `RECOMMENDED_AGY_VERSION = '1.5.20'`** | Schema + version constants verified | **PASS** |
 
 ### 6k. v1.3 Live Hermetic Orchestrator Routing, Per-Slug Circuit Breaker & `AsyncLocalStorage` Isolation (`lib/models.mjs`, `lib/scheduler.mjs`)
 
@@ -355,10 +355,48 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 | :--- | :---: |
 | **Interleaved Cross-Family `TIER_CANDIDATES.frontier` (4 Gemini + 4 Claude) & `hydrogen-*` Pool Mapping** | **PASS** |
 | **Concurrent In-Process `runWithOrchestratorRoutingState()` `AsyncLocalStorage` Isolation** | **PASS** |
-| **`agy < 1.5.9` Auto-Disables Orchestrator Slugs With Notice & Routes to `FRONTIER_NO_ORCHESTRATOR`** | **PASS** |
+| **Pre-`agy 1.5.17` Versions Rejected at Startup Before Spawning Builders** | **PASS** |
 | **Per-Slug Circuit Breaker Trips at $\ge 50\%$ Over $\ge 4$ Builder-Fault Tickets & Reroutes Next Slug** | **PASS** |
 | **`!gates.ok` Excluded From `builderFaultTickets` & `model_unavailable` Kept Strictly Run-Scoped** | **PASS** |
 
-### 6l. Committed Baseline Regression Ratchet (`evals/baseline.json`, Recorded `2026-11-02`)
+### 6l. 8-Arm Decision Gemma (`gemini-decision-1`) Hermetic Comparator (`evals/decision-gemma-bench.mjs`, `evals/subsystem-bench.mjs`)
 
-- **Overall Ratchet Status:** **PASS (0 Regressions across 26 Ratchet Gates)**
+Evaluates an apples-to-apples 8-arm comparator ladder across a 6-ticket software factory workload containing 2 planted critical hazards (1 critical authentication-bypass defect in `T-AUTH` and 1 surviving AST mutant in `T-HOLLOW`). **Methodology:** Every arm executes the identical `6` builder invocations (`43,261` shared build billable tokens) plus its arm-specific verification pipeline through a deterministic local `mockAgy` System-2 harness (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), while System-1 wire payloads (`POST /v1beta/decisions` shared `input` + single-POST mixed-primitive `batch()`) execute through production `DecisionEngine` (`lib/decision-engine.mjs`). In the companion 4-tier verification benchmark (`runTokenEfficiencyBenchmark()`), billable review/prosecution tokens drop from `134,322` (`35` System-2 requests) to **`9,677`** (**-92.8%** billable tokens, **-79.3%** review requests) at `100%` defect & mutant recall:
+
+| Comparator Arm | Build + Verif `agy` Pool Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Verification Billable Tokens | End-to-End Total Tokens | Planted Hazards Caught |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. `defaultAgy` (Builder Only)** | 6 + 0 | 0 | 0 | 0 | 0 | 0 | 43,261 | 0 / 2 (0.0%) |
+| **2. `agyBestPractices` (Same-Model `--json-schema` Self-Review)** | 6 + 6 | 0 | 0 | 0 | 0 | 43,406 | 86,667 | 1 / 2 (50.0%) |
+| **3. `preV2Agb` (Legacy 2-Dry / 5-Max Rounds + LLM Arbiter)** | 6 + 65 | 0 | 0 | 0 | 0 | 436,509 | 479,770 | **2 / 2 (100.0%)** |
+| **4. `agbTier0Core` (Provenance Cache + 1-Round Dry + Deterministic Arbiter)** | 6 + 34 | 0 | 0 | 0 | 0 | 92,046 | 135,307 | **2 / 2 (100.0%)** |
+| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius & Symbol Slicing)** | 6 + 34 | 0 | 0 | 0 | 0 | 90,406 | 133,667 | **2 / 2 (100.0%)** |
+| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | 6 + 13 | 18 | 0 | 0 | 1,440 | 64,536 | 107,797 | **2 / 2 (100.0%)** |
+| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | 6 + 13 | 0 | 18 | 35,556 | 0 | 80,801 | 124,062 | **2 / 2 (100.0%)** |
+| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + Mixed `batch()`)** | **6 + 13** | **0** | **11** | **13,028** | **0** | **58,273** | **101,534** | **2 / 2 (100.0%)** |
+
+- **Decision Gemma vs. Legacy Pre-`v2.0` `agb`:** **-86.65%** verification billable tokens (`436,509` $\rightarrow$ `58,273`), **-78.84%** end-to-end billable tokens (`479,770` $\rightarrow$ `101,534`), and **-52** System-2 `agy` pool requests.
+- **Decision Gemma vs. Generative Flash-Tier `--json-schema` Gate (`agbFlashJsonGate`):** **-9.70%** verification billable tokens (**-5.81%** end-to-end), **0** System-1 output tokens (vs. `1,440` generative JSON output tokens), and **-18** `agy` pool requests saved because `gemini-decision-1` runs over `v1beta/decisions` without occupying `gemini-flash` CLI worker slots.
+- **Decision Gemma Shared-`input` + Mixed `batch()` vs. Per-Item System-1 (`agbPerItemSystem1Jev`):** **-63.36%** System-1 wire input tokens (`35,556` $\rightarrow$ `13,028`) and **-7** HTTP POST round-trips (`18` $\rightarrow$ `11`), achieving `100%` (`2/2`) hazard recall at only `+17.15%` end-to-end tokens over single-model self-review (`agyBestPractices`, `50%` recall).
+
+### 6m. 24-Case Decision Gemma Wire & Safety-Floor Verification (`evals/decision-gemma-bench.mjs`)
+
+| System-1 Recipe / Invariant | Cases Verified | Observed Result | Status |
+| :--- | :---: | :--- | :---: |
+| **`scoreColdstartTickets()`** (single-POST `noul+score` `batch()`, legend bounds, HTTP `400` fallback, `< 0.85` escalation) | 6 | **6 / 6 passed** | **PASS** |
+| **`screenTicketFastShip()`** (clean low-risk fast-ship, `> 24,000`-char diff guard, `hollow-test` survivor veto, `frontier` veto, timeout escalation) | 6 | **6 / 6 passed** | **PASS** |
+| **`gateReviewLenses()`** (clean lens skip, planted defect retention, oversize diff full-fleet fallback, API key redaction on failure) | 6 | **6 / 6 passed** | **PASS** |
+| **`triageFindingsSystemOne()`** (8-question shared-`input` `choice+score+noul` POST, `SHAPE-*` & `blast_radius` floors, `40`-question chunking, `string[]` `score.criteria`) | 6 | **6 / 6 passed** | **PASS** |
+| **Aggregate Wire & Safety-Floor Suite** | **24** | **24 / 24 (100.0%) · `outputTokens: 0` · Key Scrub Verified** | **PASS** |
+
+### 6n. v2.0 Software Factory Live Capability Benchmarks (`evals/v20-factory-bench.mjs`)
+
+| v2.0 Software Factory Pillar | Verified Mechanical Telemetry | Status |
+| :--- | :--- | :---: |
+| **1. KV-Cache Prefix Alignment & `CodeGraph` Impacted-Test Slicing** | **97.2%** byte-identical shared prefix across 5 review lenses (vs. `0.0%` with unaligned header nonce); impacted-test slice runs **1 / 5** test files | **PASS** |
+| **2. Zero-Token `gate.autofix` Blueprints & Scope/Hash Containment** | Strike-0 formatting/lint drift repaired in **0 LLM tokens**; out-of-scope autofix rolled back cleanly; SHA-256 tampered script rejected pre-execution | **PASS** |
+| **3. Sealed Holdout (`agb holdout`) Anti-Reward-Hacking** | `PreToolUse` denies builder reads of `.adlc/holdouts/`; hardcoded reward-hacker blocked with **0** leaked file paths in sanitized symptoms; genuine implementation passes | **PASS** |
+| **4. Warm `AcpReviewPool`, Zero-Claude Fallback, Quota Runway & `FactoryLedger`** | Single `agy acp` daemon reused across 5 prompts; distinct same-family prosecutor variant selected when Claude pool is `0%`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **PASS** |
+
+### 6o. Committed Baseline Regression Ratchet (`evals/baseline.json`, Recorded `2026-11-02`)
+
+- **Overall Ratchet Status:** **PASS (0 Regressions across 34 Ratchet Gates)**

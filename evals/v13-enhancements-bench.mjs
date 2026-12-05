@@ -42,6 +42,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { initializeDirectoryStore } from '@adlc/tickets';
+import { HERMETIC_DECISION_ENV_KEYS } from './hermetic-env.mjs';
 
 import { evaluatePayload } from '../hooks/policy/evaluate.mjs';
 import { boosterDataRoots } from '../hooks/policy/paths.mjs';
@@ -1135,7 +1136,7 @@ export async function runLiveAgy159PrintAndSandboxBenchmark() {
       prompt: 'probe check',
       sandbox: true,
       worker: { mode: 'readonly' },
-      env: { NODE_ENV: 'test', FAKE_STATE_DIR: stateDirect, AGB_SANDBOX_GATES: '0' },
+      env: { NODE_ENV: 'test', NODE_TEST_CONTEXT: '1', FAKE_STATE_DIR: stateDirect, AGB_SANDBOX_GATES: '0' },
     });
     const seenDirect = existsSync(join(stateDirect, 'agy-argv-seen'))
       ? readFileSync(join(stateDirect, 'agy-argv-seen'), 'utf8')
@@ -1171,6 +1172,7 @@ export async function runLiveAgy159PrintAndSandboxBenchmark() {
           worker: { ticket: 'T1' },
           env: {
             NODE_ENV: 'test',
+            NODE_TEST_CONTEXT: '1',
             FAKE_STATE_DIR: stateBwrap,
             PATH: `${shimDir}:${savedPath}`,
           },
@@ -1270,6 +1272,7 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
   const t0 = performance.now();
   const envKeys = [
     'NODE_ENV',
+    'NODE_TEST_CONTEXT',
     'AGB_AGY_BIN',
     'AGB_ADLC_BIN',
     'AGB_ALLOW_CUSTOM_ADLC_CLI',
@@ -1278,6 +1281,7 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
     'AGB_QUOTA_STATE',
     'AGB_POOLS_V2',
     'AGB_POOLS_LOCK',
+    ...HERMETIC_DECISION_ENV_KEYS,
     'FAKE_AGY_VERSION',
     'FAKE_BUILDER_MODE',
     'FAKE_STATE_DIR',
@@ -1297,6 +1301,7 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
       for (const k of envKeys) delete process.env[k];
       Object.assign(process.env, {
         NODE_ENV: 'test',
+        NODE_TEST_CONTEXT: '1',
         HOME: tmpHome,
         AGB_AGY_BIN: FAKE_AGY,
         AGB_ADLC_BIN: FAKE_ADLC,

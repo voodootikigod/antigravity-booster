@@ -5,6 +5,35 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { forceRemoveTree } from '../lib/worktrees.mjs';
+import { checkKernelContainment } from '../lib/doctor.mjs';
+import { HERMETIC_DECISION_ENV_KEYS } from '../evals/hermetic-env.mjs';
+
+for (const k of [
+  'AGB_ALLOW_DIRTY',
+  'AGB_WORKER_TICKET',
+  'AGB_WORKER_MODE',
+  'AGB_WORKER_BUILD_CMD',
+  'AGB_WORKTREE_ROOT',
+  'ADLC_TICKET',
+  'ADLC_P4_ENFORCEMENT',
+  'AGY_WORKSPACE',
+  'ANTIGRAVITY_WORKSPACE',
+  ...HERMETIC_DECISION_ENV_KEYS,
+]) {
+  delete process.env[k];
+}
+let outerBwrapNpmCache = null;
+if (process.platform === 'linux') {
+  const outerContainment = checkKernelContainment('linux', { env: process.env });
+  if (!outerContainment.supported && outerContainment.kind === 'bwrap_unusable') {
+    if (process.env.AGB_SANDBOX_GATES === undefined) {
+      process.env.AGB_SANDBOX_GATES = '0';
+    }
+    outerBwrapNpmCache = mkdtempSync(join(os.tmpdir(), 'agb-npm-cache-'));
+    process.env.npm_config_cache = outerBwrapNpmCache;
+    process.env.npm_config_fetch_retries = '0';
+  }
+}
 
 let fallbackTestHome = null;
 try {
@@ -28,6 +57,8 @@ try {
 const cleanupFallbackHome = () => {
   forceRemoveTree(fallbackTestHome);
   fallbackTestHome = null;
+  forceRemoveTree(outerBwrapNpmCache);
+  outerBwrapNpmCache = null;
 };
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {

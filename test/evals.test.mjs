@@ -36,7 +36,8 @@ import {
   runLiveSchedulerDagBenchmark,
   runLivePolicyFuzzerBenchmark,
 } from '../evals/subsystem-bench.mjs';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -307,10 +308,14 @@ test('runner: runAllEvals verifies all invariants, checks baseline ratchet, and 
   assert.equal(results.liveBenchmarks.v13HookSecurity.ok, true);
   assert.equal(results.liveBenchmarks.v13PrintAndSandbox.ok, true);
   assert.equal(results.liveBenchmarks.v13OrchestratorScheduler.ok, true);
+  assert.equal(results.liveBenchmarks.tokenEfficiency.ok, true);
+  assert.equal(results.liveBenchmarks.decisionGemmaComparator.ok, true);
+  assert.equal(results.liveBenchmarks.decisionGemmaRecipes.ok, true);
+  assert.equal(results.liveBenchmarks.v20Factory.ok, true);
   assert.equal(results.baselineRatchet.ok, true, JSON.stringify(results.baselineRatchet));
-  assert.equal(Object.keys(results.baselineRatchet.checks).length, 26);
+  assert.equal(Object.keys(results.baselineRatchet.checks).length, 34);
 
-  // Verify synthetic regression detection in compareAgainstBaseline (both v1.2 and live v1.3 ratchets)
+  // Verify synthetic regression detection in compareAgainstBaseline (v1.2, v1.3, Decision Gemma, and v2.0 ratchets)
   const baseline = loadBaseline();
   const regressed = structuredClone(results);
   regressed.liveBenchmarks.policyFuzzer.adversarialBlockRate = 0.99;
@@ -318,13 +323,46 @@ test('runner: runAllEvals verifies all invariants, checks baseline ratchet, and 
   regressed.liveBenchmarks.v13PolicyMatrix.headlessAskCount = 1;
   regressed.liveBenchmarks.v13HookSecurity.passRate = 0.83;
   regressed.liveBenchmarks.v13OrchestratorScheduler.passRate = 0.8;
+  regressed.liveBenchmarks.tokenEfficiency.summary.tier2TokenReduction = 0.85;
+  regressed.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.recall = 0.5;
+  regressed.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system1OutputTokens = 4;
+  regressed.liveBenchmarks.decisionGemmaComparator.comparisons.sharedInputWireSavingsVsJevPct = 40;
+  regressed.liveBenchmarks.decisionGemmaRecipes.passRate = 23 / 24;
+  regressed.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct = 70;
+  regressed.liveBenchmarks.v20Factory.pillars.sealedHoldoutAntiGaming.ok = false;
+  regressed.liveBenchmarks.v20Factory.ok = false;
   const regCheck = compareAgainstBaseline(regressed, baseline);
   assert.equal(regCheck.ok, false);
-  assert.ok(regCheck.failedChecks.includes('policyFuzzerBlockRate'));
-  assert.ok(regCheck.failedChecks.includes('planCompilerSerialFalsePositives'));
-  assert.ok(regCheck.failedChecks.includes('v13PolicyZeroAsk'));
-  assert.ok(regCheck.failedChecks.includes('v13HookSecurityPassRate'));
-  assert.ok(regCheck.failedChecks.includes('v13OrchestratorSchedulerPassRate'));
+  for (const expectedFailure of [
+    'policyFuzzerBlockRate',
+    'planCompilerSerialFalsePositives',
+    'v13PolicyZeroAsk',
+    'v13HookSecurityPassRate',
+    'v13OrchestratorSchedulerPassRate',
+    'tokenEfficiencyTier2ReductionPct',
+    'decisionGemmaRecall',
+    'decisionGemmaZeroSystem1OutputTokens',
+    'decisionGemmaSharedInputWireSavingsVsJevPct',
+    'decisionGemmaRecipePassRate',
+    'v20KvCacheSharedPrefixPct',
+    'v20SealedHoldoutAntiGamingPass',
+    'v20FactoryAllPillarsPass',
+  ]) {
+    assert.ok(
+      regCheck.failedChecks.includes(expectedFailure),
+      `expected failedChecks to include ${expectedFailure}, got ${JSON.stringify(regCheck.failedChecks)}`,
+    );
+  }
+
+  // F-017: missing v2.0 / Decision Gemma sections in liveBenchmarks report clean failures instead of throwing TypeError
+  const missingV2 = structuredClone(results);
+  delete missingV2.liveBenchmarks.tokenEfficiency;
+  delete missingV2.liveBenchmarks.decisionGemmaComparator;
+  delete missingV2.liveBenchmarks.decisionGemmaRecipes;
+  delete missingV2.liveBenchmarks.v20Factory;
+  const missingCheck = compareAgainstBaseline(missingV2, baseline);
+  assert.equal(missingCheck.ok, false);
+  assert.equal(missingCheck.failedChecks.length, 8);
 
   const md = renderMarkdownReport(results);
   assert.match(md, /## Executive Summary: Headline Statistical Gains/);
@@ -340,20 +378,39 @@ test('runner: runAllEvals verifies all invariants, checks baseline ratchet, and 
   assert.match(md, /6i\. v1\.3 `hook-runner\.sh` `PASSWD_HOME`/);
   assert.match(md, /6j\. v1\.3 `classifyAgyOutcome\(\)`/);
   assert.match(md, /6k\. v1\.3 Live Hermetic Orchestrator Routing/);
-  assert.match(md, /6l\. Committed Baseline Regression Ratchet/);
-  assert.match(md, /0 Regressions across 26 Ratchet Gates/);
+  assert.match(md, /6l\. 8-Arm Decision Gemma \(`gemini-decision-1`\) Hermetic Comparator/);
+  assert.match(md, /6m\. 24-Case Decision Gemma Wire & Safety-Floor Verification/);
+  assert.match(md, /6n\. v2\.0 Software Factory Live Capability Benchmarks/);
+  assert.match(md, /6o\. Committed Baseline Regression Ratchet/);
+  assert.match(md, /0 Regressions across 34 Ratchet Gates/);
+
+  const reportPath = fileURLToPath(
+    new URL('../docs/benchmarks/marketplace-eval-report.md', import.meta.url),
+  );
+  if (process.env.AGB_WRITE_REPORT_TEST === '1') {
+    writeFileSync(reportPath, md, 'utf8');
+  }
 
   // Mechanical CI freshness check: all deterministic statistical & corpus sections
-  // (everything prior to live wall-clock latency in 6b) must match the committed report byte-for-byte.
-  const committedReport = readFileSync(
-    fileURLToPath(new URL('../docs/benchmarks/marketplace-eval-report.md', import.meta.url)),
-    'utf8',
-  );
+  // (everything prior to live wall-clock latency in 6b, plus deterministic 6l-6o sections)
+  // must match the committed report byte-for-byte.
+  const committedReport = readFileSync(reportPath, 'utf8');
   const splitMarker = '### 6b. `PreToolUse` Hook Execution Latency Breakdown';
   assert.equal(
     committedReport.split(splitMarker)[0],
     md.split(splitMarker)[0],
     'docs/benchmarks/marketplace-eval-report.md statistical sections are out of sync with evals/runner.mjs',
+  );
+  const postWallClockMarker = '### 6l. 8-Arm Decision Gemma (`gemini-decision-1`) Hermetic Comparator';
+  assert.equal(
+    committedReport.split(postWallClockMarker)[1],
+    md.split(postWallClockMarker)[1],
+    'docs/benchmarks/marketplace-eval-report.md Decision Gemma & v2.0 sections (6l-6o) are out of sync with evals/runner.mjs',
+  );
+  assert.doesNotMatch(
+    md.split(postWallClockMarker)[1],
+    /\b(hydrogen|argon|neon)\b/i,
+    'new report sections 6l-6o must not leak internal model codenames',
   );
 
   await assert.rejects(() => runAllEvals({ trials: 0 }), /positive integer/);
@@ -504,4 +561,67 @@ test('v14HyperHarness: live mechanical benchmark passes all 8 pillar checks', ()
   assert.equal(res.passed, 8);
   assert.equal(res.total, 8);
   assert.equal(res.passRate, 1);
+});
+
+test('standalone evals: hermetic benchmarks and CLI entrypoints succeed outside node --test under NODE_ENV=production without env leaks', () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const cleanEnv = { ...process.env, NODE_ENV: 'production' };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+  delete cleanEnv.GEMINI_API_KEY;
+  delete cleanEnv.TYPESAFE_API_KEY;
+  const r = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      [
+        'const sub = await import("./evals/subsystem-bench.mjs");',
+        'const v13 = await import("./evals/v13-enhancements-bench.mjs");',
+        'const dg = await import("./evals/decision-gemma-bench.mjs");',
+        'const v20 = await import("./evals/v20-factory-bench.mjs");',
+        'const pr = await sub.runLiveProsecutorAndReviewBenchmark();',
+        'const s = await sub.runLiveSchedulerDagBenchmark();',
+        'const te = await sub.runTokenEfficiencyBenchmark();',
+        'const p = await v13.runLiveAgy159PrintAndSandboxBenchmark();',
+        'const orch = await v13.runLiveOrchestratorSchedulerBenchmark();',
+        'const dgc = await dg.runDecisionGemmaComparatorBenchmark();',
+        'const dgr = await dg.runDecisionGemmaRecipeCalibrationBenchmark();',
+        'const fac = await v20.runLiveV20FactoryBenchmark();',
+        'const ok = pr.ok && s.ok && te.ok && p.ok && orch.ok && dgc.ok && dgr.ok && fac.ok;',
+        'const envRestored = process.env.NODE_ENV === "production" && process.env.NODE_TEST_CONTEXT === undefined;',
+        'if (!ok || !envRestored) {',
+        '  console.error(JSON.stringify({ ok, envRestored, nodeEnv: process.env.NODE_ENV, ntc: process.env.NODE_TEST_CONTEXT }));',
+        '  process.exit(1);',
+        '}',
+      ].join(' '),
+    ],
+    { cwd: repoRoot, env: cleanEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  );
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+
+  const probeDry = spawnSync(
+    process.execPath,
+    ['evals/probe-decisions.mjs', '--dry-run', '--json'],
+    {
+      cwd: repoRoot,
+      env: { ...cleanEnv, GEMINI_API_KEY: 'test-key-never-send' },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(probeDry.status, 0, probeDry.stderr || probeDry.stdout);
+  assert.ok(!probeDry.stdout.includes('test-key-never-send'));
+  assert.ok(!probeDry.stderr.includes('test-key-never-send'));
+  const probeJson = JSON.parse(probeDry.stdout);
+  assert.equal(probeJson.ok, true);
+  assert.equal(probeJson.dryRun, true);
+  assert.equal(probeJson.envelopesVerified, 4);
+
+  const runnerCli = spawnSync(
+    process.execPath,
+    ['evals/runner.mjs', '--json'],
+    { cwd: repoRoot, env: cleanEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  );
+  assert.equal(runnerCli.status, 0, runnerCli.stderr || runnerCli.stdout);
+  const runnerJson = JSON.parse(runnerCli.stdout);
+  assert.equal(runnerJson.ok, true);
+  assert.equal(Object.keys(runnerJson.baselineRatchet.checks).length, 34);
 });

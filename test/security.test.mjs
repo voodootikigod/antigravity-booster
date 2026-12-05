@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { isAgyTimeout } from '../lib/agy.mjs';
+import { isAgyTimeout, checkKernelContainment } from '../lib/agy.mjs';
 import { PoolSet } from '../lib/pools.mjs';
 import { prosecutionPrompt } from '../lib/charters.mjs';
 import { sandboxProfile, gateSandboxEnabled, gateSandboxAvailable, runGate, linuxBwrapArgs } from '../lib/gates.mjs';
@@ -462,10 +462,10 @@ test('runGate: fails closed when sandbox requested but unavailable, unless expli
     // Simulate non-darwin by stubbing: call runGate with sandbox on a host
     // where sandbox-exec is absent. We can't change os.platform() here, so
     // assert the contract via gateSandboxAvailable on this host.
-    if (!gateSandboxEnabled(fakeLinux)) {
+    if (!gateSandboxEnabled(fakeLinux) || !checkKernelContainment(process.platform).supported) {
       const r = await runGate('test', 'echo hi', wt, { sandbox: true, env: { AGB_SANDBOX_GATES: 'unset' } });
       assert.equal(r.ok, false, 'must refuse rather than run unsandboxed');
-      assert.match(r.output, /sandbox/i);
+      assert.match(r.output, /sandbox|namespace|bwrap/i);
       const allowed = await runGate('test', 'echo hi', wt, { sandbox: true, env: { AGB_SANDBOX_GATES: '0' } });
       assert.equal(allowed.ok, true, 'explicit opt-out runs unsandboxed');
     } else {

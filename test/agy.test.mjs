@@ -13,6 +13,7 @@ import {
   buildSpawnEnv,
   WIN32_ENV_ALLOWLIST,
 } from '../lib/agy.mjs';
+import { checkKernelContainment } from '../lib/doctor.mjs';
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
 
@@ -466,28 +467,30 @@ test('resolveUserHome and runAgy ignore AGB_HOME_DIR when __AGB_BUNDLED__ is tru
     process.env.AGB_HOME_DIR = spoofHome;
     assert.equal(resolveUserHome({ env: process.env }), homedir());
 
-    const mock = makeMockScript([
-      `echo '{"event":"result","result":{"status":"SUCCESS","exit_code":0}}'`,
-    ]);
-    try {
-      const res = await runAgy({
-        bin: mock.bin,
-        model: 'gemini-3-pro',
-        prompt: 'bundled home test',
-        cwd: fakeWorktree,
-        role: 'builder',
-        sandbox: true,
-        outputFormat: 'stream-json',
-        worker: { ticket: 't-bundled' },
-      });
-      assert.ok(res.ok, res.error);
-      assert.equal(
-        existsSync(join(fakeWorktree, '.agb_home', '.gemini', 'spoof-only-marker.txt')),
-        false,
-        'bundled runAgy must ignore AGB_HOME_DIR and never stage entries from spoofHome',
-      );
-    } finally {
-      mock.cleanup();
+    if (checkKernelContainment(process.platform).supported) {
+      const mock = makeMockScript([
+        `echo '{"event":"result","result":{"status":"SUCCESS","exit_code":0}}'`,
+      ]);
+      try {
+        const res = await runAgy({
+          bin: mock.bin,
+          model: 'gemini-3-pro',
+          prompt: 'bundled home test',
+          cwd: fakeWorktree,
+          role: 'builder',
+          sandbox: true,
+          outputFormat: 'stream-json',
+          worker: { ticket: 't-bundled' },
+        });
+        assert.ok(res.ok, res.error);
+        assert.equal(
+          existsSync(join(fakeWorktree, '.agb_home', '.gemini', 'spoof-only-marker.txt')),
+          false,
+          'bundled runAgy must ignore AGB_HOME_DIR and never stage entries from spoofHome',
+        );
+      } finally {
+        mock.cleanup();
+      }
     }
   } finally {
     if (hadBundled) globalThis.__AGB_BUNDLED__ = savedBundled;

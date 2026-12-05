@@ -27,7 +27,7 @@ const nmSrc = (() => {
   let d = REPO;
   while (d !== dirname(d)) {
     const nm = join(d, 'node_modules');
-    if (existsSync(nm) && !lstatSync(nm).isSymbolicLink() && !existsSync(join(nm, '.agb-materialized'))) break;
+    if (existsSync(nm) && !lstatSync(nm).isSymbolicLink() && !existsSync(join(nm, '.agb-materialized')) && existsSync(join(nm, '@adlc'))) break;
     d = dirname(d);
   }
   return join(d, 'node_modules');
