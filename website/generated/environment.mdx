@@ -79,7 +79,7 @@
 | AGB_BRAIN_REPAIR_MODEL | gemini-4-argon-high | Override the fallback model slug used when repairing invalid Stage A plan JSON. | honoured |
 | AGB_COLDSTART_MODEL | gemini-3.8-flash-low | Override the model slug used by the coldstart self-sufficiency gate. | honoured |
 | AGB_DISABLE_ORCHESTRATOR | unset | Set to 1 to disable routing frontier tickets to gemini-pro-orchestrator and gemini-pro-orchestrator-argon, falling back to FRONTIER_NO_ORCHESTRATOR. | honoured |
-| AGB_IGNORE_STATUS_QUOTA_CACHE | unset | Set to 1 to force PoolSet.refreshQuota to bypass agb_statusline_quota.json and spawn agy -p /quota directly. | honoured |
+| AGB_IGNORE_STATUS_QUOTA_CACHE | unset | Set to 1 to force PoolSet.refreshQuota to bypass agb_statusline_quota.json and spawn agy usage --json directly. | honoured |
 | AGB_PARALLAX_JUDGE_MODEL | gemini-4-argon-high | Override the model slug used by the parallax contract judge. | honoured |
 | AGB_PARALLAX_READER_MODEL | gemini-3.8-flash-medium | Override the model slug used by the parallax edge reader. | honoured |
 | AGB_POOLS_DIR | unset | Directory for the shared pool state, v2 state and lock files. | honoured |
