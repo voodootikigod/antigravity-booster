@@ -39875,12 +39875,10 @@ Operator rescue guidance: ${decision.guidance}` : "";
               let refreshedPostDispatch = false;
               if (build.rateLimited === true) {
                 status.updateModelStats(model, { rateLimited: true, disabledModels: breakerDemotedModels });
-                if (pools) {
-                  refreshedPostDispatch = true;
-                  try {
-                    await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
-                  } catch {
-                  }
+                refreshedPostDispatch = true;
+                try {
+                  await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
+                } catch {
                 }
                 if (strikes < 2 && rateLimitRerouteStrike !== strikes) {
                   const alt = pickAlternateModel(t, model, { crossPool: true });
