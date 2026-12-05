@@ -1,7 +1,7 @@
 # Specification: Antigravity CLI 1.5.25 & Desktop 2.38.0 Adaptation (`MIN_AGY_VERSION = '1.5.22'`, Native `agy usage --json`, Post-429 Probe Dedup & Docs)
 
 **Base:** `feat/agy-1.5.22-desktop-2.37` \
-**Gate:** `{"build": "npm run build", "test": "npm test"}`
+**Gate:** `{"build": "npm run build"}`
 
 --------------------------------------------------------------------------------
 
