@@ -1,7 +1,7 @@
 # Specification: Decision Gemma (`gemini-decision-1`) Live Wire Fix, 8-Arm Comparator & v2.0 Software Factory Evaluation Suite
 
 - **Base**: `docs/benchmark-receipts-and-baseline`
-- **Gate**: `{"build": "npm run build", "test": "npm test"}`
+- **Gate**: `{"test": "npm test"}`
 - **Holdouts**: `false`
 
 ## Overview & Objectives
@@ -53,7 +53,7 @@ graph TD
 
 ### Ticket 1: `T-DG-WIRE` — Fix `gemini-decision-1` Score Schema, Provider Normalization & Chunked Batching
 
-- **Scope**: `lib/decision-engine.mjs`, `lib/review.mjs`, `test/decision-engine.test.mjs`, `dist/agb.mjs`, `dist/mcp-server.mjs`, `website/env-docs.json`, `website/generated/environment.mdx`
+- **Scope**: `lib/decision-engine.mjs`, `lib/review.mjs`, `test/decision-engine.test.mjs`, `website/env-docs.json`, `website/generated/environment.mdx`
 - **Rails**: `lib/lock.mjs`, `lib/gates.mjs`, `lib/holdout.mjs`, `hooks/policy/evaluate.mjs`, `website/DESIGN.md`
 - **Edges**: `T-DG-WIRE -> T-EVAL-DG, T-EVAL-V2, T-EVAL-PROBE`
 - **Tier**: `mid`
@@ -72,11 +72,9 @@ graph TD
        - In `triageFindingsSystemOne` (chunking `list` into slices of `<= 10` findings = `<= 40` questions, building a per-slice `sharedInput` from `clip(context, 800)` + those `<= 10` clipped findings so large finding lists never hit payload limits) and `scoreColdstartTickets` (chunking `list` into slices of `<= 20` tickets = `<= 40` questions with per-slice `sharedInput`): when `engine.provider === 'gemini-decisions' && typeof engine.batch === 'function' && process.env.AGB_DECISION_BATCH !== '0'`, execute `engine.batch(...)` per slice, and if any slice fails (`!batchRes?.ok`), automatically retry once using the existing per-primitive `Promise.all` path before escalating via `escalateAll('engine error')`. Keep `jev`, `kev`, and custom mock engines on the exact existing `Promise.all` path (`system1Calls === 4` in `test/review-arl.test.mjs`).
        - In `lib/review.mjs`, update `createMeteredDecisionEngine(engine, tel)` to preserve `provider: engine.provider` and forward `batch: (questions, opts) => track(() => engine.batch(questions, opts))` when `typeof engine.batch === 'function'`.
   - Expand `test/decision-engine.test.mjs` to cover array and coerced-object `score.criteria`, invalid `< 2`-level criteria rejection, full and endpoint-only `legend` normalization, malformed/missing-endpoint `legend` rejection, `jev`/`kev` `[0, 1]` preservation, `> 40`-question chunking in both `evaluate()` and `batch()`, `> 10`-finding multi-slice `triageFindingsSystemOne`, `AGB_DECISION_BATCH=0` kill switch, automatic per-primitive fallback on `batch()` error, and `createMeteredDecisionEngine` `provider`/`batch` forwarding.
-  - Document `AGB_DECISION_BATCH` in `website/env-docs.json` (`group: "core"`, `default: "1"`, `bundledIgnored: false`, `description: "Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests."`) and insert the matching sorted row (`| AGB_DECISION_BATCH | 1 | Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests. | honoured |`) right above `AGB_DECISION_ENGINE` in `website/generated/environment.mdx` so `website/scripts/check-schema-drift.mjs` has zero drift.
-  - Run `npm run build` to regenerate `dist/agb.mjs` and `dist/mcp-server.mjs` (rebuilt solely to satisfy the repository packaging freshness gate; downstream Wave-2 tickets `T-EVAL-DG`, `T-EVAL-V2`, and `T-EVAL-PROBE` import ONLY the ES source modules `lib/decision-engine.mjs` and `lib/review.mjs`, never `dist/*`).
+  - Document `AGB_DECISION_BATCH` in `website/env-docs.json` (`group: "core"`, `default: "1"`, `bundledIgnored: false`, `description: "Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests."`) and insert the matching sorted row (`| AGB_DECISION_BATCH | 1 | Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests. | honoured |`) right above `AGB_DECISION_ENGINE` in `website/generated/environment.mdx` so `website/scripts/check-schema-drift.mjs` has zero drift (`dist/*` bundles are regenerated on the host after merge rather than inside worktrees; downstream Wave-2 tickets `T-EVAL-DG`, `T-EVAL-V2`, and `T-EVAL-PROBE` import ONLY ES source modules `lib/decision-engine.mjs` and `lib/review.mjs`).
 - **Acceptance Criteria**:
   - `node --test test/decision-engine.test.mjs test/prosecute.test.mjs test/review-arl.test.mjs test/plan.test.mjs website/scripts/test/checks.test.mjs` exits `0`.
-  - `npm run build && git diff --exit-code dist/` exits `0`.
 
 ### Ticket 2: `T-EVAL-V2` — v2.0 Software Factory Live Benchmarks (Cache, Autofix, Holdouts, ACP & Resilience)
 
