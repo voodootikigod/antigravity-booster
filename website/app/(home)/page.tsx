@@ -207,11 +207,86 @@ const EVIDENCE_RECEIPTS = [
   },
   {
     tier: 'Tier 3 · Live executable corpora',
-    badge: '26 CI ratchets',
+    badge: '34 CI ratchets',
     summary:
-      'Real inspectable payloads run against production code on every npm run eval: 224 PreToolUse policy vectors (156 attack + 68 benign across live-bench, the 120-case fuzzer, and agy 1.5.9 matrix), 30 DAG/gate-tamper compiler cases, 18 exit-0 classifier cases, and a 3-ticket planted-defect repo fixture.',
+      'Real inspectable payloads run against production code on every npm run eval: 224 PreToolUse policy vectors (156 attack + 68 benign across live-bench, the 120-case fuzzer, and agy 1.5.9 matrix), 30 DAG/gate-tamper compiler cases, 18 exit-0 classifier cases, an 8-arm gemini-decision-1 wire comparator + 24 safety-floor checks, and 4 v2.0 factory pillars.',
     href: 'https://github.com/voodootikigod/antigravity-booster/tree/main/evals',
     linkLabel: 'evals/*-bench.mjs',
+  },
+] as const;
+
+const DECISION_GEMMA_ARMS = [
+  {
+    arm: 'defaultAgy',
+    role: 'Builder only (no prosecution or review)',
+    poolReqs: '6 pool + 0 gate',
+    wire: '0 POSTs · 0 in / 0 out',
+    billable: '43,261',
+    recall: '0/2 (0.0%)',
+    optimal: false,
+  },
+  {
+    arm: 'agyBestPractices',
+    role: 'Same-model --json-schema self-review',
+    poolReqs: '12 pool + 0 gate',
+    wire: '0 POSTs · 0 in / 0 out',
+    billable: '86,667',
+    recall: '1/2 (50.0%)',
+    optimal: false,
+  },
+  {
+    arm: 'preV2Agb',
+    role: 'Legacy multi-dry rounds + LLM arbiter',
+    poolReqs: '65 pool + 0 gate',
+    wire: '0 POSTs · 0 in / 0 out',
+    billable: '428,934',
+    recall: '2/2 (100%)',
+    optimal: false,
+  },
+  {
+    arm: 'agbTier0Core',
+    role: 'Provenance cache + 1-round dry + deterministic arbiter',
+    poolReqs: '34 pool + 0 gate',
+    wire: '0 POSTs · 0 in / 0 out',
+    billable: '90,166',
+    recall: '2/2 (100%)',
+    optimal: false,
+  },
+  {
+    arm: 'agbTier1Codegraph',
+    role: 'Tier 0 + .codegraph/ blast-radius & symbol slicing',
+    poolReqs: '34 pool + 0 gate',
+    wire: '0 POSTs · 0 in / 0 out',
+    billable: '90,166',
+    recall: '2/2 (100%)',
+    optimal: false,
+  },
+  {
+    arm: 'agbFlashJsonGate',
+    role: 'Tier 1 + generative Flash-tier --json-schema gate',
+    poolReqs: '12 pool + 19 gate',
+    wire: '0 POSTs · 1,520 gate out',
+    billable: '63,776',
+    recall: '2/2 (100%)',
+    optimal: false,
+  },
+  {
+    arm: 'agbPerItemSystem1Jev',
+    role: 'Tier 1 + per-item System-1 (no shared input)',
+    poolReqs: '12 pool + 0 gate',
+    wire: '19 POSTs · 37,842 in / 0 out',
+    billable: '79,797',
+    recall: '2/2 (100%)',
+    optimal: false,
+  },
+  {
+    arm: 'agbDecisionGemma',
+    role: 'Tier 1 + gemini-decision-1 shared input + mixed batch()',
+    poolReqs: '12 pool + 0 gate',
+    wire: '12 POSTs · 15,318 in / 0 out',
+    billable: '57,273',
+    recall: '2/2 (100%)',
+    optimal: true,
   },
 ] as const;
 
@@ -444,6 +519,112 @@ function BaselineReceiptsPanel() {
   );
 }
 
+function DecisionGemmaFactoryPanel() {
+  return (
+    <section
+      id="decision-gemma-comparator"
+      className="flex flex-col gap-5 rounded-2xl border bg-fd-card p-6"
+      aria-labelledby="decision-gemma-heading"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <div className="flex flex-col gap-1.5">
+          <h3
+            id="decision-gemma-heading"
+            className="font-mono text-xs font-medium tracking-[0.08em] text-(--color-caption) uppercase"
+          >
+            v2.0 Decision Gemma (<InlineCode>gemini-decision-1</InlineCode>) 8-arm comparator &amp; factory pillars
+          </h3>
+          <p className="max-w-[72ch] text-xs leading-relaxed text-fd-muted-foreground">
+            Evaluated on a 6-ticket workload with 2 planted critical hazards (auth bypass + surviving AST mutant):{' '}
+            <InlineCode>mockAgy</InlineCode> meters System-2 turns deterministically while{' '}
+            <InlineCode>DecisionEngine</InlineCode> serializes real <InlineCode>/v1beta/decisions</InlineCode> shared-
+            <InlineCode>input</InlineCode> + mixed-primitive <InlineCode>batch()</InlineCode> envelopes (
+            <InlineCode>-86.65%</InlineCode> billable tokens vs. <InlineCode>preV2Agb</InlineCode>,{' '}
+            <InlineCode>-59.52%</InlineCode> System-1 wire tokens vs. per-item System-1, <InlineCode>-19</InlineCode>{' '}
+            <InlineCode>agy</InlineCode> pool requests and <InlineCode>0</InlineCode> output tokens vs.{' '}
+            <InlineCode>agbFlashJsonGate</InlineCode>).
+          </p>
+        </div>
+        <Link
+          href="/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator"
+          className="font-mono text-xs font-medium text-(--color-link) hover:underline"
+        >
+          8-arm charts &amp; wire receipts →
+        </Link>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border bg-fd-background">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b bg-fd-muted/60 font-mono text-[0.6875rem] font-medium tracking-[0.06em] text-(--color-caption) uppercase">
+              <th scope="col" className="px-3.5 py-2.5">
+                Comparator arm
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                System-2 &amp; gate slots
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                System-1 wire telemetry
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Billable tokens
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Recall
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y font-mono text-xs">
+            {DECISION_GEMMA_ARMS.map((row) => (
+              <tr key={row.arm} className="align-top">
+                <td className="px-3.5 py-2.5 font-sans">
+                  <div className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-fd-foreground">
+                    <span
+                      aria-hidden="true"
+                      className={`size-1.5 rounded-full ${row.optimal ? 'bg-(--color-go)' : 'bg-fd-border'}`}
+                    />
+                    {row.arm}
+                  </div>
+                  <div className="mt-0.5 text-[0.6875rem] text-(--color-caption)">{row.role}</div>
+                </td>
+                <td className="px-3.5 py-2.5 text-fd-muted-foreground">{row.poolReqs}</td>
+                <td className="px-3.5 py-2.5 text-fd-muted-foreground">{row.wire}</td>
+                <td
+                  className={`px-3.5 py-2.5 ${row.optimal ? 'font-medium text-fd-foreground' : 'text-fd-muted-foreground'}`}
+                >
+                  {row.billable}
+                </td>
+                <td
+                  className={`px-3.5 py-2.5 ${row.optimal ? 'font-medium text-fd-foreground' : 'text-fd-muted-foreground'}`}
+                >
+                  {row.recall}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-fd-muted/50 px-4 py-2.5 text-xs text-fd-muted-foreground">
+        <span>
+          <strong className="font-medium text-fd-foreground">v2.0 Software Factory live pillars:</strong>{' '}
+          <InlineCode>97.2%</InlineCode> 5-lens KV-cache shared prefix, <InlineCode>0</InlineCode> LLM-token{' '}
+          <InlineCode>gate.autofix</InlineCode> Strike-0 repair, sealed <InlineCode>agb holdout</InlineCode>{' '}
+          anti-reward-hacking (<InlineCode>0</InlineCode> leaked paths), warm <InlineCode>AcpReviewPool</InlineCode>{' '}
+          daemon reuse, and <InlineCode>24/24</InlineCode> System-1 safety-floor checks across{' '}
+          <InlineCode>34 CI ratchets</InlineCode>.
+        </span>
+        <Link
+          href="/docs/reference/benchmarks#v20-software-factory-live-capability-benchmarks"
+          className="shrink-0 font-mono text-[0.75rem] font-medium text-(--color-link) hover:underline"
+        >
+          Inspect v2.0 factory suite →
+        </Link>
+      </div>
+    </section>
+  );
+}
+
 function BenchmarksSection() {
   return (
     <section aria-labelledby="benchmarks" className="border-b bg-fd-background">
@@ -517,6 +698,8 @@ function BenchmarksSection() {
         </div>
 
         <BaselineReceiptsPanel />
+
+        <DecisionGemmaFactoryPanel />
 
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="flex flex-col justify-between gap-6 rounded-2xl border bg-fd-card p-6">
@@ -631,6 +814,9 @@ function BenchmarksSection() {
             <code className="rounded border bg-fd-muted px-2 py-0.5 font-mono text-fd-foreground">npm run eval</code>
             <code className="rounded border bg-fd-muted px-2 py-0.5 font-mono text-fd-foreground">
               node evals/runner.mjs --json
+            </code>
+            <code className="rounded border bg-fd-muted px-2 py-0.5 font-mono text-fd-foreground">
+              npm run eval:decisions -- --dry-run
             </code>
           </div>
           <div className="flex flex-wrap items-center gap-4 font-medium">

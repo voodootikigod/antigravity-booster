@@ -51,6 +51,8 @@ Reproducible offline via `node --test test/token-efficiency-v2.test.mjs` (`100%`
 | **Tier 1: + CodeGraph** (`.codegraph/`) | `10` (`-65.5%`) | `12` | `14,177` | **`-89.4%`** |
 | **Tier 2: + Gemini Decisions API** (`GEMINI_API_KEY`) | `6` (`-79.3%`) | `7` | `9,677` | **`-92.8%`** |
 
+In the [8-arm Decision Gemma (`gemini-decision-1`) comparator](/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator) (`6` tickets with `2` planted hazards), `agbDecisionGemma` reaches **`57,273` billable tokens at `100%` recall** (`-86.65%` vs. `preV2Agb`, `-10.20%` tokens and `-19` `agy` pool requests vs. a generative Flash-tier `--json-schema` gate `agbFlashJsonGate` with `0` System-1 output tokens, and `-59.52%` System-1 wire input tokens vs. per-item System-1 via shared `input` + single-POST mixed `batch()`). Paired with the [`v2.0` Software Factory live suite](/docs/reference/benchmarks#v20-software-factory-live-capability-benchmarks) (`97.2%` 5-lens KV-cache shared prefix, `0`-token `gate.autofix` Strike-0 repair, and sealed `agb holdout` anti-reward-hacking), all **`34` CI regression ratchets** in `evals/baseline.json` run offline on every `npm run eval`.
+
 See [Benchmarks & Statistical Evals](/docs/reference/benchmarks#baseline-models-controlled-variables-and-evidence-receipts) for the baseline model specification, raw CLI probe receipts, hypothesis tests, Pareto frontier charts, and 80/20 root-cause breakdowns.
 
 ## How these docs are organized

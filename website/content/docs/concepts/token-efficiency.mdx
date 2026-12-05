@@ -59,7 +59,7 @@ export GEMINI_API_KEY="AIza..."
 agb doctor .
 ```
 
-The Gemini Decisions driver transmits the diff **once** in the shared `input` field and evaluates all lens/AC/charge questions in a single forward pass with `0` output tokens.
+The Gemini Decisions driver transmits the diff **once** in the shared `input` field and evaluates mixed `noul`, `choice`, and `score` questions in a single `POST /v1beta/decisions` forward pass via `DecisionEngine.prototype.batch()` (`AGB_DECISION_BATCH=0` disables mixed-primitive batching if an upstream proxy requires single-primitive calls) with `0` output tokens.
 
 Alternative providers (`jev` via `TYPESAFE_API_KEY`, or self-hosted `kev` via `AGB_KEV_BASE_URL`) remain supported via explicit `AGB_DECISION_PROVIDER` or `agb init --decision-provider <gemini-decisions|jev|kev>`. Disable System-1 gating completely with `AGB_DECISION_ENGINE=0` or `"accelerators": { "decision": { "enabled": false } }` in `.adlc/config.json`.
 
@@ -73,6 +73,55 @@ Reproducible offline via `node --test test/token-efficiency-v2.test.mjs` (`evals
 | Tier 0 (Zero-Dep Core) | 10 (-65.5%) | 12 | 16,171 | **-88.0%** | 100% |
 | Tier 1 (+ CodeGraph) | 10 (-65.5%) | 12 | 14,177 | **-89.4%** | 100% |
 | Tier 2 (+ Decision Engine) | 6 (-79.3%) | 7 | 9,677 | **-92.8%** | 100% |
+
+## 8-arm Decision Gemma (`gemini-decision-1`) comparator
+
+To isolate the exact contribution of `gemini-decision-1` against both single-model `agy` workflows and alternative gating architectures, [`evals/decision-gemma-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/decision-gemma-bench.mjs) runs an 8-arm comparator across a 6-ticket software factory workload containing `2` planted critical hazards (`1` authentication-bypass defect in `T-AUTH` and `1` surviving AST mutant in `T-HOLLOW`).
+
+**Measurement boundary:** System-2 (`agy`) builder, prosecutor, and review invocations are metered via deterministic `mockAgy` fixtures (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), whereas System-1 wire token counts and HTTP round-trips come from real [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) payload serialization against the `v1beta/decisions` contract:
+
+| Comparator Arm | System-2 `agy` Pool Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Total Billable Tokens | Recall |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `defaultAgy` (builder only) | `6` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
+| `agyBestPractices` (same-model `--json-schema` review) | `12` | `0` | `0` | `0` | `0` | `86,667` | `1 / 2` (`50.0%`) |
+| `preV2Agb` (legacy multi-dry + LLM arbiter) | `65` | `0` | `0` | `0` | `0` | `428,934` | **`2 / 2` (`100.0%`)** |
+| `agbTier0Core` (zero-dependency core) | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
+| `agbTier1Codegraph` (+ `.codegraph/` index) | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
+| `agbFlashJsonGate` (+ generative Flash-tier `--json-schema` gate) | `12` | `19` | `0` | `0` | `1,520` | `63,776` | **`2 / 2` (`100.0%`)** |
+| `agbPerItemSystem1Jev` (+ per-item System-1 without shared `input`) | `12` | `0` | `19` | `37,842` | `0` | `79,797` | **`2 / 2` (`100.0%`)** |
+| **`agbDecisionGemma` (`gemini-decision-1` shared `input` + `batch()`)** | **`12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`2 / 2` (`100.0%`)** |
+
+Why `gemini-decision-1` (`agbDecisionGemma`) outperforms a Flash-tier generative `--json-schema` gate (`agbFlashJsonGate`) and per-item System-1 (`agbPerItemSystem1Jev`):
+
+- **Zero System-1 output tokens (`0` vs. `1,520`):** Generative JSON gates emit structured output tokens on every coldstart, lens-skip, fast-ship, and arbiter check; `gemini-decision-1` scores `noul`, `choice`, and `score` questions in a single forward pass with `0` output tokens (`-10.20%` total billable tokens vs. `agbFlashJsonGate`, `-86.65%` vs. `preV2Agb`).
+- **Zero `agy` CLI pool slots consumed (`-19` `agy` pool requests vs. `agbFlashJsonGate`):** Running gating inside `agy` competes for the `gemini-flash` CLI semaphore (`cap: 8`), whereas `v1beta/decisions` executes over direct HTTPS without occupying builder or specialist-lens worker slots.
+- **Shared-`input` + mixed-primitive `batch()` (`-59.52%` System-1 wire tokens, `-7` HTTP POSTs vs. `agbPerItemSystem1Jev`):** Sending the diff once in `body.input` and packing `choice + score + noul` triage and coldstart questions into one POST cuts System-1 wire tokens from `37,842` to `15,318` and HTTP round-trips from `19` to `12`.
+
+See [8-Arm Decision Gemma and Token-Efficiency Comparator](/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator) for the full comparative charts and ratchet thresholds.
+
+## 24-case 4-recipe wire and safety-floor verification
+
+Every `npm run eval` also executes `24` deterministic wire and fail-closed safety-floor cases (`6` per recipe across `scoreColdstartTickets`, `screenTicketFastShip`, `gateReviewLenses`, and `triageFindingsSystemOne`, `24 / 24` = `100%` pass rate):
+
+- **Wire contract invariants:** Ordered `string[]` `score.criteria` serialization (`2..255` non-empty strings) with continuous `[0, L - 1]` score normalization (`raw / (L - 1)`), malformed `legend` fail-closed rejection, `40`-question chunking, and automatic per-primitive fallback if an upstream endpoint returns HTTP `400` on a mixed batch.
+- **Safety-floor invariants:** Any `< 0.85` confidence score, HTTP `500`, or timeout escalates to System-2; diffs over `24,000` characters (`MAX_DECISION_DIFF_CHARS`) bypass fast-ship and run all review lenses; `hollow-test` survivors and `frontier`-tier tickets never fast-ship; `SHAPE-*` findings are never dropped; `blast_radius` findings always escalate; and API keys are scrubbed from every error string.
+
+## Live calibration probe (`npm run eval:decisions`)
+
+[`evals/probe-decisions.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/probe-decisions.mjs) validates the `v1beta/decisions` wire contract offline or measures live latency and token telemetry against your own `GEMINI_API_KEY`:
+
+```sh
+# Offline CI mode: zero network calls and zero disk writes even if GEMINI_API_KEY is set
+npm run eval:decisions -- --dry-run --json
+
+# Live calibration mode: runs 1, 5, and 20-question noul batches + 4-question mixed batch()
+# and writes a secret-scrubbed receipt to docs/calibration/decisions-<YYYY-MM-DD>.md
+export GEMINI_API_KEY="AIza..."
+npm run eval:decisions
+
+# Optional: run the full offline eval suite plus live gemini-decision-1 probe in one pass
+node evals/runner.mjs --live-decisions
+```
 
 ## Split token telemetry
 

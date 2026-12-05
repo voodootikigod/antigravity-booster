@@ -90,8 +90,19 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
   const websiteRoot = path.join(HERE, '..', '..');
   const homePage = readFileSync(path.join(websiteRoot, 'app', '(home)', 'page.tsx'), 'utf8');
   const docsIndex = readFileSync(path.join(websiteRoot, 'content', 'docs', 'index.mdx'), 'utf8');
+  const tokenEffDoc = readFileSync(
+    path.join(websiteRoot, 'content', 'docs', 'concepts', 'token-efficiency.mdx'),
+    'utf8',
+  );
   const benchmarksDoc = readFileSync(path.join(websiteRoot, 'content', 'docs', 'reference', 'benchmarks.mdx'), 'utf8');
   const baseline = JSON.parse(readFileSync(path.join(websiteRoot, '..', 'evals', 'baseline.json'), 'utf8'));
+
+  assert.equal(Object.keys(baseline.ratchets).length, 34, 'expected 34 CI ratchets in evals/baseline.json');
+  const dgBillable = baseline.referenceMetrics.decisionGemmaTotalBillableTokens.toLocaleString('en-US');
+  const dgInput = baseline.referenceMetrics.decisionGemmaSystem1InputTokens.toLocaleString('en-US');
+  const dgWireSave = `${baseline.referenceMetrics.decisionGemmaSharedInputWireSavingsVsJevPct.toFixed(2)}%`;
+  const dgPreV2Save = `${baseline.referenceMetrics.decisionGemmaTokenReductionVsPreV2Pct.toFixed(2)}%`;
+  const kvPrefixPct = `${baseline.referenceMetrics.v20KvCacheSharedPrefixPct.toFixed(1)}%`;
 
   const recallPct = `${(baseline.referenceMetrics.accProsecutionRecall * 100).toFixed(1)}%`;
   const escapePct = `${(baseline.referenceMetrics.accProsecutionEscapeRate * 100).toFixed(1)}%`;
@@ -115,12 +126,55 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     'docs/calibration',
     'evals/scenarios.mjs',
     'evals/baseline.json',
+    '34 CI ratchets',
+    'gemini-decision-1',
+    'agbFlashJsonGate',
+    dgBillable,
+    dgInput,
+    dgWireSave,
+    dgPreV2Save,
+    kvPrefixPct,
+    'agb holdout',
   ]) {
     assert.ok(homePage.includes(token), `expected website/app/(home)/page.tsx to include "${token}"`);
   }
 
-  for (const token of ['138.5s', '132.0s', '2.08x', recallPct, escapePct, safetyPct, '156/156', '20261030']) {
+  for (const token of [
+    '138.5s',
+    '132.0s',
+    '2.08x',
+    recallPct,
+    escapePct,
+    safetyPct,
+    '156/156',
+    '20261030',
+    'gemini-decision-1',
+    'agbFlashJsonGate',
+    dgBillable,
+    dgWireSave,
+    kvPrefixPct,
+    'agb holdout',
+    '34',
+  ]) {
     assert.ok(docsIndex.includes(token), `expected website/content/docs/index.mdx to include "${token}"`);
+  }
+
+  for (const token of [
+    'gemini-decision-1',
+    'agbFlashJsonGate',
+    'agbPerItemSystem1Jev',
+    'agbDecisionGemma',
+    dgBillable,
+    dgInput,
+    dgWireSave,
+    dgPreV2Save,
+    '24 / 24',
+    'npm run eval:decisions',
+  ]) {
+    assert.ok(
+      tokenEffDoc.includes(token),
+      `expected website/content/docs/concepts/token-efficiency.mdx to include "${token}"`,
+    );
   }
 
   for (const docToken of [
@@ -135,6 +189,16 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     'Baseline Models, Controlled Variables, and Evidence Receipts',
     'Where Do the "500 Defects" and "300 Safety Hazards" Come From?',
     'No external 500-diff SWE-bench-style bug dataset is claimed.',
+    '8-Arm Decision Gemma and Token-Efficiency Comparator',
+    'v2.0 Software Factory Live Capability Benchmarks',
+    'agbFlashJsonGate',
+    dgBillable,
+    dgInput,
+    dgWireSave,
+    dgPreV2Save,
+    kvPrefixPct,
+    'agb holdout',
+    '34',
   ]) {
     assert.ok(benchmarksDoc.includes(docToken), `expected benchmarks.mdx to include "${docToken}"`);
   }
@@ -152,6 +216,7 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
   for (const [label, source] of [
     ['page.tsx', homePage],
     ['index.mdx', docsIndex],
+    ['token-efficiency.mdx', tokenEffDoc],
   ]) {
     for (const m of source.matchAll(/\/docs\/reference\/benchmarks#([a-z0-9-]+)/g)) {
       assert.ok(benchmarkHeadingSlugs.has(m[1]), `${label} links to missing benchmarks.mdx heading anchor #${m[1]}`);

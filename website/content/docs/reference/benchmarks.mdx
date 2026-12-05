@@ -11,7 +11,7 @@ This page presents the reproducible statistical evaluation suite ([`evals/`](htt
 
 ## Experimental Methodology & Calibration Provenance
 
-All four core statistical scenarios execute *N* = 100 paired Monte Carlo trials (`1,600` ticket dispatches in `perf-16-ticket-scale`, `500` modeled defect draws = `100` trials × `5` defect classes plus `500` negative-control draws in `acc-cross-model-prosecution`, and `300` modeled hazard draws = `100` trials × `3` hazard classes in `acc-mechanical-safety-gates`), complemented by `13` live production-module benchmarks over committed payload corpora.
+All four core statistical scenarios execute *N* = 100 paired Monte Carlo trials (`1,600` ticket dispatches in `perf-16-ticket-scale`, `500` modeled defect draws = `100` trials × `5` defect classes plus `500` negative-control draws in `acc-cross-model-prosecution`, and `300` modeled hazard draws = `100` trials × `3` hazard classes in `acc-mechanical-safety-gates`), complemented by `17` live production-module benchmarks over committed payload corpora and `34` CI regression ratchets in [`evals/baseline.json`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/baseline.json).
 
 Rather than relying on ungrounded synthetic assumptions, the simulation constants (`CALIBRATION_ANCHORS` in [`evals/scenarios.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/scenarios.mjs)) are derived from live empirical measurements captured against the `agy` CLI in [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md), [`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md), and `agy -p /quota` telemetry ([`lib/pools.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/pools.mjs)):
 
@@ -32,9 +32,9 @@ To keep the evidence completely transparent, `evals/` documents its exact per-ar
 
 | Evidence Layer | What It Runs | Source Artifacts & Receipts | Reproducibility Command |
 | :--- | :--- | :--- | :--- |
-| **Layer 1: Live Empirical CLI Probes** | Real `agy --print` network requests measuring per-model round-trip latency, single-pool concurrency collapse (`width = 2..16`), cross-pool independence (`4x Gemini + 4x Claude`), and cross-family prosecution catches. | [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md)<br/>[`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md) | `agb probe 2,4,8 "<model>"` |
+| **Layer 1: Live Empirical CLI & API Probes** | Real `agy --print` network requests measuring per-model round-trip latency, single-pool concurrency collapse (`width = 2..16`), cross-pool independence (`4x Gemini + 4x Claude`), cross-family prosecution catches, and optional live `gemini-decision-1` `/v1beta/decisions` batch probes. | [`docs/calibration/probes-2026-06-11.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-06-11.md)<br/>[`docs/calibration/probes-2026-07-14.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/calibration/probes-2026-07-14.md)<br/>[`evals/probe-decisions.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/probe-decisions.mjs) | `agb probe 2,4,8 "<model>"`<br/>`npm run eval:decisions` |
 | **Layer 2: Paired Monte Carlo Workload Models** | Deterministic *N* = 100 paired simulations (`perf-8-ticket-dag`, `perf-16-ticket-scale`, `acc-cross-model-prosecution`, `acc-mechanical-safety-gates`, `perf-orchestrator-frontier-resilience`) parameterized by `CALIBRATION_ANCHORS`. | [`evals/scenarios.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/scenarios.mjs)<br/>[`evals/stats.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/stats.mjs)<br/>[`docs/benchmarks/marketplace-eval-report.md`](https://github.com/voodootikigod/antigravity-booster/blob/main/docs/benchmarks/marketplace-eval-report.md) | `npm run eval` (seed `20261030`) |
-| **Layer 3: Live Production-Module Harness Benchmarks** | `13` in-process and hermetic subprocess benchmarks executing real `agb` code: `0.32ms` p50 `PreToolUse` evaluation, `120`-case policy fuzzer, `60`-tool zero-`ask` matrix, live `runPlan()` DAG & strike recovery, and paired `v2.0` token-efficiency A/B runs, gated by `26` CI ratchets. | [`evals/live-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/live-bench.mjs)<br/>[`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs)<br/>[`evals/v13-enhancements-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v13-enhancements-bench.mjs)<br/>[`evals/baseline.json`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/baseline.json) | `node evals/runner.mjs --json`<br/>`node --test test/token-efficiency-v2.test.mjs` |
+| **Layer 3: Live Production-Module Harness Benchmarks** | `17` in-process and hermetic subprocess benchmarks executing real `agb` code: `0.32ms` p50 `PreToolUse` evaluation, `120`-case policy fuzzer, `60`-tool zero-`ask` matrix, live `runPlan()` DAG & strike recovery, `8`-arm `gemini-decision-1` wire comparator + `24`-case safety-floor suite, and `4`-pillar `v2.0` Software Factory suite, gated by `34` CI ratchets. | [`evals/live-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/live-bench.mjs)<br/>[`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs)<br/>[`evals/decision-gemma-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/decision-gemma-bench.mjs)<br/>[`evals/v20-factory-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v20-factory-bench.mjs)<br/>[`evals/baseline.json`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/baseline.json) | `node evals/runner.mjs --json`<br/>`node --test test/decision-gemma-eval.test.mjs test/v20-factory-eval.test.mjs` |
 
 #### 2. Per-Arm Baseline Model & Routing Specification
 
@@ -83,6 +83,8 @@ For **concrete, inspectable attack payloads, DAG fixtures, and planted-bug diffs
 | **`agy 1.5.9` Tool Surface & `exit-0` Outcome Corpus** | `142` (`60` tools + `64` policy + `18` outcomes) | `60`-tool zero-`ask` matrix + `64` policy vectors (`36` attack + `28` benign: `sed_file` `/e`/`/w`, `notebook_execution`, REPL smuggling, Go `fold.go` shadow keys, `PASSWD_HOME` spoofing) + `18` `classifyAgyOutcome()` envelopes (`100%` pass) | [`evals/v13-enhancements-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v13-enhancements-bench.mjs) |
 | **Plan Compiler & `package.json` Gate-Tamper Corpus** | `30` (`10` overlap + `10` serial + `10` tamper) | Concurrent glob collisions, transitive DAG serialization, and `pretest`/`postinstall`/`adlcBin` tampering against `validatePlan()` & `forecastOverlaps()` (`100%` pass) | [`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs) |
 | **Planted-Defect & Surviving-Mutant Repo Fixture** | `3` tickets × `4` tiers | Hermetic repo fixture with `T-HOLLOW` (surviving mutant), `T-LEAF` (4 decoy caller comments), and `T-DEFECT` (planted auth bypass in `lib/auth.mjs`) through `preflight`, `prosecute`, & `reviewFleet` (`100%` recall) | [`evals/subsystem-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/subsystem-bench.mjs) |
+| **`8`-Arm Decision Gemma Comparator & `24`-Case Wire Suite** | `8` arms + `24` recipe cases | `6`-ticket workload (`T-AUTH` auth bypass + `T-HOLLOW` surviving mutant) across `8` comparator arms plus `24` `v1beta/decisions` wire & fail-closed safety-floor cases (`100%` pass) | [`evals/decision-gemma-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/decision-gemma-bench.mjs) |
+| **`v2.0` Software Factory `4`-Pillar Live Suite** | `4` capability pillars | `97.2%` 5-lens KV-cache shared prefix + `CodeGraph` impacted-test slice, `0`-token `gate.autofix` + rollback/SHA-256 guards, sealed `agb holdout` anti-reward-hacking, warm `AcpReviewPool` + `FactoryLedger` split (`100%` pass) | [`evals/v20-factory-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v20-factory-bench.mjs) |
 
 ### The Three Comparison Arms
 
@@ -398,3 +400,64 @@ Reproducible offline via `node --test test/token-efficiency-v2.test.mjs` (`runTo
 />
 
 See [Token efficiency](/docs/concepts/token-efficiency) for the full three-tier design, fail-closed guarantees, and opt-in/out controls.
+
+---
+
+## 8-Arm Decision Gemma and Token-Efficiency Comparator
+
+Reproducible offline via `node --test test/decision-gemma-eval.test.mjs` (`runDecisionGemmaComparatorBenchmark()` and `runDecisionGemmaRecipeCalibrationBenchmark()` in [`evals/decision-gemma-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/decision-gemma-bench.mjs)). Evaluates a canonical `6`-ticket software factory workload containing `2` planted critical hazards (`1` authentication-bypass defect in `T-AUTH` and `1` surviving AST mutant in `T-HOLLOW`) across `8` comparator arms.
+
+To keep evidence boundaries explicit, the benchmark separates three distinct measurement layers:
+
+1. **Hermetic `mockAgy` System-2 metering:** System-2 builder, prosecutor, and multi-lens review calls execute against a deterministic local `mockAgy` harness (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), keeping System-2 token counts and recall (`2 / 2` = `100%` on all `agb` arms) reproducible offline without network variance.
+2. **Real `DecisionEngine` System-1 wire serialization:** Every System-1 payload runs through production [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) against a strict `POST https://generativelanguage.googleapis.com/v1beta/decisions` wire validator (`x-goog-api-key`, shared `body.input`, single-POST mixed `choice + score + noul` `batch()`, `string[]` `score.criteria`, `40`-question chunking, and `0` output tokens).
+3. **External API pricing and latency priors (`calibrationPriors`):** Reference Gemini Decisions API pricing (`$0.10 / 1M` input tokens, `$0.00` output tokens) and live network latency priors (`131ms..223ms`) are reported as external calibration metadata rather than hardcoded into CI pass/fail gates; live latency on your own key can be captured at any time via `npm run eval:decisions` ([`evals/probe-decisions.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/probe-decisions.mjs)).
+
+| Comparator Arm | System-2 `agy` Pool Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Total Billable Tokens | Planted Hazards Caught |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. `defaultAgy` (Builder Only)** | `6` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
+| **2. `agyBestPractices` (Same-Model `--json-schema` Review)** | `12` | `0` | `0` | `0` | `0` | `86,667` | `1 / 2` (`50.0%`) |
+| **3. `preV2Agb` (Legacy Multi-Dry + LLM Arbiter)** | `65` | `0` | `0` | `0` | `0` | `428,934` | **`2 / 2` (`100.0%`)** |
+| **4. `agbTier0Core` (Zero-Dependency Core)** | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
+| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius Slicing)** | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
+| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | `12` | `19` | `0` | `0` | `1,520` | `63,776` | **`2 / 2` (`100.0%`)** |
+| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | `12` | `0` | `19` | `37,842` | `0` | `79,797` | **`2 / 2` (`100.0%`)** |
+| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + `batch()`)** | **`12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`2 / 2` (`100.0%`)** |
+
+<Mermaid
+  chart={`xychart-beta
+    title "8-Arm Decision Gemma Comparator: Total Billable Tokens (k, Bars) vs. Hazard Recall % (Line)"
+    x-axis ["defaultAgy", "agyBestPrac", "preV2Agb", "agbTier0", "agbTier1", "FlashJsonGate", "PerItemJev", "DecisionGemma"]
+    y-axis "Billable Tokens (k) / Recall (%)" 0 --> 440
+    bar [43.3, 86.7, 428.9, 90.2, 90.2, 63.8, 79.8, 57.3]
+    line [0, 50, 100, 100, 100, 100, 100, 100]`}
+/>
+
+Key structural takeaways from the 8-arm ladder and its `24`-case wire & safety-floor verification suite (`24 / 24` = `100%` across `scoreColdstartTickets`, `screenTicketFastShip`, `gateReviewLenses`, and `triageFindingsSystemOne`):
+
+- **`-86.65%` billable tokens vs. `preV2Agb` (`428,934` to `57,273`) and `-36.48%` vs. `agbTier1Codegraph` (`90,166` to `57,273`):** System-1 coldstart screening, lens gating, fast-ship screening, and typed arbiter triage cut System-2 `agy` pool requests from `34` down to `12` (`-22` pool requests) without sacrificing `2 / 2` (`100%`) hazard recall.
+- **`-10.20%` billable tokens, `0` System-1 output tokens, and `-19` `agy` pool requests vs. `agbFlashJsonGate`:** A generative Flash-tier `--json-schema` gate emits `1,520` output tokens and occupies `19` `gemini-flash` CLI pool slots, whereas `gemini-decision-1` scores `noul`, `choice`, and `score` heads with `0` output tokens over `/v1beta/decisions`.
+- **`-59.52%` System-1 wire input tokens and `-7` HTTP POSTs vs. `agbPerItemSystem1Jev` (`37,842` to `15,318` tokens; `19` to `12` POSTs):** Shared `body.input` amortization plus single-POST mixed-primitive `DecisionEngine.prototype.batch()` eliminates repeating the diff across per-question requests while preserving automatic per-primitive fallback on HTTP `400`, `< 0.85` confidence escalation, `> 24,000`-char diff guards, and API key redaction.
+
+---
+
+## v2.0 Software Factory Live Capability Benchmarks
+
+Reproducible offline via `node --test test/v20-factory-eval.test.mjs` (`runLiveV20FactoryBenchmark()` in [`evals/v20-factory-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/v20-factory-bench.mjs)). Exercises four production `v2.0` Software Factory subsystems directly against hermetic git repositories, `PreToolUse` policy hooks, and `agy acp` / `FactoryLedger` harnesses:
+
+| `v2.0` Software Factory Pillar | Production Modules Exercised | Measured Telemetry & Verified Invariants | Status |
+| :--- | :--- | :--- | :---: |
+| **1. KV-Cache Prefix Alignment & `CodeGraph` Test Slicing** | `lib/review.mjs`, `lib/codegraph.mjs` | **`97.2%`** byte-identical shared prompt prefix across all `5` adversarial review lenses (vs. `0.0%` when an unaligned nonce precedes the shared diff/context); `deriveImpactedTests()` narrows Strike-0 execution to **`1 / 5` (`20.0%`)** impacted test files (`80.0%` skipped before full merge gate). | **`PASS`** |
+| **2. Zero-Token `gate.autofix` Blueprints & Rollback** | `lib/gates.mjs`, `lib/plan.mjs` | Deterministic Strike-0 formatting/lint drift repaired in **`0` LLM tokens** before spending Strike-1 builder quota; out-of-scope autofix edits automatically rolled back via `git checkout`; SHA-256 tampered autofix scripts rejected pre-execution. | **`PASS`** |
+| **3. Sealed Holdout (`agb holdout`) Anti-Reward-Hacking** | `lib/holdout.mjs`, `hooks/policy/evaluate.mjs` | `PreToolUse` blocks builder reads of `.adlc/holdouts/` (`100%` blocked); a reward-hacking builder that hardcodes visible unit tests is blocked by sealed holdout specs with **`0`** holdout paths leaked in sanitized symptoms; a genuine implementation passes cleanly. | **`PASS`** |
+| **4. Warm `AcpReviewPool`, Zero-Claude Fallback & `FactoryLedger`** | `lib/acp-pool.mjs`, `lib/models.mjs`, `lib/pools.mjs`, `lib/factory-ledger.mjs` | Single persistent `agy acp` daemon PID reused across `5` review lens prompts (`80.0%` fewer daemon spawns, clean fallback when `AGB_ACP_POOL=0`); `0%` Claude quota routes prosecution to a distinct same-family variant; `estimatePlanQuotaRunway()` flags wave-2 bottleneck exhaustion; `FactoryLedger` records exact `Build` / `Prosecute` / `Review` splits. | **`PASS`** |
+
+<Mermaid
+  chart={`xychart-beta
+    title "v2.0 Software Factory Live Capability Telemetry (%, Higher Is Better)"
+    x-axis ["5-Lens KV Prefix Share", "Strike-0 Non-Impacted Skipped", "Holdout Anti-Gaming Block", "Warm ACP Spawn Reduction"]
+    y-axis "Measured Efficiency / Enforcement (%)" 0 --> 100
+    bar [97.2, 80.0, 100.0, 80.0]`}
+/>
+
+All `34` deterministic regression ratchets across the Monte Carlo workload suite, `PreToolUse` policy corpora, Decision Gemma `8`-arm comparator (`minDecisionGemmaRecall: 1.0`, `maxDecisionGemmaSystem1OutputTokens: 0`, `minDecisionGemmaSharedInputWireSavingsVsJevPct: 50.0`, `minDecisionGemmaRecipePassRate: 1.0`), and `v2.0` Software Factory pillars (`minV20KvCacheSharedPrefixPct: 80.0`, `minV20SealedHoldoutAntiGamingPass: true`, `minV20FactoryAllPillarsPass: true`) are locked in [`evals/baseline.json`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/baseline.json) and enforced on every `npm test` and `npm run eval`.
