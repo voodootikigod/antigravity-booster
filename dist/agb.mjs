@@ -9293,7 +9293,7 @@ async function checkAgyBinary({ env = process.env, home = env.HOME || homedir6()
         level: "fail",
         version: versionStr,
         detail: `${rawOut} (required >= v${MIN_AGY_VERSION})`,
-        fix: "Upgrade agy to >= 1.5.17 (recommended >= 1.5.20) for Antigravity Booster 2.0 native guardrails, PreToolUse force_ask, and Orchestrator support."
+        fix: "Upgrade agy to >= 1.5.22 (recommended >= 1.5.25; run `agy update`) for native agy usage --json quota probes, Antigravity Booster 2.0 guardrails, PreToolUse force_ask, and Orchestrator support."
       };
     }
     let v = rawOut;
@@ -9304,7 +9304,7 @@ async function checkAgyBinary({ env = process.env, home = env.HOME || homedir6()
         level: "warn",
         version: versionStr,
         detail: `${v} (recommended >= v${RECOMMENDED_AGY_VERSION})`,
-        fix: `Upgrade agy to >= ${RECOMMENDED_AGY_VERSION} (run \`agy update\`) for ACP trajectory isolation, --conversation fail-fast, and subagent wakeup fixes.`
+        fix: `Upgrade agy to >= ${RECOMMENDED_AGY_VERSION} (run \`agy update\`) for --mode auto force_ask enforcement, headless -p no-auto-resume, and 5h-limit fast-fail.`
       };
     }
     return { name: "agy CLI", level: "pass", version: versionStr, detail: v, fix: null };
@@ -11074,8 +11074,8 @@ var init_doctor2 = __esm({
     init_decision_engine();
     execFileAsync2 = promisify2(execFile3);
     MIN_NODE_VERSION = "22.19.0";
-    MIN_AGY_VERSION = "1.5.17";
-    RECOMMENDED_AGY_VERSION = "1.5.20";
+    MIN_AGY_VERSION = "1.5.22";
+    RECOMMENDED_AGY_VERSION = "1.5.25";
     PLUGIN_FIX = {
       "not-installed": "Run `agb bootstrap` to install the bundled plugin.",
       "corrupt-manifest": "Run `agb bootstrap --force-reinstall`.",
@@ -11160,11 +11160,11 @@ You are an ADLC specification auditor. Verify that every ticket declares disjoin
             version: 1,
             id: "agb-quota-resume",
             name: "AGB Quota Reset Fleet Resume",
-            description: "Checks 4-window pool quota status and resumes paused ADLC fleet runs when capacity replenishes.",
+            description: "Checks live pool quota via agy usage --json and resumes quota-paused ADLC fleet runs once remaining_fraction >= 0.10.",
             schedule: "*/30 * * * *",
             timezone: "UTC",
             commandExecutionPolicy: "sandbox",
-            prompt: "Run `~/.local/bin/agb status .` and inspect whether an interrupted ADLC run is waiting on quota replenishment. If pool capacity is available, resume cleanly with `~/.local/bin/agb run plan.json --resume` and summarize merged vs remaining tickets."
+            prompt: 'Run `agb status .` (or `~/.local/bin/agb status .` when `~/.local/bin` is not on PATH) and inspect `.booster/run.json`: proceed ONLY when `.booster/run.json` exists with `done === false`, shows a quota-paused state (`pools.quota.paused === true` or a ticket in `tickets` has `phase === "paused"` with `quota` in `reason` or `detail`), and `updatedAt` is at least 60 seconds old so upstream quota deductions have settled (otherwise stop as a no-op). Next run `agy usage --json` (never `agy -p /quota`) and verify exit `0`, `status === "SUCCESS"`, and at least one group in `command.data.groups[]` with finite `remaining_fraction >= 0.10` on both `window === "5h"` and `window === "weekly"` buckets (if the probe fails or capacity is still `< 0.10`, stop fail-closed without resuming). Resolve `plan.json` (or `.booster/plan.json` if `plan.json` is absent) and invoke `agb run <plan-file> --resume` (treating lock contention from an already-running coordinator as a clean no-op), then summarize merged vs remaining tickets.'
           },
           null,
           2
@@ -12617,9 +12617,10 @@ async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TI
     if (process.platform === "win32") {
       probeEnv.USERPROFILE = staged.agbHome;
     }
-    const { stdout: stdout2 } = await execFileP(resolvedAgyBin, ["-p", "/quota", "--output-format", "json"], {
+    const { stdout: stdout2 } = await execFileP(resolvedAgyBin, ["usage", "--json"], {
       encoding: "utf8",
       timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
       env: probeEnv,
       stdio: ["ignore", "pipe", "ignore"]
     });
@@ -39870,11 +39871,15 @@ Operator rescue guidance: ${decision.guidance}` : "";
                 status.strike(t.id, { model, error: strikeError, strikes });
                 throw new Error(strikeError);
               }
+              let refreshedPostDispatch = false;
               if (build.rateLimited === true) {
                 status.updateModelStats(model, { rateLimited: true, disabledModels: breakerDemotedModels });
-                try {
-                  await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
-                } catch {
+                if (pools) {
+                  refreshedPostDispatch = true;
+                  try {
+                    await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
+                  } catch {
+                  }
                 }
                 if (strikes < 2 && rateLimitRerouteStrike !== strikes) {
                   const alt = pickAlternateModel(t, model, { crossPool: true });
@@ -39893,9 +39898,11 @@ Operator rescue guidance: ${decision.guidance}` : "";
                 }
               }
               if (pools) {
-                try {
-                  await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
-                } catch {
+                if (!refreshedPostDispatch) {
+                  try {
+                    await pools.refreshQuota(process.env.AGB_AGY_BIN || resolveAgyBinary() || "agy");
+                  } catch {
+                  }
                 }
                 const currentPool = poolOf(model);
                 const currentUpstream = upstreamPoolOf(model);
