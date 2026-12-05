@@ -7,7 +7,19 @@ import os from 'node:os';
 import { forceRemoveTree } from '../lib/worktrees.mjs';
 import { checkKernelContainment } from '../lib/doctor.mjs';
 
-delete process.env.AGB_ALLOW_DIRTY;
+for (const k of [
+  'AGB_ALLOW_DIRTY',
+  'AGB_WORKER_TICKET',
+  'AGB_WORKER_MODE',
+  'AGB_WORKER_BUILD_CMD',
+  'AGB_WORKTREE_ROOT',
+  'ADLC_TICKET',
+  'ADLC_P4_ENFORCEMENT',
+  'AGY_WORKSPACE',
+  'ANTIGRAVITY_WORKSPACE',
+]) {
+  delete process.env[k];
+}
 let outerBwrapNpmCache = null;
 if (process.platform === 'linux') {
   const outerContainment = checkKernelContainment('linux', { env: process.env });
