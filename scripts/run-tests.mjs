@@ -7,6 +7,7 @@ import os from 'node:os';
 import { forceRemoveTree } from '../lib/worktrees.mjs';
 import { checkKernelContainment } from '../lib/doctor.mjs';
 
+delete process.env.AGB_ALLOW_DIRTY;
 if (process.platform === 'linux' && process.env.AGB_SANDBOX_GATES === undefined) {
   const outerContainment = checkKernelContainment('linux', { env: process.env });
   if (!outerContainment.supported && outerContainment.kind === 'bwrap_unusable') {
