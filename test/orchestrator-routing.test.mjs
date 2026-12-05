@@ -305,19 +305,19 @@ test('scheduler: !gates.ok 4x increments resolvedTickets ONLY (0 builderFaultTic
       rmSync(stateCarbon, { recursive: true, force: true });
     }
 
-    // agy below the 1.5.17 floor is rejected at startup.
+    // agy below the 1.5.22 floor is rejected at startup.
     const repoOld = makeRepo();
     const stateOld = mkdtempSync(join(tmpdir(), 'agb-orch-old-'));
     try {
       await assert.rejects(
-        withEnv({ FAKE_AGY_VERSION: '1.5.16', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateOld }, () =>
+        withEnv({ FAKE_AGY_VERSION: '1.5.21', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateOld }, () =>
           runPlan({
             repo: repoOld,
             gate: { test: 'true' },
             tickets: [{ id: 'T1', title: 'T1', body: 'x', scope: ['T1.txt'], tier: 'frontier', pool_hint: 'gemini' }],
           }, { log: () => {} }),
         ),
-        /required >= v1\.5\.17/,
+        /required >= v1\.5\.22/,
       );
     } finally {
       rmSync(repoOld, { recursive: true, force: true });
@@ -328,11 +328,11 @@ test('scheduler: !gates.ok 4x increments resolvedTickets ONLY (0 builderFaultTic
     const stateAdv = mkdtempSync(join(tmpdir(), 'agb-orch-adv-'));
     try {
       execFileSync('git', ['reset', '--hard', 'HEAD~2'], { cwd: repoBreaker });
-      await withEnv({ FAKE_AGY_VERSION: '1.5.18', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateAdv }, () =>
+      await withEnv({ FAKE_AGY_VERSION: '1.5.23', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateAdv }, () =>
         runPlan({ repo: repoBreaker, gate: { test: 'true' }, tickets: planTickets }, { log: () => {} }),
       );
       const rjAdv = JSON.parse(readFileSync(join(repoBreaker, '.booster', 'run.json'), 'utf8'));
-      assert.equal(rjAdv.statsContext.agyVersion, '1.5.18');
+      assert.equal(rjAdv.statsContext.agyVersion, '1.5.23');
       assert.deepEqual(rjAdv.disabledModels, []);
       assert.equal(rjAdv.modelStats['gemini-pro-orchestrator-neon'].resolvedTickets, 2);
     } finally {
@@ -447,7 +447,7 @@ test('60-tool completeness canary against test/fixtures/agy-1.5.9-init-tools.jso
   }
 });
 
-test('live agy version floor benchmarks pass (1.5.17 floor, version gate)', LINUX_ONLY, async () => {
+test('live agy version floor benchmarks pass (1.5.22 floor, version gate)', LINUX_ONLY, async () => {
   const { runLiveAgy159PrintAndSandboxBenchmark, runLiveOrchestratorSchedulerBenchmark } = await import('../evals/v13-enhancements-bench.mjs');
   assert.equal((await runLiveAgy159PrintAndSandboxBenchmark()).checks.planSchemaAndVersionConstantsOk, true);
   const orchBench = await runLiveOrchestratorSchedulerBenchmark();

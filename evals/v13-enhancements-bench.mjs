@@ -1209,8 +1209,8 @@ export async function runLiveAgy159PrintAndSandboxBenchmark() {
     validPlanBool.length === 0,
     invalidPlanBool.some((e) => /disableOrchestrator/.test(e)),
     BRAIN_PLAN_SCHEMA?.properties?.disableOrchestrator?.type === 'boolean',
-    MIN_AGY_VERSION === '1.5.17',
-    RECOMMENDED_AGY_VERSION === '1.5.20',
+    MIN_AGY_VERSION === '1.5.22',
+    RECOMMENDED_AGY_VERSION === '1.5.25',
     ALL_AGY_ERROR_KINDS.length === 18,
     FAILURE_FINISHED_REASONS.size === 9,
   ].every(Boolean);
@@ -1364,7 +1364,7 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
     JSON.stringify(tierCandidates('frontier', 'auto')) === JSON.stringify([...TIER_CANDIDATES.frontier]),
   ].every(Boolean);
 
-  // Check 3: agy below the 1.5.17 floor is rejected at startup before any builder is spawned
+  // Check 3: agy below the 1.5.22 floor is rejected at startup before any builder is spawned
   const repoOld = makeEvalGitRepo();
   const stateOld = realpathSync(mkdtempSync(join(tmpdir(), 'agb-v13-st-old-')));
   let belowFloorRejectedOk = false;
@@ -1385,11 +1385,11 @@ export async function runLiveOrchestratorSchedulerBenchmark() {
       ],
     });
     const rejectedMsg = await withIsolatedSchedulerEnv(
-      { FAKE_AGY_VERSION: '1.5.16', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateOld },
+      { FAKE_AGY_VERSION: '1.5.21', FAKE_BUILDER_MODE: 'good', FAKE_STATE_DIR: stateOld },
       () => runPlan(t1Plan(), { log: () => {} }),
     ).then(() => '', (err) => String(err?.message ?? err));
     belowFloorRejectedOk = [
-      /required >= v1\.5\.17/.test(rejectedMsg),
+      /required >= v1\.5\.22/.test(rejectedMsg),
       JSON.stringify(extractBuilderModels(stateOld)) === JSON.stringify([]),
     ].every(Boolean);
   } finally {
