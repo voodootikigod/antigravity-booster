@@ -14,8 +14,14 @@ import { checkFlailDetector } from '../lib/scheduler.mjs';
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 function withFakeAdlc(scriptBody, fn) {
-  mkdirSync(join(REPO_ROOT, '.adlc'), { recursive: true });
-  const tmpDir = mkdtempSync(join(REPO_ROOT, '.adlc', 'tmp-adlc-tool-test-'));
+  let tmpDir;
+  try {
+    mkdirSync(join(REPO_ROOT, '.adlc'), { recursive: true });
+    tmpDir = mkdtempSync(join(REPO_ROOT, '.adlc', 'tmp-adlc-tool-test-'));
+  } catch (err) {
+    if (err?.code !== 'EROFS' && err?.code !== 'EACCES') throw err;
+    tmpDir = mkdtempSync(join(REPO_ROOT, 'test', '.tmp-adlc-tool-test-'));
+  }
   const pkgJsonPath = join(tmpDir, 'package.json');
   writeFileSync(pkgJsonPath, JSON.stringify({
     name: '@adlc/cli',

@@ -650,7 +650,8 @@ test('runHollowTest: wraps adlc hollow-test in OS sandbox unless AGB_SANDBOX_GAT
 test('runHollowTest: real vendored adlc hollow-test succeeds under real OS sandbox without EROFS on gitDir', async () => {
   const { execFileSync } = await import('node:child_process');
   const { gateSandboxAvailable } = await import('../lib/gates.mjs');
-  if (!gateSandboxAvailable()) return;
+  const { checkKernelContainment } = await import('../lib/doctor.mjs');
+  if (!gateSandboxAvailable() || !checkKernelContainment(process.platform).supported) return;
 
   const repo = mkdtempSync(join(tmpdir(), 'agb-prosecute-real-ht-'));
   const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' });

@@ -1622,4 +1622,61 @@ test('Wave 1 A7: AGB_WORKTREE_ROOT confines Workspace="inherit" subagent mutatio
   );
 });
 
+test('Orchestrator harness state tools (enter_plan_mode, exit_plan_mode, update_steps) pass with active rails and rail prose while rejecting schema violations', () => {
+  const wtRoot = join(fx.active, '.worktrees', 'agb-t-active');
+  mkdirSync(join(wtRoot, 'lib'), { recursive: true });
+  const wtEnv = { AGB_WORKER_TICKET: 'T-ACTIVE', AGB_WORKTREE_ROOT: wtRoot };
+  const roEnv = { AGB_WORKER_MODE: 'prosecutor' };
+
+  // 1. exit_plan_mode and enter_plan_mode pass in interactive, builder, and readonly sessions even when prose names frozen rails and .adlc/tickets/
+  const planProse = 'Verify lib/lock.mjs and lib/gates.mjs stay untouched while .adlc/tickets/ is active.';
+  for (const env of [{}, wtEnv, roEnv]) {
+    assert.equal(
+      run('exit_plan_mode', { plan: planProse, toolSummary: 'Hand off plan' }, fx.active, env).decision,
+      'pass',
+    );
+    assert.equal(
+      run('enter_plan_mode', { reason: planProse, toolAction: 'Hand back status' }, fx.active, env).decision,
+      'pass',
+    );
+    assert.equal(
+      run(
+        'update_steps',
+        {
+          steps: [
+            { title: 'Inspect lib/lock.mjs rail boundaries', status: 'done' },
+            { title: 'Run unit test suite', status: 'in_progress' },
+            { title: 'Verify bundle output', status: 'pending' },
+          ],
+        },
+        fx.active,
+        env,
+      ).decision,
+      'pass',
+    );
+  }
+
+  // 2. Empty prose, wrong key, smuggled path argument, invalid step status, or >24 steps fail closed
+  assert.equal(run('exit_plan_mode', { plan: '   ' }, fx.active).decision, 'deny');
+  assert.equal(run('enter_plan_mode', {}, fx.active).decision, 'deny');
+  assert.equal(run('exit_plan_mode', { plan: 'ok', Path: '/etc/passwd' }, fx.active).decision, 'deny');
+  assert.equal(
+    run('update_steps', { steps: [{ title: 'Step 1', status: 'invalid_status' }] }, fx.active).decision,
+    'deny',
+  );
+  assert.equal(
+    run('update_steps', { steps: [{ title: 'Step 1', status: 'done', extra: 'nope' }] }, fx.active).decision,
+    'deny',
+  );
+  assert.equal(
+    run(
+      'update_steps',
+      { steps: Array.from({ length: 25 }, (_, i) => ({ title: `Step ${i}`, status: 'pending' })) },
+      fx.active,
+    ).decision,
+    'deny',
+  );
+});
+
+
 

@@ -5,6 +5,14 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { forceRemoveTree } from '../lib/worktrees.mjs';
+import { checkKernelContainment } from '../lib/doctor.mjs';
+
+if (process.platform === 'linux' && process.env.AGB_SANDBOX_GATES === undefined) {
+  const outerContainment = checkKernelContainment('linux', { env: process.env });
+  if (!outerContainment.supported && outerContainment.kind === 'bwrap_unusable') {
+    process.env.AGB_SANDBOX_GATES = '0';
+  }
+}
 
 let fallbackTestHome = null;
 try {

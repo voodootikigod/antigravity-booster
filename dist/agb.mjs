@@ -15004,8 +15004,10 @@ async function prepareBuilderContainment({
     }
     if (containment) {
       const containmentCheck = checkKernelContainment(platform4, { env: effectiveEnv });
+      const unbundledOuterBwrapTestFixture = platform4 === "linux" && false;
       if (!containmentCheck.supported) {
-        if (platform4 === "linux" && effectiveEnv.AGB_LINUX_CONTAINER_ATTESTATION === "1") {
+        if (unbundledOuterBwrapTestFixture) {
+        } else if (platform4 === "linux" && effectiveEnv.AGB_LINUX_CONTAINER_ATTESTATION === "1") {
           const containerBypass = verifyLinuxContainerAttestation(repo ?? cwd, { env: effectiveEnv });
           if (!containerBypass.valid) {
             return fail2(`Kernel containment floor unavailable on linux: ${containmentCheck.detail}. Container attestation rejected: ${containerBypass.reason}`);
@@ -15066,13 +15068,13 @@ async function prepareBuilderContainment({
           if (existsSync23(adlcDir)) {
             try {
               const adlcStat = lstatSync12(adlcDir);
-              if (adlcStat.isDirectory()) {
+              if (!adlcStat.isSymbolicLink() && adlcStat.isDirectory()) {
                 launchArgs.push("--ro-bind", adlcDir, adlcDir);
                 const leasesDir = join25(adlcDir, "leases");
                 if (existsSync23(leasesDir)) {
                   try {
                     const leaseStat = lstatSync12(leasesDir);
-                    if (leaseStat.isDirectory()) {
+                    if (!leaseStat.isSymbolicLink() && leaseStat.isDirectory()) {
                       launchArgs.push("--tmpfs", leasesDir);
                     }
                   } catch {
@@ -22592,6 +22594,9 @@ function isHoldoutSandboxAvailableForPlatform(env, plat) {
   if (plat === "darwin") return true;
   if (plat === "linux") {
     try {
+      if (process.platform === "linux") {
+        return spawnSync6("bwrap", ["--ro-bind", "/", "/", "--", "true"], { env, stdio: "ignore", timeout: 5e3 }).status === 0;
+      }
       return spawnSync6("which", ["bwrap"], { env }).status === 0;
     } catch {
       return false;
@@ -24119,8 +24124,10 @@ async function checkFlailDetector({ logFile, scope, adlcBin, cwd }) {
 function isGateSandboxAvailableForPlatform(env, plat) {
   if (plat === "darwin") return true;
   if (plat === "linux") {
-    if (platform3() === "linux") return gateSandboxAvailable(env);
     try {
+      if (platform3() === "linux") {
+        return spawnSync7("bwrap", ["--ro-bind", "/", "/", "--", "true"], { env, stdio: "ignore", timeout: 5e3 }).status === 0;
+      }
       return spawnSync7("which", ["bwrap"], { env }).status === 0;
     } catch {
       return false;

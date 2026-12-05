@@ -1501,12 +1501,74 @@ function evaluateRunCommand(args, ctx) {
   return verdict;
 }
 
+const HARNESS_STATE_TOOLS = new Set(['enter_plan_mode', 'exit_plan_mode', 'update_steps']);
+const STEP_STATUS_VALUES = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed']);
+const HARNESS_META_KEYS = new Set(['toolaction', 'toolsummary']);
+const MAX_HARNESS_PROSE_CHARS = 512 * 1024;
+
+function evaluateHarnessStateTool(name, rawArgs) {
+  const norm = normalizeArgsCaseInsensitive(rawArgs);
+  if (!norm.ok) return deny(norm.reason);
+  const f = norm.folded;
+  if (name === 'enter_plan_mode' || name === 'exit_plan_mode') {
+    const reqKey = name === 'enter_plan_mode' ? 'reason' : 'plan';
+    for (const [k, v] of Object.entries(f)) {
+      if (k !== reqKey && !HARNESS_META_KEYS.has(k)) {
+        return deny(`Unexpected argument in ${name}: ${k}`);
+      }
+      if (v !== undefined && typeof v !== 'string') {
+        return deny(`Invalid ${k} parameter in ${name}`);
+      }
+    }
+    if (!isNonEmptyString(f[reqKey])) {
+      return deny(`${name} requires a non-empty ${reqKey} string`);
+    }
+    if (f[reqKey].length > MAX_HARNESS_PROSE_CHARS) {
+      return deny(`${name} ${reqKey} exceeds maximum allowed length`);
+    }
+    return PASS;
+  }
+  if (name === 'update_steps') {
+    for (const [k, v] of Object.entries(f)) {
+      if (k !== 'steps' && !HARNESS_META_KEYS.has(k)) {
+        return deny(`Unexpected argument in update_steps: ${k}`);
+      }
+      if (k !== 'steps' && v !== undefined && typeof v !== 'string') {
+        return deny(`Invalid ${k} parameter in update_steps`);
+      }
+    }
+    const steps = f.steps;
+    if (!Array.isArray(steps) || steps.length > 24) {
+      return deny('update_steps requires a steps array of at most 24 items');
+    }
+    for (const item of steps) {
+      const itemNorm = normalizeArgsCaseInsensitive(item);
+      if (!itemNorm.ok) return deny(`Invalid step entry in update_steps: ${itemNorm.reason}`);
+      const sf = itemNorm.folded;
+      for (const sk of Object.keys(sf)) {
+        if (sk !== 'title' && sk !== 'status') {
+          return deny(`Unexpected step property in update_steps: ${sk}`);
+        }
+      }
+      if (!isNonEmptyString(sf.title) || sf.title.length > 512) {
+        return deny('update_steps step title must be a non-empty bounded string');
+      }
+      if (typeof sf.status !== 'string' || !STEP_STATUS_VALUES.has(sf.status)) {
+        return deny('update_steps step status must be one of pending, in_progress, done, skipped, failed');
+      }
+    }
+    return PASS;
+  }
+  return deny(`Unsupported harness state tool: ${name}`);
+}
+
 export function evaluatePayload(payload, options = {}) {
   const name = payload?.toolCall?.name;
   if (typeof name !== 'string' || name.length === 0) return deny('Malformed PreToolUse payload: missing tool name');
   const args = payload.toolCall.args === undefined ? {} : payload.toolCall.args;
   // Before Step 1: a control step's args are the model's answer, not paths.
   if (AGY_CONTROL_TOOLS.has(name)) return PASS;
+  if (HARNESS_STATE_TOOLS.has(name)) return evaluateHarnessStateTool(name, args);
   beginEvaluation();
   const ctx = buildContext(payload, options);
   const verdict = evaluatePayloadWithContext(name, args, ctx);
