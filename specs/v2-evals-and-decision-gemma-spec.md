@@ -1,7 +1,7 @@
 # Specification: Decision Gemma (`gemini-decision-1`) Live Wire Fix, 8-Arm Comparator & v2.0 Software Factory Evaluation Suite
 
 - **Base**: `docs/benchmark-receipts-and-baseline`
-- **Gate**: `{"test": "npm test"}`
+- **Gate**: `{"build": "npm run build", "test": "npm test"}`
 - **Holdouts**: `false`
 
 ## Overview & Objectives
@@ -53,7 +53,7 @@ graph TD
 
 ### Ticket 1: `T-DG-WIRE` — Fix `gemini-decision-1` Score Schema, Provider Normalization & Chunked Batching
 
-- **Scope**: `lib/decision-engine.mjs`, `lib/review.mjs`, `test/decision-engine.test.mjs`, `dist/agb.mjs`, `dist/mcp-server.mjs`
+- **Scope**: `lib/decision-engine.mjs`, `lib/review.mjs`, `test/decision-engine.test.mjs`, `dist/agb.mjs`, `dist/mcp-server.mjs`, `website/env-docs.json`, `website/generated/environment.mdx`
 - **Rails**: `lib/lock.mjs`, `lib/gates.mjs`, `lib/holdout.mjs`, `hooks/policy/evaluate.mjs`, `website/DESIGN.md`
 - **Edges**: `T-DG-WIRE -> T-EVAL-DG, T-EVAL-V2, T-EVAL-PROBE`
 - **Tier**: `mid`
@@ -72,10 +72,11 @@ graph TD
        - In `triageFindingsSystemOne` (chunking `list` into slices of `<= 10` findings = `<= 40` questions, building a per-slice `sharedInput` from `clip(context, 800)` + those `<= 10` clipped findings so large finding lists never hit payload limits) and `scoreColdstartTickets` (chunking `list` into slices of `<= 20` tickets = `<= 40` questions with per-slice `sharedInput`): when `engine.provider === 'gemini-decisions' && typeof engine.batch === 'function' && process.env.AGB_DECISION_BATCH !== '0'`, execute `engine.batch(...)` per slice, and if any slice fails (`!batchRes?.ok`), automatically retry once using the existing per-primitive `Promise.all` path before escalating via `escalateAll('engine error')`. Keep `jev`, `kev`, and custom mock engines on the exact existing `Promise.all` path (`system1Calls === 4` in `test/review-arl.test.mjs`).
        - In `lib/review.mjs`, update `createMeteredDecisionEngine(engine, tel)` to preserve `provider: engine.provider` and forward `batch: (questions, opts) => track(() => engine.batch(questions, opts))` when `typeof engine.batch === 'function'`.
   - Expand `test/decision-engine.test.mjs` to cover array and coerced-object `score.criteria`, invalid `< 2`-level criteria rejection, full and endpoint-only `legend` normalization, malformed/missing-endpoint `legend` rejection, `jev`/`kev` `[0, 1]` preservation, `> 40`-question chunking in both `evaluate()` and `batch()`, `> 10`-finding multi-slice `triageFindingsSystemOne`, `AGB_DECISION_BATCH=0` kill switch, automatic per-primitive fallback on `batch()` error, and `createMeteredDecisionEngine` `provider`/`batch` forwarding.
+  - Document `AGB_DECISION_BATCH` in `website/env-docs.json` (`group: "core"`, `default: "1"`, `bundledIgnored: false`, `description: "Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests."`) and insert the matching sorted row (`| AGB_DECISION_BATCH | 1 | Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests. | honoured |`) right above `AGB_DECISION_ENGINE` in `website/generated/environment.mdx` so `website/scripts/check-schema-drift.mjs` has zero drift.
   - Run `npm run build` to regenerate `dist/agb.mjs` and `dist/mcp-server.mjs` (rebuilt solely to satisfy the repository packaging freshness gate; downstream Wave-2 tickets `T-EVAL-DG`, `T-EVAL-V2`, and `T-EVAL-PROBE` import ONLY the ES source modules `lib/decision-engine.mjs` and `lib/review.mjs`, never `dist/*`).
 - **Acceptance Criteria**:
-  - `node --test test/decision-engine.test.mjs test/prosecute.test.mjs test/review-arl.test.mjs test/plan.test.mjs` exits `0`.
-  - `npm run build && git diff --exit-code dist/` exits `0`, and `cd website && node scripts/gen-reference.mjs --check` exits `0`.
+  - `node --test test/decision-engine.test.mjs test/prosecute.test.mjs test/review-arl.test.mjs test/plan.test.mjs website/scripts/test/checks.test.mjs` exits `0`.
+  - `npm run build && git diff --exit-code dist/` exits `0`.
 
 ### Ticket 2: `T-EVAL-V2` — v2.0 Software Factory Live Benchmarks (Cache, Autofix, Holdouts, ACP & Resilience)
 
@@ -93,8 +94,7 @@ graph TD
   - Return `{ ok, passedPillars, totalPillars: 4, pillars: { kvCacheAndSlicing, autofixBlueprint, sealedHoldoutAntiGaming, fleetResilienceAndEconomics }, elapsedMs }`.
   - Add unit and standalone `NODE_ENV=production` child-process tests in `test/v20-factory-eval.test.mjs`.
 - **Acceptance Criteria**:
-  - `node --test test/v20-factory-eval.test.mjs` exits `0` and asserts `ok === true` and `passedPillars === 4`.
-  - Running `runLiveV20FactoryBenchmark()` in a child `node -e` process with `NODE_ENV=production` and `NODE_TEST_CONTEXT` unset exits `0` with zero env mutations or leftover temp directories.
+  - `node --test test/v20-factory-eval.test.mjs` exits `0` (asserting `ok === true`, `passedPillars === 4`, and verifying via a `spawnSync(process.execPath, ...)` subtest inside `test/v20-factory-eval.test.mjs` that `runLiveV20FactoryBenchmark()` exits `0` under `NODE_ENV=production` with `NODE_TEST_CONTEXT` unset, zero env mutations, and zero leftover temp directories).
 
 ### Ticket 3: `T-EVAL-DG` — Decision Gemma 8-Arm Hermetic Comparator & 24-Case Recipe Suite
 
@@ -118,8 +118,7 @@ graph TD
     2. `runDecisionGemmaRecipeCalibrationBenchmark()`: Exercises `DecisionEngine` (`provider: 'gemini-decisions'`, `model: 'gemini-decision-1'`) with a strict `v1beta/decisions` wire-verifying transport (rejecting non-array `score.criteria` with HTTP 400, returning multi-level `[0, 4]` `score` + `legend` envelopes, checking `x-goog-api-key`, single-POST mixed-primitive `batch()` on `triageFindingsSystemOne` and `scoreColdstartTickets`, and `total_output_tokens: 0`) across `24` deterministic cases (`6` per recipe: `scoreColdstartTickets`, `screenTicketFastShip`, `gateReviewLenses`, `triageFindingsSystemOne`), verifying `< 0.85` confidence escalation, `> 12,000`-char diff escalation, `hollowTest` survivor rejection, `frontier` tier rejection, `SHAPE-*` non-drop floor, `blast_radius` escalation floor, malformed/missing-endpoint `legend` rejection, automatic per-primitive fallback when `batch()` returns HTTP 400, HTTP 500/timeout escalation, and API-key redaction. Return `{ ok, totalCases: 24, passedCases, passRate, zeroSystem1OutputTokensVerified, sharedInputBatchVerified, singlePassMixedBatchVerified, keyScrubVerified, recipes, elapsedMs }`.
   - Add comprehensive unit and standalone `NODE_ENV=production` tests in `test/decision-gemma-eval.test.mjs`.
 - **Acceptance Criteria**:
-  - `node --test test/decision-gemma-eval.test.mjs` exits `0`.
-  - Running both exported benchmarks in a child `node -e` process under `NODE_ENV=production` with `NODE_TEST_CONTEXT` unset exits `0` with zero env leaks or leftover temp directories.
+  - `node --test test/decision-gemma-eval.test.mjs` exits `0` (including a `spawnSync(process.execPath, ...)` subtest inside `test/decision-gemma-eval.test.mjs` running both exported benchmarks under `NODE_ENV=production` with `NODE_TEST_CONTEXT` unset and verifying zero env leaks or leftover temp directories).
 
 ### Ticket 4: `T-EVAL-PROBE` — Standalone Decision Gemma Live Calibration Probe (`evals/probe-decisions.mjs`)
 
@@ -135,8 +134,7 @@ graph TD
     - **Live / custom-transport calibration**: Execute the 4 calibration batches (`1`, `5`, `20` `noul` + `4`-question mixed `batch()`), compute `p50`/`p95` `latencyMs` and `inputTokens` (`outputTokens === 0`), scrub any secret strings, and when `!dryRun && batches.every((b) => b.ok)` write `decisions-<YYYY-MM-DD>.md` to `outDir || env.AGB_CALIBRATION_DIR || join(repo, 'docs', 'calibration')`.
   - Add thorough unit and subprocess CLI tests in `test/probe-decisions.test.mjs` (asserting `--dry-run` makes `0` network calls even when `GEMINI_API_KEY='fake-secret-key'` is set, never leaks the key in stdout/stderr/markdown, skips cleanly when unconfigured, and writes a well-formed Markdown calibration receipt to `outDir` when given a mock `transport`).
 - **Acceptance Criteria**:
-  - `node --test test/probe-decisions.test.mjs` exits `0`.
-  - `GEMINI_API_KEY=test-key-never-send node evals/probe-decisions.mjs --dry-run --json` exits `0` with `0` external network calls, `0` files written, and `test-key-never-send` absent from stdout/stderr.
+  - `node --test test/probe-decisions.test.mjs` exits `0` (including a `spawnSync(process.execPath, ['evals/probe-decisions.mjs', '--dry-run', '--json'], ...)` subtest with `GEMINI_API_KEY='test-key-never-send'` asserting exit `0`, `0` external network calls, `0` files written, and `test-key-never-send` absent from stdout/stderr).
 
 ### Ticket 5: `T-EVAL-RUN` — Integrate Decision Gemma & v2.0 Suites into `evals/runner.mjs`, `baseline.json` & Report
 
@@ -151,11 +149,9 @@ graph TD
   - Add `"eval:decisions": "node evals/probe-decisions.mjs"` to `package.json` `scripts` without modifying `version`, `dependencies`, `devDependencies`, `files`, or existing `test`/`eval` scripts.
   - Expand `evals/baseline.json` (`referenceMetrics` and `ratchets`) from `26` to `34` deterministic ratchets: `minTokenEfficiencyTier2ReductionPct` (`>= 90.0`), `minDecisionGemmaRecall` (`1.0`), `maxDecisionGemmaSystem1OutputTokens` (`0`), `minDecisionGemmaSharedInputWireSavingsVsJevPct` (`>= 50.0`), `minDecisionGemmaRecipePassRate` (`1.0`), `minV20KvCacheSharedPrefixPct` (`>= 80.0`), `minV20SealedHoldoutAntiGamingPass` (`true`), and `minV20FactoryAllPillarsPass` (`true`), enforcing all `34` checks in `compareAgainstBaseline()` and `results.invariants`.
   - Extend `renderMarkdownReport()` in `evals/runner.mjs` **after** `### 6k` (adding `### 6l. 8-Arm Decision Gemma (\`gemini-decision-1\`) Hermetic Comparator`, `### 6m. 24-Case Decision Gemma Wire & Safety-Floor Verification`, and `### 6n. v2.0 Software Factory Live Capability Benchmarks`, with `### 6o. Committed Baseline Regression Ratchet` last, using public Flash-tier terminology with zero internal model codenames), then regenerate `docs/benchmarks/marketplace-eval-report.md`.
-  - Update `test/evals.test.mjs` to assert all `34` ratchets (`0 Regressions across 34 Ratchet Gates`), `6l`/`6m`/`6n`/`6o` headings, synthetic regression failures on each new ratchet, report freshness, and standalone `NODE_ENV=production` execution.
+  - Update `test/evals.test.mjs` to assert all `34` ratchets (`0 Regressions across 34 Ratchet Gates`), `6l`/`6m`/`6n`/`6o` headings, synthetic regression failures on each new ratchet, report freshness (supporting `AGB_WRITE_REPORT_TEST=1 node --test test/evals.test.mjs` to write `docs/benchmarks/marketplace-eval-report.md` from `renderMarkdownReport(results)` inside headless worker sandboxes before verifying `node --test test/evals.test.mjs` without the flag), and `spawnSync` subprocess checks for `node evals/runner.mjs --json`, `node evals/probe-decisions.mjs --dry-run --json`, and standalone `NODE_ENV=production` execution.
 - **Acceptance Criteria**:
-  - `node --test test/evals.test.mjs` exits `0` with byte-for-byte report freshness verified.
-  - `node evals/runner.mjs --json` exits `0` with `ok: true` and `34/34` ratchets passing.
-  - `npm run eval:decisions -- --dry-run --json` exits `0`.
+  - `node --test test/evals.test.mjs` exits `0` with `34/34` ratchets, byte-for-byte `docs/benchmarks/marketplace-eval-report.md` freshness, and CLI subprocess checks verified.
 
 ### Ticket 6: `T-EVAL-WEB` — Surface Decision Gemma Comparator & v2.0 Factory Insights on Website & Docs
 
@@ -171,5 +167,12 @@ graph TD
   - Enhance `website/app/(home)/page.tsx` and `website/content/docs/index.mdx` to surface the Decision Gemma (`gemini-decision-1`) 8-arm comparator insight and `v2.0` factory benchmarks (`34` CI ratchets, sealed holdout anti-gaming, `>= 80%` KV-cache prefix share), adhering strictly to `website/DESIGN.md` (no box shadows, no `>1px` side-stripe borders, no gradient text, no em dashes in new prose, `<InlineCode>` for numeric readouts) and zero `website/scripts/stale-claims.json` violations.
   - Extend `website/scripts/test/checks.test.mjs` to lock the Decision Gemma comparator figures, `34` CI ratchets, and `#fragment` heading anchors across `page.tsx`, `index.mdx`, `token-efficiency.mdx`, `benchmarks.mdx`, and `evals/baseline.json`.
 - **Acceptance Criteria**:
-  - `cd website && npx biome check "app/(home)/page.tsx" "scripts/test/checks.test.mjs" && npm run check && npm run lint:links && npm test && npm run build && npm run check:site` exits `0` with `0` errors and `0` Biome warnings on touched files.
+  - `node --test website/scripts/test/checks.test.mjs` exits `0` and `cd website && npm test` exits `0` (with strict `website/DESIGN.md` compliance, clean Biome formatting on `website/app/(home)/page.tsx` and `website/scripts/test/checks.test.mjs`, zero stale-claim/evidence/schema-drift errors, and valid `#fragment` heading links).
   - `npm test` at repository root exits `0`.
+
+## Post-Merge Host Verification
+
+After `agb run` merges all 6 tickets on the host branch:
+1. Run live `gemini-decision-1` calibration (`node evals/probe-decisions.mjs --json` and `node evals/runner.mjs --live-decisions --json`) with `$GEMINI_API_KEY` to record `docs/calibration/decisions-<YYYY-MM-DD>.md`.
+2. Run `cd website && npx biome check "app/(home)/page.tsx" "scripts/test/checks.test.mjs" && npm run check && npm run lint:links && npm test && npm run build && npm run check:site`.
+3. Run 5-lens Code Adversarial Review (`agb review . <PRE_RUN_BASE_SHA> --five-lens`) to `SHIP` convergence.
