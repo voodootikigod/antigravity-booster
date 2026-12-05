@@ -31,7 +31,14 @@ import {
   runLiveProsecutorAndReviewBenchmark,
   runLiveSchedulerDagBenchmark,
   runLivePolicyFuzzerBenchmark,
+  runTokenEfficiencyBenchmark,
 } from './subsystem-bench.mjs';
+import {
+  runDecisionGemmaComparatorBenchmark,
+  runDecisionGemmaRecipeCalibrationBenchmark,
+} from './decision-gemma-bench.mjs';
+import { runLiveV20FactoryBenchmark } from './v20-factory-bench.mjs';
+import { probeDecisionGemmaLive } from './probe-decisions.mjs';
 import {
   runLiveAgy159PolicyMatrixBenchmark,
   runLiveHookRunnerSecurityBenchmark,
@@ -274,6 +281,10 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
     v13HookSecurity,
     v13PrintAndSandbox,
     v13OrchestratorScheduler,
+    tokenEfficiency,
+    decisionGemmaComparator,
+    decisionGemmaRecipes,
+    v20Factory,
   } = results.liveBenchmarks;
 
   const launcherOverheadP50Ms =
@@ -324,6 +335,25 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
       v13PrintAndSandbox.passRate >= r.minV13PrintAndSandboxPassRate,
     v13OrchestratorSchedulerPassRate:
       v13OrchestratorScheduler.passRate >= r.minV13OrchestratorSchedulerPassRate,
+    tokenEfficiencyTier2ReductionPct:
+      tokenEfficiency.summary.tier2TokenReduction * 100 >= r.minTokenEfficiencyTier2ReductionPct,
+    decisionGemmaRecall:
+      decisionGemmaComparator.arms.agbDecisionGemma.recall >= r.minDecisionGemmaRecall,
+    decisionGemmaZeroSystem1OutputTokens:
+      decisionGemmaComparator.arms.agbDecisionGemma.system1OutputTokens <=
+      r.maxDecisionGemmaSystem1OutputTokens,
+    decisionGemmaSharedInputWireSavingsVsJevPct:
+      decisionGemmaComparator.comparisons.sharedInputWireSavingsVsJevPct >=
+      r.minDecisionGemmaSharedInputWireSavingsVsJevPct,
+    decisionGemmaRecipePassRate:
+      decisionGemmaRecipes.passRate >= r.minDecisionGemmaRecipePassRate,
+    v20KvCacheSharedPrefixPct:
+      v20Factory.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct >=
+      r.minV20KvCacheSharedPrefixPct,
+    v20SealedHoldoutAntiGamingPass:
+      v20Factory.pillars.sealedHoldoutAntiGaming.ok === r.minV20SealedHoldoutAntiGamingPass,
+    v20FactoryAllPillarsPass:
+      v20Factory.ok === r.minV20FactoryAllPillarsPass,
   };
 
   const deltas = {
@@ -350,6 +380,15 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
       perfOrchestrator.comparisons.v13VsV12Ablation.speedup.ratioOfMeans - ref.perfOrchSpeedupVsV12,
     v13PolicyInProcessP50DeltaMs:
       v13PolicyMatrix.latencyMs.p50 - ref.v13PolicyInProcessP50Ms,
+    tokenEfficiencyTier2ReductionPctDelta:
+      tokenEfficiency.summary.tier2TokenReduction * 100 -
+      (ref.tokenEfficiencyTier2ReductionPct ?? 0),
+    decisionGemmaSharedInputWireSavingsVsJevPctDelta:
+      decisionGemmaComparator.comparisons.sharedInputWireSavingsVsJevPct -
+      (ref.decisionGemmaSharedInputWireSavingsVsJevPct ?? 0),
+    v20KvCacheSharedPrefixPctDelta:
+      v20Factory.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct -
+      (ref.v20KvCacheSharedPrefixPct ?? 0),
   };
 
   const failedChecks = Object.entries(checks)
@@ -368,7 +407,13 @@ export function compareAgainstBaseline(results, baseline = loadBaseline()) {
 /**
  * Run the full evaluation suite and return structured results + invariant check status.
  */
-export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = ROOT } = {}) {
+export async function runAllEvals({
+  trials = 100,
+  seed = 20261030,
+  repoRoot = ROOT,
+  liveDecisions = false,
+  env = process.env,
+} = {}) {
   if (!Number.isInteger(trials) || trials <= 0) {
     throw new RangeError(`runAllEvals: trials must be a positive integer (received ${trials})`);
   }
@@ -393,6 +438,10 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
   const v13PrintAndSandbox = await runLiveAgy159PrintAndSandboxBenchmark();
   const v13OrchestratorScheduler = await runLiveOrchestratorSchedulerBenchmark();
   const v14HyperHarness = runLiveV14HyperHarnessBenchmark();
+  const tokenEfficiency = await runTokenEfficiencyBenchmark();
+  const decisionGemmaComparator = await runDecisionGemmaComparatorBenchmark();
+  const decisionGemmaRecipes = await runDecisionGemmaRecipeCalibrationBenchmark();
+  const v20Factory = await runLiveV20FactoryBenchmark();
   const liveV13Rates = computeLiveAgy159HazardRates({
     policyMatrix: v13PolicyMatrix,
     hookSecurity: v13HookSecurity,
@@ -417,6 +466,10 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     v13PrintAndSandbox,
     v13OrchestratorScheduler,
     v14HyperHarness,
+    tokenEfficiency,
+    decisionGemmaComparator,
+    decisionGemmaRecipes,
+    v20Factory,
   };
 
   const baselineRatchet = compareAgainstBaseline({
@@ -482,8 +535,18 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     liveV13PrintAndSandboxPass: v13PrintAndSandbox.ok,
     liveV13OrchestratorSchedulerPass: v13OrchestratorScheduler.ok,
     liveV14HyperHarnessPass: v14HyperHarness.ok,
+    liveTokenEfficiencyPass: tokenEfficiency.ok,
+    liveDecisionGemmaComparatorPass: decisionGemmaComparator.ok,
+    liveDecisionGemmaRecipesPass: decisionGemmaRecipes.ok,
+    liveV20FactoryPass: v20Factory.ok,
     baselineRegressionRatchetPass: baselineRatchet.ok,
   };
+
+  let liveDecisionProbe = null;
+  if (liveDecisions) {
+    liveDecisionProbe = await probeDecisionGemmaLive({ dryRun: false, repo: repoRoot, env });
+    invariants.liveDecisionProbePass = Boolean(liveDecisionProbe.ok);
+  }
 
   const ok = Object.values(invariants).every(Boolean);
 
@@ -506,6 +569,7 @@ export async function runAllEvals({ trials = 100, seed = 20261030, repoRoot = RO
     liveProbes,
     liveBenchmarks,
     baselineRatchet,
+    ...(liveDecisionProbe ? { liveDecisionProbe } : {}),
   };
 }
 
@@ -971,7 +1035,45 @@ ${Object.values(a159.perClass)
 | **Per-Slug Circuit Breaker Trips at $\\ge 50\\%$ Over $\\ge 4$ Builder-Fault Tickets & Reroutes Next Slug** | **${results.liveBenchmarks.v13OrchestratorScheduler.checks.perSlugCircuitBreakerOk ? 'PASS' : 'FAIL'}** |
 | **\`!gates.ok\` Excluded From \`builderFaultTickets\` & \`model_unavailable\` Kept Strictly Run-Scoped** | **${results.liveBenchmarks.v13OrchestratorScheduler.checks.gateExclusionAndRunScopedUnavailOk ? 'PASS' : 'FAIL'}** |
 
-### 6l. Committed Baseline Regression Ratchet (\`evals/baseline.json\`, Recorded \`${results.baselineRatchet.recordedAt}\`)
+### 6l. 8-Arm Decision Gemma (\`gemini-decision-1\`) Hermetic Comparator (\`evals/decision-gemma-bench.mjs\`, \`evals/subsystem-bench.mjs\`)
+
+Evaluates an 8-arm comparator ladder across a 6-ticket software factory workload containing 2 planted critical hazards (1 critical authentication-bypass defect in \`T-AUTH\` and 1 surviving AST mutant in \`T-HOLLOW\`). **Methodology:** System-2 (\`agy\`) builder, prosecutor, and review invocations are metered via a deterministic local \`mockAgy\` harness (\`harnessMode: "${results.liveBenchmarks.decisionGemmaComparator.harnessMode}"\`), while System-1 wire payloads (\`POST /v1beta/decisions\` shared \`input\` + single-POST mixed-primitive \`batch()\`) execute through the real \`DecisionEngine\` (\`lib/decision-engine.mjs\`). In the companion 4-tier verification benchmark (\`runTokenEfficiencyBenchmark()\`), billable review/prosecution tokens drop from \`${results.liveBenchmarks.tokenEfficiency.configurations.legacyV200.billableTokens.toLocaleString('en-US')}\` (\`${results.liveBenchmarks.tokenEfficiency.configurations.legacyV200.system2Requests}\` System-2 requests) to **\`${results.liveBenchmarks.tokenEfficiency.configurations.tier2DecisionEngine.billableTokens.toLocaleString('en-US')}\`** (**-${pct(results.liveBenchmarks.tokenEfficiency.summary.tier2TokenReduction)}** billable tokens, **-${pct(results.liveBenchmarks.tokenEfficiency.summary.tier2ReviewRequestReduction)}** review requests) at \`100%\` defect & mutant recall:
+
+| Comparator Arm | System-2 \`agy\` Pool Requests | Flash Gate \`agy\` Requests | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Total Billable Tokens | Planted Hazards Caught (Recall) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. \`defaultAgy\` (Builder Only)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.defaultAgy.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.defaultAgy.gateAgyRequests} | 0 | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.defaultAgy.totalBillableTokens.toLocaleString('en-US')} | ${results.liveBenchmarks.decisionGemmaComparator.arms.defaultAgy.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.defaultAgy.recall)}) |
+| **2. \`agyBestPractices\` (Same-Model \`--json-schema\` Self-Review)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.agyBestPractices.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agyBestPractices.gateAgyRequests} | 0 | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agyBestPractices.totalBillableTokens.toLocaleString('en-US')} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agyBestPractices.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agyBestPractices.recall)}) |
+| **3. \`preV2Agb\` (Legacy 2-Dry / 5-Max Rounds + LLM Arbiter)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.gateAgyRequests} | 0 | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.totalBillableTokens.toLocaleString('en-US')} | **${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.recall)})** |
+| **4. \`agbTier0Core\` (Provenance Cache + 1-Round Dry + Deterministic Arbiter)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier0Core.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier0Core.gateAgyRequests} | 0 | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier0Core.totalBillableTokens.toLocaleString('en-US')} | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier0Core.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agbTier0Core.recall)})** |
+| **5. \`agbTier1Codegraph\` (+ \`.codegraph/\` Blast-Radius & Symbol Slicing)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier1Codegraph.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier1Codegraph.gateAgyRequests} | 0 | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier1Codegraph.totalBillableTokens.toLocaleString('en-US')} | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbTier1Codegraph.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agbTier1Codegraph.recall)})** |
+| **6. \`agbFlashJsonGate\` (+ Generative Flash-Tier \`--json-schema\` Gate)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.system2AgyPoolRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.gateAgyRequests} | 0 | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.gateOutputTokens.toLocaleString('en-US')} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.totalBillableTokens.toLocaleString('en-US')} | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.recall)})** |
+| **7. \`agbPerItemSystem1Jev\` (+ Per-Item System-1 Without Shared \`input\`)** | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.system2AgyPoolRequests} | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.system1HttpRequests} | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.system1InputTokens.toLocaleString('en-US')} | 0 | ${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.totalBillableTokens.toLocaleString('en-US')} | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.recall)})** |
+| **8. \`agbDecisionGemma\` (\`gemini-decision-1\` Shared \`input\` + Mixed \`batch()\`)** | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system2AgyPoolRequests}** | **0** | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system1HttpRequests}** | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system1InputTokens.toLocaleString('en-US')}** | **0** | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.totalBillableTokens.toLocaleString('en-US')}** | **${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.defectsAndMutantsCaught} / 2 (${pct(results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.recall)})** |
+
+- **Decision Gemma vs. Legacy Pre-\`v2.0\` \`agb\`:** **-${fmt(results.liveBenchmarks.decisionGemmaComparator.comparisons.tokenReductionVsPreV2Pct, 2)}%** total billable tokens (\`${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.totalBillableTokens.toLocaleString('en-US')}\` $\\rightarrow$ \`${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.totalBillableTokens.toLocaleString('en-US')}\`) and **-${results.liveBenchmarks.decisionGemmaComparator.arms.preV2Agb.system2AgyPoolRequests - results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system2AgyPoolRequests}** System-2 \`agy\` pool requests.
+- **Decision Gemma vs. Generative Flash-Tier \`--json-schema\` Gate (\`agbFlashJsonGate\`):** **-${fmt(results.liveBenchmarks.decisionGemmaComparator.comparisons.tokenReductionVsFlashJsonGatePct, 2)}%** total billable tokens, **0** System-1 output tokens (vs. \`${results.liveBenchmarks.decisionGemmaComparator.arms.agbFlashJsonGate.gateOutputTokens.toLocaleString('en-US')}\` generative JSON output tokens), and **-${results.liveBenchmarks.decisionGemmaComparator.comparisons.agyPoolRequestsSavedVsFlashJsonGate}** \`agy\` pool requests saved because \`gemini-decision-1\` runs over \`v1beta/decisions\` without occupying \`gemini-flash\` CLI worker slots.
+- **Decision Gemma Shared-\`input\` + Mixed \`batch()\` vs. Per-Item System-1 (\`agbPerItemSystem1Jev\`):** **-${fmt(results.liveBenchmarks.decisionGemmaComparator.comparisons.sharedInputWireSavingsVsJevPct, 2)}%** System-1 wire input tokens (\`${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.system1InputTokens.toLocaleString('en-US')}\` $\\rightarrow$ \`${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system1InputTokens.toLocaleString('en-US')}\`) and **-${results.liveBenchmarks.decisionGemmaComparator.comparisons.httpRequestsSavedVsJev}** HTTP POST round-trips (\`${results.liveBenchmarks.decisionGemmaComparator.arms.agbPerItemSystem1Jev.system1HttpRequests}\` $\\rightarrow$ \`${results.liveBenchmarks.decisionGemmaComparator.arms.agbDecisionGemma.system1HttpRequests}\`).
+
+### 6m. 24-Case Decision Gemma Wire & Safety-Floor Verification (\`evals/decision-gemma-bench.mjs\`)
+
+| System-1 Recipe / Invariant | Cases Verified | Observed Result | Status |
+| :--- | :---: | :--- | :---: |
+| **\`scoreColdstartTickets()\`** (single-POST \`noul+score\` \`batch()\`, legend bounds, HTTP \`400\` fallback, \`< 0.85\` escalation) | ${results.liveBenchmarks.decisionGemmaRecipes.recipes.scoreColdstartTickets.total} | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.scoreColdstartTickets.passed} / ${results.liveBenchmarks.decisionGemmaRecipes.recipes.scoreColdstartTickets.total} passed** | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.scoreColdstartTickets.passed === results.liveBenchmarks.decisionGemmaRecipes.recipes.scoreColdstartTickets.total ? 'PASS' : 'FAIL'}** |
+| **\`screenTicketFastShip()\`** (clean low-risk fast-ship, \`> 24,000\`-char diff guard, \`hollow-test\` survivor veto, \`frontier\` veto, timeout escalation) | ${results.liveBenchmarks.decisionGemmaRecipes.recipes.screenTicketFastShip.total} | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.screenTicketFastShip.passed} / ${results.liveBenchmarks.decisionGemmaRecipes.recipes.screenTicketFastShip.total} passed** | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.screenTicketFastShip.passed === results.liveBenchmarks.decisionGemmaRecipes.recipes.screenTicketFastShip.total ? 'PASS' : 'FAIL'}** |
+| **\`gateReviewLenses()\`** (clean lens skip, planted defect retention, oversize diff full-fleet fallback, API key redaction on failure) | ${results.liveBenchmarks.decisionGemmaRecipes.recipes.gateReviewLenses.total} | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.gateReviewLenses.passed} / ${results.liveBenchmarks.decisionGemmaRecipes.recipes.gateReviewLenses.total} passed** | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.gateReviewLenses.passed === results.liveBenchmarks.decisionGemmaRecipes.recipes.gateReviewLenses.total ? 'PASS' : 'FAIL'}** |
+| **\`triageFindingsSystemOne()\`** (8-question shared-\`input\` \`choice+score+noul\` POST, \`SHAPE-*\` & \`blast_radius\` floors, \`40\`-question chunking, \`string[]\` \`score.criteria\`) | ${results.liveBenchmarks.decisionGemmaRecipes.recipes.triageFindingsSystemOne.total} | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.triageFindingsSystemOne.passed} / ${results.liveBenchmarks.decisionGemmaRecipes.recipes.triageFindingsSystemOne.total} passed** | **${results.liveBenchmarks.decisionGemmaRecipes.recipes.triageFindingsSystemOne.passed === results.liveBenchmarks.decisionGemmaRecipes.recipes.triageFindingsSystemOne.total ? 'PASS' : 'FAIL'}** |
+| **Aggregate Wire & Safety-Floor Suite** | **${results.liveBenchmarks.decisionGemmaRecipes.totalCases}** | **${results.liveBenchmarks.decisionGemmaRecipes.passedCases} / ${results.liveBenchmarks.decisionGemmaRecipes.totalCases} (${pct(results.liveBenchmarks.decisionGemmaRecipes.passRate)}) · \`outputTokens: 0\` · Key Scrub Verified** | **${results.liveBenchmarks.decisionGemmaRecipes.ok ? 'PASS' : 'FAIL'}** |
+
+### 6n. v2.0 Software Factory Live Capability Benchmarks (\`evals/v20-factory-bench.mjs\`)
+
+| v2.0 Software Factory Pillar | Verified Mechanical Telemetry | Status |
+| :--- | :--- | :---: |
+| **1. KV-Cache Prefix Alignment & \`CodeGraph\` Impacted-Test Slicing** | **${fmt(results.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct, 1)}%** byte-identical shared prefix across 5 review lenses (vs. \`${fmt(results.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.unalignedNonceSharedPrefixPct, 1)}%\` with unaligned header nonce); impacted-test slice runs **${results.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.impactedTestFilesCount} / ${results.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.fullSuiteFilesCount}** test files | **${results.liveBenchmarks.v20Factory.pillars.kvCacheAndSlicing.ok ? 'PASS' : 'FAIL'}** |
+| **2. Zero-Token \`gate.autofix\` Blueprints & Scope/Hash Containment** | Strike-0 formatting/lint drift repaired in **${results.liveBenchmarks.v20Factory.pillars.autofixBlueprint.autofixLlmTokens} LLM tokens**; out-of-scope autofix rolled back cleanly; SHA-256 tampered script rejected pre-execution | **${results.liveBenchmarks.v20Factory.pillars.autofixBlueprint.ok ? 'PASS' : 'FAIL'}** |
+| **3. Sealed Holdout (\`agb holdout\`) Anti-Reward-Hacking** | \`PreToolUse\` denies builder reads of \`.adlc/holdouts/\`; hardcoded reward-hacker blocked with **0** leaked file paths in sanitized symptoms; genuine implementation passes | **${results.liveBenchmarks.v20Factory.pillars.sealedHoldoutAntiGaming.ok ? 'PASS' : 'FAIL'}** |
+| **4. Warm \`AcpReviewPool\`, Zero-Claude Fallback, Quota Runway & \`FactoryLedger\`** | Single \`agy acp\` daemon reused across 5 prompts; distinct same-family prosecutor variant selected when Claude pool is \`0%\`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **${results.liveBenchmarks.v20Factory.pillars.fleetResilienceAndEconomics.ok ? 'PASS' : 'FAIL'}** |
+
+### 6o. Committed Baseline Regression Ratchet (\`evals/baseline.json\`, Recorded \`${results.baselineRatchet.recordedAt}\`)
 
 - **Overall Ratchet Status:** **${results.baselineRatchet.ok ? `PASS (0 Regressions across ${Object.keys(results.baselineRatchet.checks).length} Ratchet Gates)` : `FAIL (${results.baselineRatchet.failedChecks.join(', ')})`}**
 `;
@@ -982,6 +1084,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let trials = 100;
   let seed = 20261030;
   let jsonMode = false;
+  let liveDecisions = false;
   let reportPath = null;
 
   for (let i = 0; i < args.length; i++) {
@@ -999,12 +1102,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
     } else if (args[i] === '--json') {
       jsonMode = true;
+    } else if (args[i] === '--live-decisions') {
+      liveDecisions = true;
     } else if (args[i] === '--write-report' && args[i + 1]) {
       reportPath = resolve(args[++i]);
     }
   }
 
-  const results = await runAllEvals({ trials, seed });
+  const results = await runAllEvals({ trials, seed, liveDecisions });
   const md = renderMarkdownReport(results);
 
   if (reportPath) {
