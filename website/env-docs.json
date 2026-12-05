@@ -576,6 +576,13 @@
       "description": "Set to 0 to disable opt-in CodeGraph (.codegraph/) context slicing, blast-radius scoring, and impacted-test resolution, falling back to zero-dependency static-AST mode."
     },
     {
+      "name": "AGB_DECISION_BATCH",
+      "group": "core",
+      "default": "1",
+      "bundledIgnored": false,
+      "description": "Set to 0 to disable mixed-primitive single-POST batch() execution on gemini-decisions in triageFindingsSystemOne and scoreColdstartTickets, falling back to per-primitive requests."
+    },
+    {
       "name": "AGB_DECISION_ENGINE",
       "group": "core",
       "default": "auto when GEMINI_API_KEY is set",
