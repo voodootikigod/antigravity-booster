@@ -259,8 +259,8 @@ test('preflight CLI hydrates quota from fresh agb_statusline_quota.json without 
     pathAgy,
     `#!/bin/sh
 for arg in "$@"; do
-  if [ "$arg" = "/quota" ]; then
-    echo "ERROR: /quota should have been bypassed by statusline cache" >&2
+  if [ "$arg" = "/quota" ] || [ "$arg" = "usage" ]; then
+    echo "ERROR: usage/quota probe should have been bypassed by statusline cache" >&2
     exit 1
   fi
 done
