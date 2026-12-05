@@ -353,7 +353,7 @@ test('verifyHoldoutRedPhase and runHoldoutScenarios enforce anti-tautology, run 
       const refused = await runHoldoutScenarios(staged.files, {
         candidateWorktree: candWt,
         sandbox: true,
-        env: { PATH: '/nonexistent' },
+        env: { PATH: '/nonexistent', AGB_SANDBOX_GATES: undefined },
       });
       assert.equal(refused.ok, false);
       assert.equal(refused.sandboxRefused, true);

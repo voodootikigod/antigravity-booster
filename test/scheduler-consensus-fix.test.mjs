@@ -873,6 +873,7 @@ test('wrapConsensusGateCommand & runConsensusFix: O(1) non-overlay Linux ro-bind
       try {
         await withEnv(
           {
+            AGB_SANDBOX_GATES: undefined,
             AGB_ADLC_BIN: FAKE_ADLC,
             AGB_HOME_DIR: cfHome,
             TMPDIR: cfIsolatedTmp,
