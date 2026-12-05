@@ -13,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -112,7 +112,14 @@ test('session-start: clean clone without node_modules runs via bin/node-launcher
     // Run via /bin/sh bin/node-launcher.sh hooks/session-start.mjs (exact hooks.json command).
     // Preserve host HOME so bin/node-launcher.sh trusts version-manager Node installations (fnm/mise/nvm),
     // while PLUGIN_ROOT and PLUGIN_DATA confine all hook reads/writes to the isolated temp fixture.
-    const launcherEnv = cleanHookEnv(fx, { HOME: process.env.HOME || fx.homeDir });
+    const hostHome = (() => {
+      try {
+        return userInfo().homedir || process.env.HOME || fx.homeDir;
+      } catch {
+        return process.env.HOME || fx.homeDir;
+      }
+    })();
+    const launcherEnv = cleanHookEnv(fx, { HOME: hostHome });
     const first = spawnSync('/bin/sh', ['bin/node-launcher.sh', 'hooks/session-start.mjs'], {
       cwd: fx.pluginRoot,
       input: '{"sessionId":"sess-1"}\n',
