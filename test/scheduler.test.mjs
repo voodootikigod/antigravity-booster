@@ -4014,3 +4014,228 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
   }
 });
 
+/** Create an inline agy wrapper whose 1st builder attempt emits 429 and subsequent calls delegate to FAKE_AGY. */
+function makePost429AgyWrapper(binDir, stateDir) {
+  const eventsFile = join(stateDir, 'post429-events.log');
+  const countFile = join(stateDir, 'post429-builder-count');
+  const wrapperPath = join(binDir, 'post429-agy');
+  writeFileSync(
+    wrapperPath,
+    [
+      '#!/usr/bin/env node',
+      "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      'const args = process.argv.slice(2);',
+      'if ((args.includes("--print") || args.includes("--input-format")) && process.env.AGB_WORKER_TICKET) {',
+      `  const countFile = ${JSON.stringify(countFile)};`,
+      `  const eventsFile = ${JSON.stringify(eventsFile)};`,
+      '  const n = existsSync(countFile) ? Number(readFileSync(countFile, "utf8").trim() || "0") : 0;',
+      '  writeFileSync(countFile, String(n + 1));',
+      '  if (n === 0) {',
+      '    appendFileSync(eventsFile, "attempt1-429\\n");',
+      '    console.error("AGY_ERROR: {\\"code\\":429,\\"status\\":\\"RESOURCE_EXHAUSTED\\"}");',
+      '    process.exit(1);',
+      '  }',
+      '  appendFileSync(eventsFile, "attempt2-start\\n");',
+      '}',
+      `const r = spawnSync(${JSON.stringify(FAKE_AGY)}, args, { stdio: 'inherit', env: process.env });`,
+      'process.exit(r.status ?? 0);',
+    ].join('\n') + '\n',
+    { mode: 0o755 },
+  );
+  return { wrapperPath, eventsFile };
+}
+
+/**
+ * On Darwin, use real /usr/bin/sandbox-exec and /bin/ps when available, falling
+ * back only when running inside an outer Seatbelt builder container where
+ * Darwin rejects nested sandbox_init() and setuid /bin/ps with EPERM.
+ */
+function makeNestedSeatbeltFallbackShim(binDir) {
+  if (process.platform !== 'darwin') return;
+  writeFileSync(
+    join(binDir, 'sandbox-exec'),
+    [
+      '#!/bin/sh',
+      "if /usr/bin/sandbox-exec -p '(version 1) (allow default)' true 2>/dev/null; then",
+      '  exec /usr/bin/sandbox-exec "$@"',
+      'fi',
+      'if [ "$1" = "-f" ] || [ "$1" = "-p" ]; then shift 2; fi',
+      'exec "$@"',
+    ].join('\n') + '\n',
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(binDir, 'ps'),
+    [
+      '#!/bin/sh',
+      'if /bin/ps "$@" 2>/dev/null; then',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "-p" ] && [ -n "$2" ] && kill -0 "$2" 2>/dev/null; then',
+      '  echo "Mon Jan  1 00:00:00 2026"',
+      '  exit 0',
+      'fi',
+      'exit 1',
+    ].join('\n') + '\n',
+    { mode: 0o755 },
+  );
+}
+
+test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and merges on strike 2', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-state-'));
+  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-bin-'));
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
+    makeNestedSeatbeltFallbackShim(binDir);
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+
+    let post429RefreshCount = 0;
+    pools.refreshQuota = async () => {
+      const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
+      if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
+        post429RefreshCount += 1;
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        AGB_AGY_BIN: wrapperPath,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, ['T1']);
+        assert.equal(post429RefreshCount, 1);
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+    rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
+test('post-429: failing-probe fall-through trips circuit breaker once with single refreshQuota call', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-fail-state-'));
+  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-fail-bin-'));
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
+    makeNestedSeatbeltFallbackShim(binDir);
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+
+    let post429RefreshCount = 0;
+    pools.refreshQuota = async () => {
+      const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
+      if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
+        post429RefreshCount += 1;
+        pools.recordQuotaFailure();
+        return { ok: false, error: 'simulated post-429 probe failure', tripped: true };
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        AGB_AGY_BIN: wrapperPath,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, []);
+        assert.match(report.failed.T1 ?? '', /circuit breaker/i);
+        assert.equal(post429RefreshCount, 1);
+        assert.equal(pools.quotaRefreshFailures, 1);
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+    rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
+test('post-429: non-rate-limited builder failure still invokes refreshQuota once post-dispatch', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-ctrl-state-'));
+  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-ctrl-bin-'));
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    makeNestedSeatbeltFallbackShim(binDir);
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+    const argvLog = join(state, 'agy-argv-seen');
+
+    let postFailureRefreshCount = 0;
+    pools.refreshQuota = async () => {
+      const argvLines = existsSync(argvLog) ? readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+      const builderDispatches = argvLines.filter((l) => l.includes('--model')).length;
+      if (builderDispatches === 1) {
+        postFailureRefreshCount += 1;
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'missing-result',
+        FAKE_STATE_DIR: state,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, []);
+        assert.equal(postFailureRefreshCount, 1);
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+    rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
