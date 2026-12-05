@@ -59,6 +59,9 @@ function createDryRunValidatingTransport() {
     }
     const answers = {};
     for (const [id, q] of entries) {
+      if (typeof q?.instructions !== 'string' || !q.instructions.trim()) {
+        throw new Error(`missing non-empty instructions on question ${id}`);
+      }
       if (q.type === 'noul') {
         answers[id] = { type: 'noul', noul: 0.94, confidence: 0.93 };
       } else if (q.type === 'choice') {
@@ -128,7 +131,7 @@ export function renderDecisionCalibrationMarkdown(report) {
     `- **Total Input Tokens**: \`${report.totalInputTokens}\``,
     `- **Total Output Tokens**: \`${report.totalOutputTokens}\` (non-generative System-1 scoring invariant)`,
     '',
-    '## Batch Latency & Wire Token Breakdown',
+    '## Batch Latency & Wire Telemetry',
     '',
     '| Batch | Primitive Mode | Questions | Status | Latency (ms) | Input Tokens | Output Tokens |',
     '| :--- | :--- | :---: | :---: | :---: | :---: | :---: |',

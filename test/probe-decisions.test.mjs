@@ -72,6 +72,8 @@ test('probeDecisionGemmaLive: custom transport executes 4 batches, verifies 0 ou
         seenCounts.push(entries.length);
         const answers = {};
         for (const [id, q] of entries) {
+          assert.equal(typeof q.instructions, 'string');
+          assert.ok(q.instructions.trim().length > 0);
           if (q.type === 'noul') answers[id] = { type: 'noul', noul: 0.91, confidence: 0.94 };
           else if (q.type === 'choice') {
             const keys = Object.keys(q.criteria);
@@ -110,7 +112,9 @@ test('probeDecisionGemmaLive: custom transport executes 4 batches, verifies 0 ou
 
     const md = readFileSync(res.receiptPath, 'utf8');
     assert.match(md, /Decision Gemma \(`gemini-decision-1`\) Live Calibration — 2026-12-05/);
+    assert.match(md, /## Batch Latency & Wire Telemetry/);
     assert.match(md, /Total Output Tokens.*`0`/);
+    assert.equal(md.includes('[REDACTED]'), false, 'clean calibration markdown must not trigger false-positive redaction');
     assert.equal(md.includes(secretKey), false, 'API key must never appear in calibration markdown');
   } finally {
     rmSync(outDir, { recursive: true, force: true });

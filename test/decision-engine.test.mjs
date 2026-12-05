@@ -908,3 +908,34 @@ test('gemini-decisions: isPlainObject rejects non-plain class instances in crite
   assert.equal(okNullProto.ok, true);
   assert.equal(okNullProto.answers[0].score, 1);
 });
+
+test('DecisionEngine.evaluate: normalizes string shorthand queries into non-empty instructions and rejects blank or non-object queries', async () => {
+  const seenBodies = [];
+  const eng = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async (_u, init) => {
+      const body = JSON.parse(init.body);
+      seenBodies.push(body);
+      const answers = {};
+      for (const [id, q] of Object.entries(body.questions)) {
+        assert.equal(typeof q.instructions, 'string');
+        assert.ok(q.instructions.trim().length > 0);
+        answers[id] = { type: q.type, noul: 0.92, confidence: 0.95 };
+      }
+      return { ok: true, status: 200, json: async () => ({ usage: { total_input_tokens: 42 }, answers }) };
+    },
+  });
+
+  const shorthand = await eng.noul(['First question?', 'Second question?'], { input: 'shared diff' });
+  assert.equal(shorthand.ok, true);
+  assert.equal(shorthand.answers.length, 2);
+  assert.equal(seenBodies[0].questions['0'].instructions, 'First question?');
+  assert.equal(seenBodies[0].questions['1'].instructions, 'Second question?');
+
+  for (const invalid of [[''], ['   '], [null], [42], [{}], [{ prompt: '' }], [{ prompt: '   ' }], [{ prompt: 123 }]]) {
+    const res = await eng.noul(invalid, { input: 'shared diff' });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /invalid question prompt/);
+  }
+});
