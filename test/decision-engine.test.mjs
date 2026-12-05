@@ -866,3 +866,45 @@ test('triageFindingsSystemOne and scoreColdstartTickets use per-slice batch() on
     else process.env.AGB_DECISION_ENGINE = prevEngineEnv;
   }
 });
+
+test('gemini-decisions: isPlainObject rejects non-plain class instances in criteria and legend while accepting null-prototype objects', async () => {
+  const nonPlainCriteria = Object.assign(new Date(0), { 0: 'Low', 1: 'High' });
+  const eng1 = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ answers: { '0': { type: 'score', score: 1, confidence: 0.9 } } }),
+    }),
+  });
+  const badCritRes = await eng1.score([{ prompt: 'q', criteria: nonPlainCriteria }]);
+  assert.equal(badCritRes.ok, false, 'Date instance with numeric properties must not be coerced as plain-object criteria');
+
+  const nonPlainLegend = Object.assign(new Date(0), { 0: 'None', 4: 'Critical' });
+  const eng2 = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ answers: { '0': { type: 'score', score: 2, confidence: 0.9, legend: nonPlainLegend } } }),
+    }),
+  });
+  const badLegRes = await eng2.score(['q']);
+  assert.equal(badLegRes.ok, false, 'Date instance must be rejected as non-plain legend');
+
+  const nullProtoCriteria = Object.assign(Object.create(null), { 0: 'Low', 1: 'High' });
+  const eng3 = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ answers: { '0': { type: 'score', score: 1, confidence: 0.95 } } }),
+    }),
+  });
+  const okNullProto = await eng3.score([{ prompt: 'q', criteria: nullProtoCriteria }]);
+  assert.equal(okNullProto.ok, true);
+  assert.equal(okNullProto.answers[0].score, 1);
+});
