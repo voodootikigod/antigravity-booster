@@ -205,9 +205,9 @@ flowchart TD
 - **Pool Hint**: `gemini`
 - **Objectives**:
   1. Run `npm run build` (`gate.build`) to recompile `dist/agb.mjs`, `dist/mcp-server.mjs`, `dist/hooks/pre-tool-use.bundle.mjs`, and `vendor/adlc/dist/**` from the merged `T1`–`T7` sources (do **not** run full `npm test` inside the builder — run only `npm run build` and the fast `node --test` suites below).
-  2. Verify `dist/hooks/pre-tool-use.bundle.mjs` has zero diff (`git diff -- dist/hooks/pre-tool-use.bundle.mjs`) since `hooks/**` sources are untouched, and run the bundle externals, hook-runner, plugin-layout, and MCP-apps test suites.
+  2. Verify `dist/hooks/pre-tool-use.bundle.mjs` has zero diff (`git diff -- dist/hooks/pre-tool-use.bundle.mjs`) since `hooks/**` sources are untouched, and run the bundle externals and plugin-layout test suites inside Seatbelt (`test/mcp-apps.test.mjs` and `test/hook-runner.test.mjs` run in post-merge verification outside Seatbelt `(deny network*)`).
 - **Acceptance Criteria**:
-  - `npm run build` succeeds cleanly and bundle externals, hook-runner, plugin-layout, and MCP-apps tests pass against the rebuilt artifacts. Verify: `npm run build && node --test test/check-bundle-externals.test.mjs test/hook-runner.test.mjs test/plugin-layout.test.mjs test/mcp-apps.test.mjs`
+  - `npm run build` succeeds cleanly and bundle externals and plugin-layout tests pass against the rebuilt artifacts. Verify: `npm run build && node --test test/check-bundle-externals.test.mjs test/plugin-layout.test.mjs`
 
 --------------------------------------------------------------------------------
 
