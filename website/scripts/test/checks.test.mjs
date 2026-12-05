@@ -98,9 +98,11 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
   const baseline = JSON.parse(readFileSync(path.join(websiteRoot, '..', 'evals', 'baseline.json'), 'utf8'));
 
   assert.equal(Object.keys(baseline.ratchets).length, 34, 'expected 34 CI ratchets in evals/baseline.json');
+  const dgVerif = baseline.referenceMetrics.decisionGemmaVerificationBillableTokens.toLocaleString('en-US');
   const dgBillable = baseline.referenceMetrics.decisionGemmaTotalBillableTokens.toLocaleString('en-US');
   const dgInput = baseline.referenceMetrics.decisionGemmaSystem1InputTokens.toLocaleString('en-US');
   const dgWireSave = `${baseline.referenceMetrics.decisionGemmaSharedInputWireSavingsVsJevPct.toFixed(2)}%`;
+  const dgVerifPreV2Save = `${baseline.referenceMetrics.decisionGemmaVerificationTokenReductionVsPreV2Pct.toFixed(2)}%`;
   const dgPreV2Save = `${baseline.referenceMetrics.decisionGemmaTokenReductionVsPreV2Pct.toFixed(2)}%`;
   const kvPrefixPct = `${baseline.referenceMetrics.v20KvCacheSharedPrefixPct.toFixed(1)}%`;
 
@@ -129,9 +131,11 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     '34 CI ratchets',
     'gemini-decision-1',
     'agbFlashJsonGate',
+    dgVerif,
     dgBillable,
     dgInput,
     dgWireSave,
+    dgVerifPreV2Save,
     dgPreV2Save,
     kvPrefixPct,
     'agb holdout',
@@ -150,8 +154,11 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     '20261030',
     'gemini-decision-1',
     'agbFlashJsonGate',
+    dgVerif,
     dgBillable,
     dgWireSave,
+    dgVerifPreV2Save,
+    dgPreV2Save,
     kvPrefixPct,
     'agb holdout',
     '34',
@@ -164,9 +171,11 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     'agbFlashJsonGate',
     'agbPerItemSystem1Jev',
     'agbDecisionGemma',
+    dgVerif,
     dgBillable,
     dgInput,
     dgWireSave,
+    dgVerifPreV2Save,
     dgPreV2Save,
     '24 / 24',
     'npm run eval:decisions',
@@ -192,9 +201,11 @@ test('homepage and docs intro benchmark summaries stay aligned with canonical be
     '8-Arm Decision Gemma and Token-Efficiency Comparator',
     'v2.0 Software Factory Live Capability Benchmarks',
     'agbFlashJsonGate',
+    dgVerif,
     dgBillable,
     dgInput,
     dgWireSave,
+    dgVerifPreV2Save,
     dgPreV2Save,
     kvPrefixPct,
     'agb holdout',

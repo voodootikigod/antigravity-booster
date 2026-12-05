@@ -939,3 +939,72 @@ test('DecisionEngine.evaluate: normalizes string shorthand queries into non-empt
     assert.match(res.error, /invalid question prompt/);
   }
 });
+
+test('ARL F-010, F-011, F-001: extractOutputTokens surfaces non-zero usage, coerceGeminiScoreCriteria sorts fractional numeric keys, and HTTP 500 does not retry per-primitive', async () => {
+  // F-010: non-zero total_output_tokens is surfaced accurately on both evaluate() and batch()
+  const outEng = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async (_u, init) => {
+      const body = JSON.parse(init.body);
+      const answers = Object.fromEntries(
+        Object.entries(body.questions).map(([id, q]) => [id, { type: q.type, noul: 0.9, confidence: 0.95 }]),
+      );
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ usage: { total_input_tokens: 50, total_output_tokens: 17 }, answers }),
+      };
+    },
+  });
+  const evalOut = await outEng.noul([{ id: 'q1', prompt: 'Check?' }], { input: 'diff' });
+  assert.equal(evalOut.ok, true);
+  assert.equal(evalOut.outputTokens, 17);
+  const batchOut = await outEng.batch([{ id: 'q1', primitive: 'noul', prompt: 'Check?' }], { input: 'diff' });
+  assert.equal(batchOut.ok, true);
+  assert.equal(batchOut.outputTokens, 17);
+
+  // F-011: mixed integer + fractional numeric keys preserve numeric order instead of ECMA-262 index-first order
+  let seenCriteria = null;
+  const fracEng = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async (_u, init) => {
+      const body = JSON.parse(init.body);
+      seenCriteria = body.questions['0'].criteria;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ answers: { '0': { type: 'score', score: 1, confidence: 0.95 } } }),
+      };
+    },
+  });
+  const fracRes = await fracEng.score([{ prompt: 'q', criteria: { 0: 'Low', 0.5: 'Medium', 1: 'Critical' } }]);
+  assert.equal(fracRes.ok, true);
+  assert.deepEqual(seenCriteria, ['Low', 'Medium', 'Critical']);
+  const dupNumericRes = await fracEng.score([{ prompt: 'q', criteria: { '1': 'Low', '1.0': 'Duplicate' } }]);
+  assert.equal(dupNumericRes.ok, false);
+
+  // F-001: HTTP 500 / timeout on batch() escalates immediately in 1 request without retrying per-primitive
+  let http500Calls = 0;
+  const fail500Eng = new DecisionEngine({
+    provider: 'gemini-decisions',
+    apiKey: KEY,
+    transport: async () => {
+      http500Calls += 1;
+      return { ok: false, status: 500 };
+    },
+  });
+  const triage500 = await triageFindingsSystemOne(fail500Eng, {
+    findings: [{ id: 'F-1', claim: 'Defect', evidence: 'ev' }],
+  });
+  assert.equal(triage500.ok, false);
+  assert.equal(http500Calls, 1, 'HTTP 500 must not trigger 4 extra per-primitive calls');
+
+  http500Calls = 0;
+  const cold500 = await scoreColdstartTickets(fail500Eng, {
+    tickets: [{ id: 'T-1', body: 'Do work' }],
+  });
+  assert.equal(cold500.ok, false);
+  assert.equal(http500Calls, 1, 'HTTP 500 must not trigger 2 extra per-primitive calls');
+});

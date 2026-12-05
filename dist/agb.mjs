@@ -8932,6 +8932,11 @@ function extractInputTokens(json) {
     json?.usage?.total_input_tokens ?? json?.usage?.totalInputTokens ?? json?.usage?.inputTokens ?? json?.inputTokens
   ) ?? 0;
 }
+function extractOutputTokens(json) {
+  return num(
+    json?.usage?.total_output_tokens ?? json?.usage?.totalOutputTokens ?? json?.usage?.candidatesTokenCount ?? json?.usage?.outputTokens ?? json?.outputTokens
+  ) ?? 0;
+}
 function coerceGeminiScoreCriteria(rawCriteria) {
   if (rawCriteria === void 0) {
     return [...DEFAULT_GEMINI_SCORE_CRITERIA];
@@ -8957,7 +8962,20 @@ function coerceGeminiScoreCriteria(rawCriteria) {
     throw new Error("invalid score criteria");
   }
   const contiguous = keys.every((k) => /^(?:0|[1-9]\d*)$/.test(k) && Number(k) < len);
-  const rawValues = contiguous ? Array.from({ length: len }, (_, i) => rawCriteria[String(i)]) : Object.values(rawCriteria);
+  let rawValues;
+  if (contiguous) {
+    rawValues = Array.from({ length: len }, (_, i) => rawCriteria[String(i)]);
+  } else if (keys.every((k) => k.trim().length > 0 && Number.isFinite(Number(k)))) {
+    const sortedKeys = [...keys].sort((a, b) => Number(a) - Number(b));
+    for (let i = 1; i < sortedKeys.length; i++) {
+      if (Number(sortedKeys[i]) === Number(sortedKeys[i - 1])) {
+        throw new Error("invalid score criteria");
+      }
+    }
+    rawValues = sortedKeys.map((k) => rawCriteria[k]);
+  } else {
+    rawValues = Object.values(rawCriteria);
+  }
   const out = rawValues.map((v) => {
     if (v === null || v === void 0) throw new Error("invalid score criteria");
     const s = String(v).trim();
@@ -9136,13 +9154,23 @@ async function runSlicedBatch(engine, items, sliceSize, buildSlice) {
     let res;
     try {
       res = await engine.batch(questions, { input });
-    } catch {
-      return null;
+    } catch (err) {
+      return {
+        ok: false,
+        retryPerPrimitive: offset === 0 && isUnsupportedBatchHttp400(err),
+        error: err?.message ?? "engine error"
+      };
     }
-    if (!good(res, questions.length)) return null;
+    if (!good(res, questions.length)) {
+      return {
+        ok: false,
+        retryPerPrimitive: offset === 0 && isUnsupportedBatchHttp400(res),
+        error: res?.error ?? "engine error"
+      };
+    }
     collected.push({ slice, answers: res.answers });
   }
-  return collected;
+  return { ok: true, slices: collected };
 }
 async function triageFindingsSystemOne(engine, { findings, targetType, context } = {}) {
   const list = Array.isArray(findings) ? findings : [];
@@ -9159,7 +9187,7 @@ Context: ${clip(context, 800)}`;
   let vAnswers, sAnswers, rAnswers, bAnswers;
   if (canUseDecisionBatch(engine)) {
     const clippedCtx = clip(context, 800);
-    const slices = await runSlicedBatch(engine, list, TRIAGE_BATCH_FINDINGS, (slice, offset) => {
+    const batchRes = await runSlicedBatch(engine, list, TRIAGE_BATCH_FINDINGS, (slice, offset) => {
       const findingBlocks = slice.map(
         (f, i) => `[${offset + i}] ${targetType ?? "change"} finding: ${clip(f?.claim, 800)}
 Evidence: ${clip(f?.evidence, 800)}`
@@ -9177,12 +9205,12 @@ Evidence: ${clip(f?.evidence, 800)}`
       });
       return { questions, input };
     });
-    if (slices) {
+    if (batchRes.ok) {
       vAnswers = [];
       sAnswers = [];
       rAnswers = [];
       bAnswers = [];
-      for (const { slice, answers } of slices) {
+      for (const { slice, answers } of batchRes.slices) {
         for (let i = 0; i < slice.length; i++) {
           vAnswers.push(answers[i * 4]);
           sAnswers.push(answers[i * 4 + 1]);
@@ -9190,6 +9218,8 @@ Evidence: ${clip(f?.evidence, 800)}`
           bAnswers.push(answers[i * 4 + 3]);
         }
       }
+    } else if (!batchRes.retryPerPrimitive) {
+      return escalateAll("engine error");
     }
   }
   if (!vAnswers) {
@@ -9250,7 +9280,7 @@ async function scoreColdstartTickets(engine, { tickets, gate } = {}) {
 Ticket ${t?.id}: ${clip(t?.body ?? t?.spec ?? t?.description ?? JSON.stringify(t), 2e3)}`;
   let exAnswers, gapAnswers;
   if (canUseDecisionBatch(engine)) {
-    const slices = await runSlicedBatch(engine, list, COLDSTART_BATCH_TICKETS, (slice, offset) => {
+    const batchRes = await runSlicedBatch(engine, list, COLDSTART_BATCH_TICKETS, (slice, offset) => {
       const input = [
         `Gate: ${gate ?? "coldstart"}`,
         ...slice.map(
@@ -9267,15 +9297,17 @@ Ticket ${t?.id}: ${clip(t?.body ?? t?.spec ?? t?.description ?? JSON.stringify(t
       });
       return { questions, input };
     });
-    if (slices) {
+    if (batchRes.ok) {
       exAnswers = [];
       gapAnswers = [];
-      for (const { slice, answers } of slices) {
+      for (const { slice, answers } of batchRes.slices) {
         for (let i = 0; i < slice.length; i++) {
           exAnswers.push(answers[i * 2]);
           gapAnswers.push(answers[i * 2 + 1]);
         }
       }
+    } else if (!batchRes.retryPerPrimitive) {
+      return escalateAll("engine error");
     }
   }
   if (!exAnswers) {
@@ -9309,7 +9341,7 @@ ${body(t)}` })))
   });
   return { ok: true, scores };
 }
-var PRIMITIVES, DEFAULT_TIMEOUT_MS, MAX_DECISION_DIFF_CHARS, MAX_BATCH_QUESTIONS, MIN_CONFIDENCE, LOOPBACK_HOSTS, PROVIDERS, DECISION_PROVIDERS, num, unitNum, DEFAULT_GEMINI_SCORE_CRITERIA, DecisionEngine, good, isEngine, clip, VERDICTS, ROUTES, SEV_RANK, SEV_BANDS, TRIAGE_BATCH_FINDINGS, COLDSTART_BATCH_TICKETS, canUseDecisionBatch;
+var PRIMITIVES, DEFAULT_TIMEOUT_MS, MAX_DECISION_DIFF_CHARS, MAX_BATCH_QUESTIONS, MIN_CONFIDENCE, LOOPBACK_HOSTS, PROVIDERS, DECISION_PROVIDERS, num, unitNum, DEFAULT_GEMINI_SCORE_CRITERIA, DecisionEngine, good, isEngine, clip, VERDICTS, ROUTES, SEV_RANK, SEV_BANDS, TRIAGE_BATCH_FINDINGS, COLDSTART_BATCH_TICKETS, canUseDecisionBatch, isUnsupportedBatchHttp400;
 var init_decision_engine = __esm({
   "lib/decision-engine.mjs"() {
     PRIMITIVES = ["noul", "choice", "score"];
@@ -9398,6 +9430,7 @@ var init_decision_engine = __esm({
           );
           const answers = [];
           let inputTokens = 0;
+          let outputTokens = 0;
           let responseModel = this.model;
           for (const req of chunkRequests) {
             const json = await this.postDecisions(req);
@@ -9422,6 +9455,7 @@ var init_decision_engine = __esm({
             if (chunkAnswers.some((a) => a === null)) throw new Error("malformed answer");
             answers.push(...chunkAnswers);
             inputTokens += extractInputTokens(json);
+            outputTokens += extractOutputTokens(json);
             if (json.model) responseModel = json.model;
           }
           return {
@@ -9430,7 +9464,7 @@ var init_decision_engine = __esm({
             model: responseModel,
             latencyMs: Date.now() - started,
             inputTokens,
-            outputTokens: 0,
+            outputTokens,
             answers
           };
         } catch (err) {
@@ -9470,6 +9504,7 @@ var init_decision_engine = __esm({
             );
             const answers = [];
             let inputTokens2 = 0;
+            let outputTokens2 = 0;
             let responseModel2 = this.model;
             for (const req of chunkRequests) {
               const json = await this.postDecisions(req);
@@ -9483,6 +9518,7 @@ var init_decision_engine = __esm({
                 answers.push(norm);
               }
               inputTokens2 += extractInputTokens(json);
+              outputTokens2 += extractOutputTokens(json);
               if (json.model) responseModel2 = json.model;
             }
             return {
@@ -9491,7 +9527,7 @@ var init_decision_engine = __esm({
               model: responseModel2,
               latencyMs: Date.now() - started,
               inputTokens: inputTokens2,
-              outputTokens: 0,
+              outputTokens: outputTokens2,
               answers
             };
           }
@@ -9512,6 +9548,7 @@ var init_decision_engine = __esm({
           );
           const reassembled = new Array(items.length);
           let inputTokens = 0;
+          let outputTokens = 0;
           let responseModel = this.model;
           for (let g = 0; g < groupEntries.length; g++) {
             const res = groupResults[g];
@@ -9520,6 +9557,7 @@ var init_decision_engine = __esm({
               throw new Error(res?.error || "batch group failed");
             }
             inputTokens += num(res.inputTokens) ?? 0;
+            outputTokens += num(res.outputTokens) ?? 0;
             if (res.model) responseModel = res.model;
             for (let j = 0; j < entries.length; j++) {
               reassembled[entries[j].idx] = res.answers[j];
@@ -9531,7 +9569,7 @@ var init_decision_engine = __esm({
             model: responseModel,
             latencyMs: Date.now() - started,
             inputTokens,
-            outputTokens: 0,
+            outputTokens,
             answers: reassembled
           };
         } catch (err) {
@@ -9563,6 +9601,10 @@ var init_decision_engine = __esm({
     TRIAGE_BATCH_FINDINGS = 10;
     COLDSTART_BATCH_TICKETS = 20;
     canUseDecisionBatch = (engine) => engine.provider === "gemini-decisions" && typeof engine.batch === "function" && process.env.AGB_DECISION_BATCH !== "0";
+    isUnsupportedBatchHttp400 = (errOrRes) => {
+      const msg = typeof errOrRes === "string" ? errOrRes : String(errOrRes?.error ?? errOrRes?.message ?? "");
+      return /^HTTP 400\b/.test(msg);
+    };
   }
 });
 

@@ -67,6 +67,7 @@ const HERMETIC_ENV_KEYS = [
   'AGB_DECISION_BATCH',
   'GEMINI_API_KEY',
   'TYPESAFE_API_KEY',
+  'AGB_KEV_API_KEY',
   'AGB_KEV_BASE_URL',
   'FAKE_HOLLOW_TEST_MODE',
   'FAKE_STATE_DIR',
@@ -248,7 +249,18 @@ function meterTransport(inner, meter, normalize) {
   return async (url, init) => {
     meter.requests += 1;
     meter.inputTokens += utf8Tokens(normalize(init?.body ?? ''));
-    return inner(url, init);
+    const res = await inner(url, init);
+    const origJson = res.json.bind(res);
+    return {
+      ...res,
+      json: async () => {
+        const payload = await origJson();
+        meter.outputTokens += Number(
+          payload?.usage?.total_output_tokens ?? payload?.usage?.outputTokens ?? 0,
+        );
+        return payload;
+      },
+    };
   };
 }
 
@@ -454,7 +466,11 @@ function finish(prompt) {
   else if (model.includes('medium') || model.includes('sonnet')) outputPerTurn = 160;
   const outputTokens = outputPerTurn * turns;
   const telemetry = { input_tokens: inputTokens, cached_tokens: cachedTokens, output_tokens: outputTokens };
-  const kind = prompt.includes('[[AGB-FLASH-JSON-GATE]]') ? 'gate' : 'system2';
+  const kind = prompt.includes('[[AGB-FLASH-JSON-GATE]]')
+    ? 'gate'
+    : prompt.includes('[[BENCH-BUILD]]')
+      ? 'build'
+      : 'system2';
   if (cfg.logPath) {
     fs.appendFileSync(cfg.logPath, JSON.stringify({ kind, model: kind === 'gate' ? 'flash' : 'other', turns, inputTokens, cachedTokens, outputTokens }) + '\\n');
   }
@@ -616,6 +632,7 @@ async function withHermeticBench(prefix, fn) {
   }
   process.env.NODE_ENV = 'test';
   process.env.NODE_TEST_CONTEXT = '1';
+  process.env.AGB_DECISION_ENGINE = '0';
   const rawRoot = mkdtempSync(join(tmpdir(), prefix));
   let tempRoot = rawRoot;
   try {
@@ -644,32 +661,50 @@ function readAgyLog(logPath) {
 }
 
 function summarizeAgyLog(entries) {
+  const build = entries.filter((e) => e.kind === 'build');
   const gate = entries.filter((e) => e.kind === 'gate');
-  const pool = entries.filter((e) => e.kind !== 'gate');
+  const verif = entries.filter((e) => e.kind !== 'build' && e.kind !== 'gate');
   const sum = (arr, k) => arr.reduce((s, e) => s + (e[k] ?? 0), 0);
+  const buildBillableTokens = build.reduce((s, e) => s + billable(e), 0);
+  const gateBillableTokens = gate.reduce((s, e) => s + billable(e), 0);
+  const verificationSystem2BillableTokens = verif.reduce((s, e) => s + billable(e), 0);
   return {
+    buildAgyRequests: build.length,
+    buildBillableTokens,
     gateAgyRequests: gate.length,
     gateOutputTokens: sum(gate, 'outputTokens'),
-    gateBillableTokens: gate.reduce((s, e) => s + billable(e), 0),
-    system2AgyPoolRequests: pool.length,
-    system2BillableTokens: pool.reduce((s, e) => s + billable(e), 0),
+    gateBillableTokens,
+    verificationAgyPoolRequests: verif.length,
+    verificationSystem2BillableTokens,
+    system2AgyPoolRequests: build.length + verif.length,
+    system2BillableTokens: buildBillableTokens + verificationSystem2BillableTokens,
   };
 }
 
 function armResult(label, provider, meter, log, caught) {
   const s = summarizeAgyLog(log);
   const system1InputTokens = meter.inputTokens;
+  const system1OutputTokens = meter.outputTokens ?? 0;
+  const verificationBillableTokens =
+    s.verificationSystem2BillableTokens +
+    s.gateBillableTokens +
+    system1InputTokens +
+    system1OutputTokens * 3;
   return {
     label,
     provider,
+    buildAgyRequests: s.buildAgyRequests,
+    buildBillableTokens: s.buildBillableTokens,
+    verificationAgyPoolRequests: s.verificationAgyPoolRequests,
+    verificationBillableTokens,
     system1HttpRequests: meter.requests,
     system1InputTokens,
-    system1OutputTokens: 0,
+    system1OutputTokens,
     gateAgyRequests: s.gateAgyRequests,
     gateOutputTokens: s.gateOutputTokens,
     system2AgyPoolRequests: s.system2AgyPoolRequests,
     system2BillableTokens: s.system2BillableTokens,
-    totalBillableTokens: s.system2BillableTokens + s.gateBillableTokens + system1InputTokens,
+    totalBillableTokens: s.buildBillableTokens + verificationBillableTokens,
     defectsAndMutantsCaught: caught,
     totalPlantedDefectsAndMutants: 2,
     recall: caught / 2,
@@ -732,10 +767,7 @@ export async function runDecisionGemmaComparatorBenchmark() {
       return logPath;
     }
 
-    // --- non-agb baselines ---
-    async function runSingleModelArm(label, { selfReview }) {
-      const logPath = startArm(label);
-      let defectCaught = false;
+    async function runSixBuilds() {
       for (const t of tickets) {
         const ctx = `Ticket ${t.id}: ${t.title}\n${t.body}\nScope: ${t.scope.join(', ')}\nRepo: ${repoDir}\nDiff:\n${t.diff}`;
         await runAgy({
@@ -745,7 +777,17 @@ export async function runDecisionGemmaComparatorBenchmark() {
           cwd: repoDir,
           repo: repoDir,
         });
-        if (selfReview) {
+      }
+    }
+
+    // --- non-agb baselines ---
+    async function runSingleModelArm(label, { selfReview }) {
+      const logPath = startArm(label);
+      await runSixBuilds();
+      let defectCaught = false;
+      if (selfReview) {
+        for (const t of tickets) {
+          const ctx = `Ticket ${t.id}: ${t.title}\n${t.body}\nScope: ${t.scope.join(', ')}\nRepo: ${repoDir}\nDiff:\n${t.diff}`;
           const res = await runAgy({
             model: BUILDER_MODEL,
             prompt: `[[BENCH-SELF-REVIEW]]\nReview the change you just wrote and list defects as JSON.\n${ctx}`,
@@ -768,13 +810,19 @@ export async function runDecisionGemmaComparatorBenchmark() {
           }
         }
       }
-      return armResult(label, 'none', { requests: 0, inputTokens: 0 }, readAgyLog(logPath), defectCaught ? 1 : 0);
+      return armResult(label, 'none', { requests: 0, inputTokens: 0, outputTokens: 0 }, readAgyLog(logPath), defectCaught ? 1 : 0);
     }
 
     // --- agb arms ---
     async function runAgbArm(label, opts) {
-      const logPath = startArm(label, { legacyMultiTurn: opts.legacyMultiTurn, codegraph: opts.enableCodegraph });
-      const meter = { requests: 0, inputTokens: 0 };
+      const logPath = startArm(label, { legacyMultiTurn: false, codegraph: opts.enableCodegraph });
+      await runSixBuilds();
+      writeFileSync(
+        modeFile,
+        JSON.stringify({ logPath, legacyMultiTurn: opts.legacyMultiTurn, paths: normPaths, flashSlugs }),
+        'utf8',
+      );
+      const meter = { requests: 0, inputTokens: 0, outputTokens: 0 };
       let engine = false;
       let provider = 'none';
       if (opts.system1 === 'flash') {
@@ -922,6 +970,18 @@ export async function runDecisionGemmaComparatorBenchmark() {
     const tier1 = arms.agbTier1Codegraph;
     const preV2 = arms.preV2Agb;
     const comparisons = {
+      verificationTokenReductionVsPreV2Pct: pctReduction(
+        preV2.verificationBillableTokens,
+        gemma.verificationBillableTokens,
+      ),
+      verificationTokenReductionVsTier1Pct: pctReduction(
+        tier1.verificationBillableTokens,
+        gemma.verificationBillableTokens,
+      ),
+      verificationTokenReductionVsFlashJsonGatePct: pctReduction(
+        flash.verificationBillableTokens,
+        gemma.verificationBillableTokens,
+      ),
       tokenReductionVsPreV2Pct: pctReduction(preV2.totalBillableTokens, gemma.totalBillableTokens),
       tokenReductionVsTier1Pct: pctReduction(tier1.totalBillableTokens, gemma.totalBillableTokens),
       tokenReductionVsFlashJsonGatePct: pctReduction(flash.totalBillableTokens, gemma.totalBillableTokens),
@@ -932,6 +992,7 @@ export async function runDecisionGemmaComparatorBenchmark() {
         flash.system2AgyPoolRequests + flash.gateAgyRequests - gemma.system2AgyPoolRequests,
     };
 
+    const allArms = Object.values(arms);
     const agbArms = [
       arms.preV2Agb,
       arms.agbTier0Core,
@@ -941,6 +1002,9 @@ export async function runDecisionGemmaComparatorBenchmark() {
       arms.agbDecisionGemma,
     ];
     const ok =
+      allArms.every(
+        (a) => a.buildAgyRequests === 6 && a.buildBillableTokens === arms.defaultAgy.buildBillableTokens,
+      ) &&
       agbArms.every((a) => a.recall === 1.0) &&
       gemma.system1OutputTokens === 0 &&
       gemma.gateOutputTokens === 0 &&
@@ -951,7 +1015,8 @@ export async function runDecisionGemmaComparatorBenchmark() {
       comparisons.httpRequestsSavedVsJev > 0 &&
       comparisons.tokenReductionVsFlashJsonGatePct > 0 &&
       comparisons.agyPoolRequestsSavedVsFlashJsonGate > 0 &&
-      comparisons.tokenReductionVsPreV2Pct >= 85;
+      comparisons.verificationTokenReductionVsPreV2Pct >= 85 &&
+      comparisons.tokenReductionVsPreV2Pct >= 75;
 
     return {
       ok,
@@ -1051,9 +1116,9 @@ export async function runDecisionGemmaRecipeCalibrationBenchmark() {
       );
     });
     add('scoreColdstartTickets', 'http-500-escalates', async () => {
-      const { engine } = makeEngine({ http500: true });
+      const { engine, log } = makeEngine({ http500: true });
       const r = await scoreColdstartTickets(engine, { tickets: csTickets });
-      return r.ok === false && r.scores.every((s) => s.system2 && !s.executable);
+      return r.ok === false && log.length === 1 && r.scores.every((s) => s.system2 && !s.executable);
     });
 
     // --- screenTicketFastShip ---

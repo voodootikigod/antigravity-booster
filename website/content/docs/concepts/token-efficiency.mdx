@@ -78,24 +78,24 @@ Reproducible offline via `node --test test/token-efficiency-v2.test.mjs` (`evals
 
 To isolate the exact contribution of `gemini-decision-1` against both single-model `agy` workflows and alternative gating architectures, [`evals/decision-gemma-bench.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/decision-gemma-bench.mjs) runs an 8-arm comparator across a 6-ticket software factory workload containing `2` planted critical hazards (`1` authentication-bypass defect in `T-AUTH` and `1` surviving AST mutant in `T-HOLLOW`).
 
-**Measurement boundary:** System-2 (`agy`) builder, prosecutor, and review invocations are metered via deterministic `mockAgy` fixtures (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), whereas System-1 wire token counts and HTTP round-trips come from real [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) payload serialization against the `v1beta/decisions` contract:
+**Measurement boundary:** Every arm executes the identical `6` builder invocations (`43,261` shared build billable tokens) plus its arm-specific verification pipeline through deterministic `mockAgy` fixtures (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), whereas System-1 wire token counts and HTTP round-trips come from real [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) payload serialization against the `v1beta/decisions` contract:
 
-| Comparator Arm | System-2 `agy` Pool Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Total Billable Tokens | Recall |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `defaultAgy` (builder only) | `6` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
-| `agyBestPractices` (same-model `--json-schema` review) | `12` | `0` | `0` | `0` | `0` | `86,667` | `1 / 2` (`50.0%`) |
-| `preV2Agb` (legacy multi-dry + LLM arbiter) | `65` | `0` | `0` | `0` | `0` | `428,934` | **`2 / 2` (`100.0%`)** |
-| `agbTier0Core` (zero-dependency core) | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
-| `agbTier1Codegraph` (+ `.codegraph/` index) | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
-| `agbFlashJsonGate` (+ generative Flash-tier `--json-schema` gate) | `12` | `19` | `0` | `0` | `1,520` | `63,776` | **`2 / 2` (`100.0%`)** |
-| `agbPerItemSystem1Jev` (+ per-item System-1 without shared `input`) | `12` | `0` | `19` | `37,842` | `0` | `79,797` | **`2 / 2` (`100.0%`)** |
-| **`agbDecisionGemma` (`gemini-decision-1` shared `input` + `batch()`)** | **`12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`2 / 2` (`100.0%`)** |
+| Comparator Arm | Build + Verif `agy` Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Verification Tokens | End-to-End Total Tokens | Recall |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `defaultAgy` (builder only) | `6 + 0` | `0` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
+| `agyBestPractices` (same-model `--json-schema` review) | `6 + 6` | `0` | `0` | `0` | `0` | `43,406` | `86,667` | `1 / 2` (`50.0%`) |
+| `preV2Agb` (legacy multi-dry + LLM arbiter) | `6 + 65` | `0` | `0` | `0` | `0` | `428,934` | `472,195` | **`2 / 2` (`100.0%`)** |
+| `agbTier0Core` (zero-dependency core) | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
+| `agbTier1Codegraph` (+ `.codegraph/` index) | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
+| `agbFlashJsonGate` (+ generative Flash-tier `--json-schema` gate) | `6 + 12` | `19` | `0` | `0` | `1,520` | `63,776` | `107,037` | **`2 / 2` (`100.0%`)** |
+| `agbPerItemSystem1Jev` (+ per-item System-1 without shared `input`) | `6 + 12` | `0` | `19` | `37,842` | `0` | `79,797` | `123,058` | **`2 / 2` (`100.0%`)** |
+| **`agbDecisionGemma` (`gemini-decision-1` shared `input` + `batch()`)** | **`6 + 12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`100,534`** | **`2 / 2` (`100.0%`)** |
 
 Why `gemini-decision-1` (`agbDecisionGemma`) outperforms a Flash-tier generative `--json-schema` gate (`agbFlashJsonGate`) and per-item System-1 (`agbPerItemSystem1Jev`):
 
-- **Zero System-1 output tokens (`0` vs. `1,520`):** Generative JSON gates emit structured output tokens on every coldstart, lens-skip, fast-ship, and arbiter check; `gemini-decision-1` scores `noul`, `choice`, and `score` questions in a single forward pass with `0` output tokens (`-10.20%` total billable tokens vs. `agbFlashJsonGate`, `-86.65%` vs. `preV2Agb`).
+- **Zero System-1 output tokens (`0` vs. `1,520`):** Generative JSON gates emit structured output tokens on every coldstart, lens-skip, fast-ship, and arbiter check; `gemini-decision-1` scores `noul`, `choice`, and `score` questions in a single forward pass with `0` output tokens (`-10.20%` verification billable tokens and `-6.08%` end-to-end vs. `agbFlashJsonGate`, `-86.65%` verification and `-78.71%` end-to-end vs. `preV2Agb`).
 - **Zero `agy` CLI pool slots consumed (`-19` `agy` pool requests vs. `agbFlashJsonGate`):** Running gating inside `agy` competes for the `gemini-flash` CLI semaphore (`cap: 8`), whereas `v1beta/decisions` executes over direct HTTPS without occupying builder or specialist-lens worker slots.
-- **Shared-`input` + mixed-primitive `batch()` (`-59.52%` System-1 wire tokens, `-7` HTTP POSTs vs. `agbPerItemSystem1Jev`):** Sending the diff once in `body.input` and packing `choice + score + noul` triage and coldstart questions into one POST cuts System-1 wire tokens from `37,842` to `15,318` and HTTP round-trips from `19` to `12`.
+- **Shared-`input` + mixed-primitive `batch()` (`-59.52%` System-1 wire tokens, `-7` HTTP POSTs vs. `agbPerItemSystem1Jev`):** Sending the diff once in `body.input` and packing `choice + score + noul` triage and coldstart questions into one POST cuts System-1 wire tokens from `37,842` to `15,318` and HTTP round-trips from `19` to `12`, achieving `100%` (`2/2`) hazard recall for only `+16.00%` more end-to-end tokens than `agyBestPractices` (`100,534` vs. `86,667`, `50.0%` recall).
 
 See [8-Arm Decision Gemma and Token-Efficiency Comparator](/docs/reference/benchmarks#8-arm-decision-gemma-and-token-efficiency-comparator) for the full comparative charts and ratchet thresholds.
 

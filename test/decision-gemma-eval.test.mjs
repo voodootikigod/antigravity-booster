@@ -46,6 +46,10 @@ test('comparator: hermetic 8-arm harness shape and acceptance checks', { timeout
     for (const f of [
       'label',
       'provider',
+      'buildAgyRequests',
+      'buildBillableTokens',
+      'verificationAgyPoolRequests',
+      'verificationBillableTokens',
       'system1HttpRequests',
       'system1InputTokens',
       'system1OutputTokens',
@@ -59,6 +63,9 @@ test('comparator: hermetic 8-arm harness shape and acceptance checks', { timeout
     ]) {
       assert.ok(f in arm, `${key}.${f}`);
     }
+    assert.equal(arm.buildAgyRequests, 6, `${key} meters all 6 builder turns`);
+    assert.equal(arm.buildBillableTokens, r.arms.defaultAgy.buildBillableTokens, `${key} shares identical build baseline`);
+    assert.equal(arm.totalBillableTokens, arm.buildBillableTokens + arm.verificationBillableTokens);
     assert.equal(arm.system1OutputTokens, 0);
     assert.equal(arm.recall, arm.defectsAndMutantsCaught / 2);
   }
@@ -82,9 +89,11 @@ test('comparator: hermetic 8-arm harness shape and acceptance checks', { timeout
   const diag = JSON.stringify({ comparisons: r.comparisons, arms: r.arms });
   assert.ok(r.comparisons.sharedInputWireSavingsVsJevPct >= 50, diag);
   assert.ok(r.comparisons.httpRequestsSavedVsJev > 0, diag);
+  assert.ok(r.comparisons.verificationTokenReductionVsFlashJsonGatePct > 0, diag);
   assert.ok(r.comparisons.tokenReductionVsFlashJsonGatePct > 0, diag);
   assert.ok(r.comparisons.agyPoolRequestsSavedVsFlashJsonGate > 0, diag);
-  assert.ok(r.comparisons.tokenReductionVsPreV2Pct >= 85, diag);
+  assert.ok(r.comparisons.verificationTokenReductionVsPreV2Pct >= 85, diag);
+  assert.ok(r.comparisons.tokenReductionVsPreV2Pct >= 75, diag);
   assert.equal(r.ok, true, diag);
 
   assert.deepEqual(r.calibrationPriors, {

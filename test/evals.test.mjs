@@ -354,6 +354,16 @@ test('runner: runAllEvals verifies all invariants, checks baseline ratchet, and 
     );
   }
 
+  // F-017: missing v2.0 / Decision Gemma sections in liveBenchmarks report clean failures instead of throwing TypeError
+  const missingV2 = structuredClone(results);
+  delete missingV2.liveBenchmarks.tokenEfficiency;
+  delete missingV2.liveBenchmarks.decisionGemmaComparator;
+  delete missingV2.liveBenchmarks.decisionGemmaRecipes;
+  delete missingV2.liveBenchmarks.v20Factory;
+  const missingCheck = compareAgainstBaseline(missingV2, baseline);
+  assert.equal(missingCheck.ok, false);
+  assert.equal(missingCheck.failedChecks.length, 8);
+
   const md = renderMarkdownReport(results);
   assert.match(md, /## Executive Summary: Headline Statistical Gains/);
   assert.match(md, /xychart-beta/);

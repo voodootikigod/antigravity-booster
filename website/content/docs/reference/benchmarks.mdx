@@ -409,35 +409,35 @@ Reproducible offline via `node --test test/decision-gemma-eval.test.mjs` (`runDe
 
 To keep evidence boundaries explicit, the benchmark separates three distinct measurement layers:
 
-1. **Hermetic `mockAgy` System-2 metering:** System-2 builder, prosecutor, and multi-lens review calls execute against a deterministic local `mockAgy` harness (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), keeping System-2 token counts and recall (`2 / 2` = `100%` on all `agb` arms) reproducible offline without network variance.
-2. **Real `DecisionEngine` System-1 wire serialization:** Every System-1 payload runs through production [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) against a strict `POST https://generativelanguage.googleapis.com/v1beta/decisions` wire validator (`x-goog-api-key`, shared `body.input`, single-POST mixed `choice + score + noul` `batch()`, `string[]` `score.criteria`, `40`-question chunking, and `0` output tokens).
+1. **Apples-to-apples hermetic `mockAgy` System-2 metering:** Every arm (`1` through `8`) executes the identical `6` builder invocations (`43,261` shared build billable tokens) plus its arm-specific verification pipeline through a deterministic local `mockAgy` harness (`harnessMode: "hermetic_mock_system2_with_real_wire_system1"`), keeping both `verificationBillableTokens` and `totalBillableTokens` (end-to-end build + verification) reproducible offline without network variance.
+2. **Real `DecisionEngine` System-1 wire serialization:** Every System-1 payload runs through production [`lib/decision-engine.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/lib/decision-engine.mjs) against a strict `POST https://generativelanguage.googleapis.com/v1beta/decisions` wire validator (`x-goog-api-key`, shared `body.input`, single-POST mixed `choice + score + noul` `batch()`, `string[]` `score.criteria`, `40`-question chunking, and response-extracted `0` output tokens).
 3. **External API pricing and latency priors (`calibrationPriors`):** Reference Gemini Decisions API pricing (`$0.10 / 1M` input tokens, `$0.00` output tokens) and live network latency priors (`131ms..223ms`) are reported as external calibration metadata rather than hardcoded into CI pass/fail gates; live latency on your own key can be captured at any time via `npm run eval:decisions` ([`evals/probe-decisions.mjs`](https://github.com/voodootikigod/antigravity-booster/blob/main/evals/probe-decisions.mjs)).
 
-| Comparator Arm | System-2 `agy` Pool Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Total Billable Tokens | Planted Hazards Caught |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1. `defaultAgy` (Builder Only)** | `6` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
-| **2. `agyBestPractices` (Same-Model `--json-schema` Review)** | `12` | `0` | `0` | `0` | `0` | `86,667` | `1 / 2` (`50.0%`) |
-| **3. `preV2Agb` (Legacy Multi-Dry + LLM Arbiter)** | `65` | `0` | `0` | `0` | `0` | `428,934` | **`2 / 2` (`100.0%`)** |
-| **4. `agbTier0Core` (Zero-Dependency Core)** | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
-| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius Slicing)** | `34` | `0` | `0` | `0` | `0` | `90,166` | **`2 / 2` (`100.0%`)** |
-| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | `12` | `19` | `0` | `0` | `1,520` | `63,776` | **`2 / 2` (`100.0%`)** |
-| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | `12` | `0` | `19` | `37,842` | `0` | `79,797` | **`2 / 2` (`100.0%`)** |
-| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + `batch()`)** | **`12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`2 / 2` (`100.0%`)** |
+| Comparator Arm | Build + Verif `agy` Reqs | Flash Gate `agy` Reqs | System-1 HTTP POSTs | System-1 Input Tokens | System-1 / Gate Output Tokens | Verification Tokens | End-to-End Total Tokens | Planted Hazards Caught |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. `defaultAgy` (Builder Only)** | `6 + 0` | `0` | `0` | `0` | `0` | `0` | `43,261` | `0 / 2` (`0.0%`) |
+| **2. `agyBestPractices` (Same-Model `--json-schema` Review)** | `6 + 6` | `0` | `0` | `0` | `0` | `43,406` | `86,667` | `1 / 2` (`50.0%`) |
+| **3. `preV2Agb` (Legacy Multi-Dry + LLM Arbiter)** | `6 + 65` | `0` | `0` | `0` | `0` | `428,934` | `472,195` | **`2 / 2` (`100.0%`)** |
+| **4. `agbTier0Core` (Zero-Dependency Core)** | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
+| **5. `agbTier1Codegraph` (+ `.codegraph/` Blast-Radius Slicing)** | `6 + 34` | `0` | `0` | `0` | `0` | `90,166` | `133,427` | **`2 / 2` (`100.0%`)** |
+| **6. `agbFlashJsonGate` (+ Generative Flash-Tier `--json-schema` Gate)** | `6 + 12` | `19` | `0` | `0` | `1,520` | `63,776` | `107,037` | **`2 / 2` (`100.0%`)** |
+| **7. `agbPerItemSystem1Jev` (+ Per-Item System-1 Without Shared `input`)** | `6 + 12` | `0` | `19` | `37,842` | `0` | `79,797` | `123,058` | **`2 / 2` (`100.0%`)** |
+| **8. `agbDecisionGemma` (`gemini-decision-1` Shared `input` + `batch()`)** | **`6 + 12`** | **`0`** | **`12`** | **`15,318`** | **`0`** | **`57,273`** | **`100,534`** | **`2 / 2` (`100.0%`)** |
 
 <Mermaid
   chart={`xychart-beta
-    title "8-Arm Decision Gemma Comparator: Total Billable Tokens (k, Bars) vs. Hazard Recall % (Line)"
+    title "8-Arm Decision Gemma Comparator: End-to-End Billable Tokens (k, Bars) vs. Hazard Recall % (Line)"
     x-axis ["defaultAgy", "agyBestPrac", "preV2Agb", "agbTier0", "agbTier1", "FlashJsonGate", "PerItemJev", "DecisionGemma"]
-    y-axis "Billable Tokens (k) / Recall (%)" 0 --> 440
-    bar [43.3, 86.7, 428.9, 90.2, 90.2, 63.8, 79.8, 57.3]
+    y-axis "End-to-End Billable Tokens (k) / Recall (%)" 0 --> 480
+    bar [43.3, 86.7, 472.2, 133.4, 133.4, 107.0, 123.1, 100.5]
     line [0, 50, 100, 100, 100, 100, 100, 100]`}
 />
 
 Key structural takeaways from the 8-arm ladder and its `24`-case wire & safety-floor verification suite (`24 / 24` = `100%` across `scoreColdstartTickets`, `screenTicketFastShip`, `gateReviewLenses`, and `triageFindingsSystemOne`):
 
-- **`-86.65%` billable tokens vs. `preV2Agb` (`428,934` to `57,273`) and `-36.48%` vs. `agbTier1Codegraph` (`90,166` to `57,273`):** System-1 coldstart screening, lens gating, fast-ship screening, and typed arbiter triage cut System-2 `agy` pool requests from `34` down to `12` (`-22` pool requests) without sacrificing `2 / 2` (`100%`) hazard recall.
-- **`-10.20%` billable tokens, `0` System-1 output tokens, and `-19` `agy` pool requests vs. `agbFlashJsonGate`:** A generative Flash-tier `--json-schema` gate emits `1,520` output tokens and occupies `19` `gemini-flash` CLI pool slots, whereas `gemini-decision-1` scores `noul`, `choice`, and `score` heads with `0` output tokens over `/v1beta/decisions`.
-- **`-59.52%` System-1 wire input tokens and `-7` HTTP POSTs vs. `agbPerItemSystem1Jev` (`37,842` to `15,318` tokens; `19` to `12` POSTs):** Shared `body.input` amortization plus single-POST mixed-primitive `DecisionEngine.prototype.batch()` eliminates repeating the diff across per-question requests while preserving automatic per-primitive fallback on HTTP `400`, `< 0.85` confidence escalation, `> 24,000`-char diff guards, and API key redaction.
+- **`-86.65%` verification billable tokens (`428,934` to `57,273`) and `-78.71%` end-to-end (`472,195` to `100,534`) vs. `preV2Agb`:** System-1 coldstart screening, lens gating, fast-ship screening, and typed arbiter triage cut verification `agy` pool requests from `65` down to `12` (`-22` vs. `agbTier1Codegraph`) without sacrificing `2 / 2` (`100%`) hazard recall.
+- **`-10.20%` verification billable tokens (`-6.08%` end-to-end), `0` System-1 output tokens, and `-19` `agy` pool requests vs. `agbFlashJsonGate`:** A generative Flash-tier `--json-schema` gate emits `1,520` output tokens and occupies `19` `gemini-flash` CLI pool slots, whereas `gemini-decision-1` scores `noul`, `choice`, and `score` heads with `0` output tokens over `/v1beta/decisions`.
+- **`-59.52%` System-1 wire input tokens and `-7` HTTP POSTs vs. `agbPerItemSystem1Jev` (`37,842` to `15,318` tokens; `19` to `12` POSTs):** Shared `body.input` amortization plus single-POST mixed-primitive `DecisionEngine.prototype.batch()` eliminates repeating the diff across per-question requests while preserving HTTP `400`-only per-primitive fallback, `< 0.85` confidence escalation, `> 24,000`-char diff guards, and API key redaction, reaching `100%` recall for only `+16.00%` more end-to-end tokens than `agyBestPractices` (`86,667`, `50%` recall).
 
 ---
 

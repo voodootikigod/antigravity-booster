@@ -219,8 +219,9 @@ const DECISION_GEMMA_ARMS = [
   {
     arm: 'defaultAgy',
     role: 'Builder only (no prosecution or review)',
-    poolReqs: '6 pool + 0 gate',
+    poolReqs: '6 build + 0 verif',
     wire: '0 POSTs · 0 in / 0 out',
+    verifTokens: '0',
     billable: '43,261',
     recall: '0/2 (0.0%)',
     optimal: false,
@@ -228,8 +229,9 @@ const DECISION_GEMMA_ARMS = [
   {
     arm: 'agyBestPractices',
     role: 'Same-model --json-schema self-review',
-    poolReqs: '12 pool + 0 gate',
+    poolReqs: '6 build + 6 verif',
     wire: '0 POSTs · 0 in / 0 out',
+    verifTokens: '43,406',
     billable: '86,667',
     recall: '1/2 (50.0%)',
     optimal: false,
@@ -237,54 +239,60 @@ const DECISION_GEMMA_ARMS = [
   {
     arm: 'preV2Agb',
     role: 'Legacy multi-dry rounds + LLM arbiter',
-    poolReqs: '65 pool + 0 gate',
+    poolReqs: '6 build + 65 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    billable: '428,934',
+    verifTokens: '428,934',
+    billable: '472,195',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbTier0Core',
     role: 'Provenance cache + 1-round dry + deterministic arbiter',
-    poolReqs: '34 pool + 0 gate',
+    poolReqs: '6 build + 34 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    billable: '90,166',
+    verifTokens: '90,166',
+    billable: '133,427',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbTier1Codegraph',
     role: 'Tier 0 + .codegraph/ blast-radius & symbol slicing',
-    poolReqs: '34 pool + 0 gate',
+    poolReqs: '6 build + 34 verif',
     wire: '0 POSTs · 0 in / 0 out',
-    billable: '90,166',
+    verifTokens: '90,166',
+    billable: '133,427',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbFlashJsonGate',
     role: 'Tier 1 + generative Flash-tier --json-schema gate',
-    poolReqs: '12 pool + 19 gate',
+    poolReqs: '6 build + 12 verif + 19 gate',
     wire: '0 POSTs · 1,520 gate out',
-    billable: '63,776',
+    verifTokens: '63,776',
+    billable: '107,037',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbPerItemSystem1Jev',
     role: 'Tier 1 + per-item System-1 (no shared input)',
-    poolReqs: '12 pool + 0 gate',
+    poolReqs: '6 build + 12 verif',
     wire: '19 POSTs · 37,842 in / 0 out',
-    billable: '79,797',
+    verifTokens: '79,797',
+    billable: '123,058',
     recall: '2/2 (100%)',
     optimal: false,
   },
   {
     arm: 'agbDecisionGemma',
     role: 'Tier 1 + gemini-decision-1 shared input + mixed batch()',
-    poolReqs: '12 pool + 0 gate',
+    poolReqs: '6 build + 12 verif',
     wire: '12 POSTs · 15,318 in / 0 out',
-    billable: '57,273',
+    verifTokens: '57,273',
+    billable: '100,534',
     recall: '2/2 (100%)',
     optimal: true,
   },
@@ -535,14 +543,14 @@ function DecisionGemmaFactoryPanel() {
             v2.0 Decision Gemma (<InlineCode>gemini-decision-1</InlineCode>) 8-arm comparator &amp; factory pillars
           </h3>
           <p className="max-w-[72ch] text-xs leading-relaxed text-fd-muted-foreground">
-            Evaluated on a 6-ticket workload with 2 planted critical hazards (auth bypass + surviving AST mutant):{' '}
-            <InlineCode>mockAgy</InlineCode> meters System-2 turns deterministically while{' '}
-            <InlineCode>DecisionEngine</InlineCode> serializes real <InlineCode>/v1beta/decisions</InlineCode> shared-
-            <InlineCode>input</InlineCode> + mixed-primitive <InlineCode>batch()</InlineCode> envelopes (
-            <InlineCode>-86.65%</InlineCode> billable tokens vs. <InlineCode>preV2Agb</InlineCode>,{' '}
-            <InlineCode>-59.52%</InlineCode> System-1 wire tokens vs. per-item System-1, <InlineCode>-19</InlineCode>{' '}
-            <InlineCode>agy</InlineCode> pool requests and <InlineCode>0</InlineCode> output tokens vs.{' '}
-            <InlineCode>agbFlashJsonGate</InlineCode>).
+            Apples-to-apples across a 6-ticket workload (<InlineCode>43,261</InlineCode> shared build tokens on every
+            arm + 2 planted critical hazards): <InlineCode>mockAgy</InlineCode> meters System-2 turns deterministically
+            while <InlineCode>DecisionEngine</InlineCode> serializes real <InlineCode>/v1beta/decisions</InlineCode>{' '}
+            shared-<InlineCode>input</InlineCode> + mixed-primitive <InlineCode>batch()</InlineCode> envelopes (
+            <InlineCode>-86.65%</InlineCode> verification tokens and <InlineCode>-78.71%</InlineCode> end-to-end vs.{' '}
+            <InlineCode>preV2Agb</InlineCode>, <InlineCode>-59.52%</InlineCode> System-1 wire tokens vs. per-item
+            System-1, <InlineCode>-19</InlineCode> <InlineCode>agy</InlineCode> pool requests and{' '}
+            <InlineCode>0</InlineCode> output tokens vs. <InlineCode>agbFlashJsonGate</InlineCode>).
           </p>
         </div>
         <Link
@@ -567,7 +575,10 @@ function DecisionGemmaFactoryPanel() {
                 System-1 wire telemetry
               </th>
               <th scope="col" className="px-3.5 py-2.5">
-                Billable tokens
+                Verif tokens
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                End-to-end total
               </th>
               <th scope="col" className="px-3.5 py-2.5">
                 Recall
@@ -589,6 +600,11 @@ function DecisionGemmaFactoryPanel() {
                 </td>
                 <td className="px-3.5 py-2.5 text-fd-muted-foreground">{row.poolReqs}</td>
                 <td className="px-3.5 py-2.5 text-fd-muted-foreground">{row.wire}</td>
+                <td
+                  className={`px-3.5 py-2.5 ${row.optimal ? 'font-medium text-fd-foreground' : 'text-fd-muted-foreground'}`}
+                >
+                  {row.verifTokens}
+                </td>
                 <td
                   className={`px-3.5 py-2.5 ${row.optimal ? 'font-medium text-fd-foreground' : 'text-fd-muted-foreground'}`}
                 >
