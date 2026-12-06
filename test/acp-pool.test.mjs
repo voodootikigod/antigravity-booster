@@ -20,6 +20,7 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
   const defaultPool = createAcpReviewPool({ agyBin: FAKE_ACP });
   assert.equal(defaultPool.maxWorkers, 2);
   assert.equal(defaultPool.initTimeoutMs, 10_000);
+  assert.equal(defaultPool.maxUnclosedSessions, 8);
 
   const disabledPool = createAcpReviewPool({ agyBin: FAKE_ACP, env: { AGB_ACP_POOL: '0' } });
   const disRes = await disabledPool.prompt({ prompt: 'hello' });

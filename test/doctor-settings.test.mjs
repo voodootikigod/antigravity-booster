@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { constants, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { checkCliSettings, checkHooksConfig, stripJsonc } from '../lib/doctor-settings.mjs';
@@ -302,6 +302,37 @@ test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.js
     assert.match(wsWarn.detail, /timeout \(90s\) exceeds 60s/);
     assert.match(wsWarn.detail, /relies on non-zero exit/);
     assert.match(wsWarn.detail, /missing a valid command string/);
+    // 7. Dotfile-manager symlinked ~/.gemini/antigravity-cli is allowed, combined settings+hooks warnings surface together, and O_NOFOLLOW=0 fallback works
+    const stowHome = mkdtempSync(join(tmpdir(), 'agb-stow-home-'));
+    const stowTarget = mkdtempSync(join(tmpdir(), 'agb-stow-target-'));
+    try {
+      mkdirSync(join(stowHome, '.gemini'), { recursive: true });
+      writeFileSync(join(stowTarget, 'settings.json'), '{"toolPermission": "ask"}');
+      writeFileSync(join(stowTarget, 'hooks.json'), '{"PreToolUse": [{"command": "sh -c \'exit 0\'"}]}');
+      symlinkSync(stowTarget, join(stowHome, '.gemini', 'antigravity-cli'));
+      assert.equal(checkCliSettings({ home: stowHome }).level, 'pass');
+
+      // O_NOFOLLOW=0 fallback on regular file vs symlinked leaf hooks.json
+      const noNofollow = { ...constants, O_NOFOLLOW: 0 };
+      assert.equal(checkCliSettings({ home: stowHome, _fsConstants: noNofollow }).level, 'pass');
+      rmSync(join(stowTarget, 'hooks.json'));
+      const symTarget = join(stowTarget, 'real-hooks.json');
+      writeFileSync(symTarget, '{}');
+      symlinkSync(symTarget, join(stowTarget, 'hooks.json'));
+      assert.equal(checkCliSettings({ home: stowHome, _fsConstants: noNofollow }).detail, 'user hooks.json is a symbolic link');
+      rmSync(join(stowTarget, 'hooks.json'));
+
+      // Both settings.json warning AND hooks.json warning surface together without short-circuiting
+      writeFileSync(join(stowTarget, 'settings.json'), '{"toolPermission": "always-proceed"}');
+      writeFileSync(join(stowTarget, 'hooks.json'), '{"PreToolUse": [{"command": "sh -c \'exit 2\'"}]}');
+      const combined = checkCliSettings({ home: stowHome });
+      assert.equal(combined.level, 'warn');
+      assert.match(combined.detail, /toolPermission is 'always-proceed'/);
+      assert.match(combined.detail, /relies on non-zero exit/);
+    } finally {
+      rmSync(stowHome, { recursive: true, force: true });
+      rmSync(stowTarget, { recursive: true, force: true });
+    }
   } finally {
     cleanup();
     rmSync(repoDir, { recursive: true, force: true });

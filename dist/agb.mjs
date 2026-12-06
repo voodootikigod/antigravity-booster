@@ -8759,30 +8759,30 @@ function stripJsonc(raw) {
   }
   return out;
 }
-function readSafeJsonConfigFile(filePath, label, ancestorDirs = []) {
+function readSafeJsonConfigFile(filePath, label, ancestorDirs = [], fsConstants3 = constants3) {
   for (const anc of ancestorDirs) {
     try {
       if (lstatSync9(anc.path).isSymbolicLink()) {
-        return { status: "error", error: `${anc.label} is a symbolic link` };
+        return { status: "error", code: "dir_symlink", detail: `${anc.label} is a symbolic link` };
       }
     } catch (err) {
       if (err.code === "ENOENT") return { status: "absent" };
-      return { status: "error", error: `unreadable ${label}: ${err.message}` };
+      return { status: "error", code: "unreadable", message: err.message, detail: `unreadable ${label}: ${err.message}` };
     }
   }
   let fd;
   try {
-    if (!constants3.O_NOFOLLOW && lstatSync9(filePath).isSymbolicLink()) {
-      return { status: "error", error: `${label} is a symbolic link` };
+    if (!fsConstants3.O_NOFOLLOW && lstatSync9(filePath).isSymbolicLink()) {
+      return { status: "error", code: "symlink", detail: `${label} is a symbolic link` };
     }
-    const flags = constants3.O_RDONLY | (constants3.O_NOFOLLOW || 0) | (constants3.O_NONBLOCK || 0);
+    const flags = fsConstants3.O_RDONLY | (fsConstants3.O_NOFOLLOW || 0) | (fsConstants3.O_NONBLOCK || 0);
     fd = openSync7(filePath, flags);
     const st = fstatSync4(fd);
     if (!st.isFile()) {
-      return { status: "error", error: `${label} is not a regular file` };
+      return { status: "error", code: "not_regular", detail: `${label} is not a regular file` };
     }
     if (st.size > MAX_JSON_CONFIG_BYTES) {
-      return { status: "error", error: `${label} exceeds 1MB limit` };
+      return { status: "error", code: "too_large", detail: `${label} exceeds 1MB limit` };
     }
     const buf = Buffer.allocUnsafe(MAX_JSON_CONFIG_BYTES + 1);
     let total = 0;
@@ -8792,15 +8792,15 @@ function readSafeJsonConfigFile(filePath, label, ancestorDirs = []) {
       total += n;
     }
     if (total > MAX_JSON_CONFIG_BYTES) {
-      return { status: "error", error: `${label} exceeds 1MB limit` };
+      return { status: "error", code: "too_large", detail: `${label} exceeds 1MB limit` };
     }
     return { status: "ok", raw: buf.subarray(0, total).toString("utf8") };
   } catch (err) {
     if (err.code === "ENOENT") return { status: "absent" };
     if (err.code === "ELOOP" || err.code === "EMLINK") {
-      return { status: "error", error: `${label} is a symbolic link` };
+      return { status: "error", code: "symlink", detail: `${label} is a symbolic link` };
     }
-    return { status: "error", error: `unreadable ${label}: ${err.message}` };
+    return { status: "error", code: "unreadable", message: err.message, detail: `unreadable ${label}: ${err.message}` };
   } finally {
     if (fd !== void 0) {
       try {
@@ -8810,10 +8810,10 @@ function readSafeJsonConfigFile(filePath, label, ancestorDirs = []) {
     }
   }
 }
-function inspectSingleHooksFile(hooksPath, label, ancestorDirs) {
-  const readRes = readSafeJsonConfigFile(hooksPath, label, ancestorDirs);
+function inspectSingleHooksFile(hooksPath, label, ancestorDirs, fsConstants3) {
+  const readRes = readSafeJsonConfigFile(hooksPath, label, ancestorDirs, fsConstants3);
   if (readRes.status === "absent") return [];
-  if (readRes.status === "error") return [readRes.error];
+  if (readRes.status === "error") return [readRes.detail];
   let parsed;
   try {
     parsed = JSON.parse(stripJsonc(readRes.raw));
@@ -8853,18 +8853,13 @@ function inspectSingleHooksFile(hooksPath, label, ancestorDirs) {
   }
   return fileWarnings;
 }
-function checkHooksConfig({ home, repo = null, env = process.env } = {}) {
+function checkHooksConfig({ home, repo = null, env = process.env, _fsConstants = constants3 } = {}) {
   const resolvedHome = home || env.HOME || homedir5();
-  const userGeminiDir = join21(resolvedHome, ".gemini");
-  const userCliDir = join21(userGeminiDir, "antigravity-cli");
   const candidates = [
     {
-      path: join21(userCliDir, "hooks.json"),
+      path: join21(resolvedHome, ".gemini", "antigravity-cli", "hooks.json"),
       label: "user hooks.json",
-      ancestors: [
-        { path: userGeminiDir, label: "user .gemini directory" },
-        { path: userCliDir, label: "user .gemini/antigravity-cli directory" }
-      ]
+      ancestors: []
     }
   ];
   if (repo) {
@@ -8877,25 +8872,42 @@ function checkHooksConfig({ home, repo = null, env = process.env } = {}) {
   }
   const warnings = [];
   for (const c of candidates) {
-    warnings.push(...inspectSingleHooksFile(c.path, c.label, c.ancestors));
+    warnings.push(...inspectSingleHooksFile(c.path, c.label, c.ancestors, _fsConstants));
   }
   return { ok: warnings.length === 0, warnings };
 }
-function validateSettingsFile(resolvedHome) {
-  const userGeminiDir = join21(resolvedHome, ".gemini");
-  const userCliDir = join21(userGeminiDir, "antigravity-cli");
-  const settingsPath = join21(userCliDir, "settings.json");
-  const readRes = readSafeJsonConfigFile(settingsPath, "settings.json", [
-    { path: userGeminiDir, label: "user .gemini directory" },
-    { path: userCliDir, label: "user .gemini/antigravity-cli directory" }
-  ]);
+function validateSettingsFile(resolvedHome, fsConstants3) {
+  const settingsPath = join21(resolvedHome, ".gemini", "antigravity-cli", "settings.json");
+  const readRes = readSafeJsonConfigFile(settingsPath, "settings.json", [], fsConstants3);
   if (readRes.status === "absent") {
     return { absent: true, warn: null };
   }
   if (readRes.status === "error") {
-    const detail = readRes.error.replace(/^unreadable settings\.json:/, "unreadable settings:");
-    const fix = detail.includes("symbolic link") ? "Replace symbolic link with a regular file." : detail.includes("not a regular file") ? "Ensure settings.json is a regular file." : detail.includes("exceeds 1MB limit") ? "Reduce settings.json size below 1MB." : "Inspect permissions and path to ~/.gemini/antigravity-cli/settings.json.";
-    return { absent: false, warn: { detail, fix } };
+    switch (readRes.code) {
+      case "symlink":
+        return {
+          absent: false,
+          warn: { detail: "settings.json is a symbolic link", fix: "Replace symbolic link with a regular file." }
+        };
+      case "not_regular":
+        return {
+          absent: false,
+          warn: { detail: "settings.json is not a regular file", fix: "Ensure settings.json is a regular file." }
+        };
+      case "too_large":
+        return {
+          absent: false,
+          warn: { detail: "settings.json exceeds 1MB limit", fix: "Reduce settings.json size below 1MB." }
+        };
+      default:
+        return {
+          absent: false,
+          warn: {
+            detail: `unreadable settings: ${readRes.message}`,
+            fix: "Inspect permissions and path to ~/.gemini/antigravity-cli/settings.json."
+          }
+        };
+    }
   }
   let parsed;
   try {
@@ -8973,20 +8985,29 @@ function validateSettingsFile(resolvedHome) {
   }
   return { absent: false, warn: null };
 }
-function checkCliSettings({ home, repo = null, env = process.env } = {}) {
+function checkCliSettings({ home, repo = null, env = process.env, _fsConstants = constants3 } = {}) {
   const name = "CLI settings";
   const resolvedHome = home || env.HOME || homedir5();
-  const settingsRes = validateSettingsFile(resolvedHome);
-  if (settingsRes.warn) {
-    return { name, level: "warn", detail: settingsRes.warn.detail, fix: settingsRes.warn.fix };
-  }
-  const hooksRes = checkHooksConfig({ home: resolvedHome, repo, env });
-  if (!hooksRes.ok) {
+  const settingsRes = validateSettingsFile(resolvedHome, _fsConstants);
+  const hooksRes = checkHooksConfig({ home: resolvedHome, repo, env, _fsConstants });
+  if (settingsRes.warn || !hooksRes.ok) {
+    const details = [];
+    const fixes = [];
+    if (settingsRes.warn) {
+      details.push(settingsRes.warn.detail);
+      fixes.push(settingsRes.warn.fix);
+    }
+    if (!hooksRes.ok) {
+      details.push(...hooksRes.warnings);
+      fixes.push(
+        'Ensure PreToolUse hooks in hooks.json exit 0 with {"decision":"deny"} within a bounded timeout (agy >= 1.5.25 fails open on PreToolUse errors).'
+      );
+    }
     return {
       name,
       level: "warn",
-      detail: hooksRes.warnings.join("; "),
-      fix: 'Ensure PreToolUse hooks in hooks.json exit 0 with {"decision":"deny"} within a bounded timeout (agy >= 1.5.25 fails open on PreToolUse errors).'
+      detail: details.join("; "),
+      fix: fixes.join(" ")
     };
   }
   return {
@@ -9806,12 +9827,7 @@ async function checkNodeVersion({ version = process.version } = {}) {
   }
   return { name: "Node.js", level: "fail", detail: version, fix: `Upgrade Node.js to v${MIN_NODE_VERSION} or newer.` };
 }
-async function checkAgyBinary({
-  env = process.env,
-  home = env.HOME || homedir6(),
-  minVersion = MIN_AGY_VERSION,
-  recommendedVersion = RECOMMENDED_AGY_VERSION
-} = {}) {
+async function checkAgyBinary({ env = process.env, home = env.HOME || homedir6() } = {}) {
   try {
     const agyCmd = env.AGB_AGY_BIN || resolveAgyBinary(home);
     const { stdout: stdout2 } = await execFileAsync2(agyCmd, ["--version"], { env, timeout: 5e3 });
@@ -9826,22 +9842,13 @@ async function checkAgyBinary({
       };
     }
     const versionStr = verMatch[0];
-    if (!semverGte(versionStr, minVersion)) {
+    if (!semverGte(versionStr, MIN_AGY_VERSION)) {
       return {
         name: "agy CLI",
         level: "fail",
         version: versionStr,
-        detail: `${rawOut} (required >= v${minVersion})`,
-        fix: `Upgrade agy to >= ${minVersion} (run \`agy update\`) for Antigravity Booster 2.0 native guardrails, agy usage quota probing, ACP stream/autoReview parity, and 5-hour usage limit classification.`
-      };
-    }
-    if (!semverGte(versionStr, recommendedVersion)) {
-      return {
-        name: "agy CLI",
-        level: "warn",
-        version: versionStr,
-        detail: `${rawOut} (recommended >= v${recommendedVersion})`,
-        fix: `Upgrade agy to >= ${recommendedVersion} (run \`agy update\`) for the latest Antigravity CLI fixes.`
+        detail: `${rawOut} (required >= v${MIN_AGY_VERSION})`,
+        fix: "Upgrade agy to >= 1.5.25 (run `agy update`) for Antigravity Booster 2.0 native guardrails, agy usage quota probing, ACP stream/autoReview parity, and 5-hour usage limit classification."
       };
     }
     let v = rawOut;
@@ -11527,6 +11534,17 @@ async function applyDoctorFixes(opts = {}) {
   }
   return fixesApplied;
 }
+function resolveWorkspaceRepoRoot(dir) {
+  let cur = resolve10(dir);
+  while (true) {
+    if (lstatOrNull(join23(cur, ".git")) || lstatOrNull(join23(cur, ".adlc"))) {
+      return cur;
+    }
+    const parent = dirname15(cur);
+    if (parent === cur) return resolve10(dir);
+    cur = parent;
+  }
+}
 async function runDoctor(opts = {}) {
   const env = opts.env ?? process.env;
   const home = opts.home ?? (env.HOME || homedir6());
@@ -11578,7 +11596,10 @@ async function runDoctor(opts = {}) {
     checkHookLogDir(resolvedOpts),
     checkCodegraph(resolvedOpts),
     checkDecisionEngine(resolvedOpts),
-    checkCliSettings({ ...resolvedOpts, repo: opts.repo ?? opts.cwd ?? process.cwd() })
+    checkCliSettings({
+      ...resolvedOpts,
+      repo: resolveWorkspaceRepoRoot(resolvedOpts.repo ?? resolvedOpts.cwd ?? process.cwd())
+    })
   ];
   const results = await Promise.allSettled(checks);
   let failed = false;
@@ -11599,7 +11620,7 @@ async function runDoctor(opts = {}) {
   console.log("");
   return failed ? 1 : 0;
 }
-var execFileAsync2, MIN_NODE_VERSION, MIN_AGY_VERSION, RECOMMENDED_AGY_VERSION, PLUGIN_FIX, SELFTEST_RAIL, SELFTEST_REASON, MINIMAL_PATH, HOOK_TIMEOUT_MS, sha256File2, DECISION_KEY_ENV, CLOUD_ENVIRONMENT_JSON, CLOUD_ADLC_RULE_MD, CLOUD_SKILL_MD, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
+var execFileAsync2, MIN_NODE_VERSION, MIN_AGY_VERSION, PLUGIN_FIX, SELFTEST_RAIL, SELFTEST_REASON, MINIMAL_PATH, HOOK_TIMEOUT_MS, sha256File2, DECISION_KEY_ENV, CLOUD_ENVIRONMENT_JSON, CLOUD_ADLC_RULE_MD, CLOUD_SKILL_MD, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
 var init_doctor2 = __esm({
   "lib/doctor.mjs"() {
     init_adlc_bridge();
@@ -11614,7 +11635,6 @@ var init_doctor2 = __esm({
     execFileAsync2 = promisify2(execFile3);
     MIN_NODE_VERSION = "22.19.0";
     MIN_AGY_VERSION = "1.5.25";
-    RECOMMENDED_AGY_VERSION = "1.5.25";
     PLUGIN_FIX = {
       "not-installed": "Run `agb bootstrap` to install the bundled plugin.",
       "corrupt-manifest": "Run `agb bootstrap --force-reinstall`.",

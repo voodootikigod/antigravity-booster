@@ -23,7 +23,7 @@ Now covered by <https://www.agybooster.com/docs/reference/environment> (includin
 Now covered by <https://www.agybooster.com/docs/concepts/agb-vs-boost>.
 
 ## 7. Saved CLI Conversation Maintenance & Quota Probing (`agy >= 1.5.25`)
-Quota checks run via zero-session `agy usage --output-format json` without opening a print-mode conversation. Non-sandboxed `agb` probes (`agb plan`, `agb preflight`, `agb review`, prosecutor calls) record trajectories in Antigravity's CLI store alongside `agb brains`. On `agy >= 1.5.25` (`MIN_AGY_VERSION` / `RECOMMENDED_AGY_VERSION`), reclaim disk space without affecting repository state via:
+Quota checks run via zero-session `agy usage --output-format json` without opening a print-mode conversation. Non-sandboxed `agb` probes (`agb plan`, `agb preflight`, `agb review`, prosecutor calls) record trajectories in Antigravity's CLI store alongside `agb brains`. On `agy >= 1.5.25` (`MIN_AGY_VERSION`), reclaim disk space without affecting repository state via:
 - `agy conversations list` — inspect saved CLI conversation count, sizes, and backup usage.
 - `agy conversations compact --yes` — deduplicate turn metadata in idle conversations (with `--undo` / `--delete-backups`).
 - `agy conversations clean --older-than 14d --keep-recent 20 --yes` — prune aged trajectories and their subagents.
