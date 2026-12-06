@@ -60,6 +60,15 @@ test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () =
     assert.equal(pass.fix, null);
   }
 
+  const belowRec = await checkAgyBinary({
+    env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: '1.5.25' },
+    recommendedVersion: '1.5.26',
+  });
+  assert.equal(belowRec.level, 'warn');
+  assert.equal(belowRec.version, '1.5.25');
+  assert.match(belowRec.detail, /recommended >= v1\.5\.26/);
+  assert.match(belowRec.fix, /Upgrade agy to >= 1\.5\.26/);
+
   const malformed = await at('dev-snapshot');
   assert.equal(malformed.level, 'fail');
   assert.match(malformed.detail, /unrecognized version output/);
@@ -1058,6 +1067,29 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
     assert.strictEqual(exitCode, 0, output);
     assert.match(output, /CodeGraph index\s+\|\s+INFO\s+\|\s+not initialized \(opt-in\)/);
     assert.match(output, /Decision Engine\s+\|\s+INFO\s+\|\s+opt-in, not configured/);
+    assert.match(output, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
+
+    // Verify runDoctor forwards repo/cwd into checkCliSettings so workspace .gemini/hooks.json is inspected
+    mkdirSync(join(repo, '.gemini'), { recursive: true });
+    writeFileSync(
+      join(repo, '.gemini', 'hooks.json'),
+      JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 2"' }] }),
+    );
+    const { result: exitCode2, output: output2 } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: repo,
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(exitCode2, 0, output2);
+    assert.match(output2, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

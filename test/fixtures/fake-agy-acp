@@ -77,16 +77,23 @@ rl.on('line', (line) => {
       writeMsg({ jsonrpc: '2.0', id, error: { code: -32000, message: 'ACP init refused' } });
       return;
     }
+    const noClose = process.env.FAKE_ACP_NO_CLOSE_CAP === '1';
+    const snakeClose = process.env.FAKE_ACP_SNAKE_CLOSE === '1';
+    const agentCapabilities = {
+      ...(noClose
+        ? { sessionCapabilities: { fork: {} } }
+        : snakeClose
+          ? { session_capabilities: { close: {}, fork: {} } }
+          : { sessionCapabilities: { close: {}, fork: {} } }),
+      _meta: { antigravity: { autoReview: true } },
+    };
     writeMsg({
       jsonrpc: '2.0',
       id,
       result: {
         protocolVersion: 1,
         serverInfo: { name: 'fake-agy-acp' },
-        agentCapabilities: {
-          sessionCapabilities: { close: {}, fork: {} },
-          _meta: { antigravity: { autoReview: true } },
-        },
+        agentCapabilities,
       },
     });
     return;
@@ -138,11 +145,46 @@ rl.on('line', (line) => {
     if (text.includes('HANG_NOW')) {
       return; // Intentionally never reply to trigger timeout + session/cancel
     }
+    if (text.includes('STOP_CANCELLED')) {
+      writeChunk(sessionId, 'partial before cancel');
+      writeMsg({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          stopReason: 'cancelled',
+          usage: { inputTokens: 20, outputTokens: 4, totalTokens: 24 },
+        },
+      });
+      return;
+    }
     if (text.includes('ASK_PERM_COLLIDE')) {
-      // Server->client request deliberately reusing the in-flight prompt id.
+      // Server->client request deliberately reusing the in-flight prompt id with reject_once option.
+      permissionWaiters.set(id, (resp) => {
+        const out = resp?.result?.outcome;
+        if (out?.outcome === 'selected' && out?.optionId === 'reject-once') {
+          finishPrompt(id, sessionId, `${text}:selected:${out.optionId}`);
+        } else {
+          writeMsg({ jsonrpc: '2.0', id, error: { code: -32003, message: 'expected reject-once selection' } });
+        }
+      });
+      writeMsg({
+        jsonrpc: '2.0',
+        id,
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          options: [
+            { optionId: 'allow-once', kind: 'allow_once', name: 'Allow' },
+            { optionId: 'reject-once', kind: 'reject_once', name: 'Reject' },
+          ],
+        },
+      });
+      return;
+    }
+    if (text.includes('ASK_PERM_NO_OPTS')) {
       permissionWaiters.set(id, (resp) => {
         if (resp?.result?.outcome?.outcome === 'cancelled') {
-          finishPrompt(id, sessionId, text);
+          finishPrompt(id, sessionId, `${text}:cancelled`);
         } else {
           writeMsg({ jsonrpc: '2.0', id, error: { code: -32003, message: 'permission not cancelled' } });
         }
