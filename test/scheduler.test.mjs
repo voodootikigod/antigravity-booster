@@ -4014,53 +4014,20 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
   }
 });
 
-/** Create an inline agy wrapper whose 1st builder attempt emits 429 and subsequent calls delegate to FAKE_AGY. */
-function makePost429AgyWrapper(binDir, stateDir) {
-  const eventsFile = join(stateDir, 'post429-events.log');
-  const countFile = join(stateDir, 'post429-builder-count');
-  const wrapperPath = join(binDir, 'post429-agy');
-  writeFileSync(
-    wrapperPath,
-    [
-      '#!/usr/bin/env node',
-      "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
-      "import { spawnSync } from 'node:child_process';",
-      'const args = process.argv.slice(2);',
-      'if ((args.includes("--print") || args.includes("--input-format")) && process.env.AGB_WORKER_TICKET) {',
-      `  const countFile = ${JSON.stringify(countFile)};`,
-      `  const eventsFile = ${JSON.stringify(eventsFile)};`,
-      '  const n = existsSync(countFile) ? Number(readFileSync(countFile, "utf8").trim() || "0") : 0;',
-      '  writeFileSync(countFile, String(n + 1));',
-      '  if (n === 0) {',
-      '    appendFileSync(eventsFile, "attempt1-429\\n");',
-      '    console.error("AGY_ERROR: {\\"code\\":429,\\"status\\":\\"RESOURCE_EXHAUSTED\\"}");',
-      '    process.exit(1);',
-      '  }',
-      '  appendFileSync(eventsFile, "attempt2-start\\n");',
-      '}',
-      `const r = spawnSync(${JSON.stringify(FAKE_AGY)}, args, { stdio: 'inherit', env: process.env });`,
-      'process.exit(r.status ?? 0);',
-    ].join('\n') + '\n',
-    { mode: 0o755 },
-  );
-  return { wrapperPath, eventsFile };
-}
-
 test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and merges on strike 2', async () => {
   const repo = makeRepo();
   const state = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-state-'));
-  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-bin-'));
+  const buildsFile = join(state, 'builds');
   const savedPoolsDir = process.env.AGB_POOLS_DIR;
   try {
     process.env.AGB_POOLS_DIR = state;
-    const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
     pools.refreshQuota = async (agyBin) => {
-      assert.equal(agyBin, wrapperPath);
-      const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
-      if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
+      assert.equal(agyBin, FAKE_AGY);
+      const builds = existsSync(buildsFile) ? Number(readFileSync(buildsFile, 'utf8').trim() || '0') : 0;
+      if (builds === 1) {
         post429RefreshCount += 1;
       }
       return { ok: true, quota: { paused: false } };
@@ -4068,7 +4035,9 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
 
     await withEnv(
       {
-        AGB_AGY_BIN: wrapperPath,
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'ratelimit-once',
+        FAKE_STATE_DIR: state,
         AGB_SANDBOX_GATES: '0',
         AGB_QUOTA_TIMEOUT_MS: '100',
       },
@@ -4096,25 +4065,23 @@ test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and
     else process.env.AGB_POOLS_DIR = savedPoolsDir;
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
-    rmSync(binDir, { recursive: true, force: true });
   }
 });
 
 test('post-429: failing-probe fall-through trips circuit breaker once with single refreshQuota call', async () => {
   const repo = makeRepo();
   const state = mkdtempSync(join(tmpdir(), 'agb-post429-fail-state-'));
-  const binDir = mkdtempSync(join(tmpdir(), 'agb-post429-fail-bin-'));
+  const buildsFile = join(state, 'builds');
   const savedPoolsDir = process.env.AGB_POOLS_DIR;
   try {
     process.env.AGB_POOLS_DIR = state;
-    const { wrapperPath, eventsFile } = makePost429AgyWrapper(binDir, state);
     const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
 
     let post429RefreshCount = 0;
     pools.refreshQuota = async (agyBin) => {
-      assert.equal(agyBin, wrapperPath);
-      const events = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '';
-      if (events.includes('attempt1-429') && !events.includes('attempt2-start')) {
+      assert.equal(agyBin, FAKE_AGY);
+      const builds = existsSync(buildsFile) ? Number(readFileSync(buildsFile, 'utf8').trim() || '0') : 0;
+      if (builds === 1) {
         post429RefreshCount += 1;
         pools.recordQuotaFailure();
         return { ok: false, error: 'simulated post-429 probe failure', tripped: true };
@@ -4124,7 +4091,9 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
 
     await withEnv(
       {
-        AGB_AGY_BIN: wrapperPath,
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'ratelimit-once',
+        FAKE_STATE_DIR: state,
         AGB_SANDBOX_GATES: '0',
         AGB_QUOTA_TIMEOUT_MS: '100',
       },
@@ -4154,7 +4123,6 @@ test('post-429: failing-probe fall-through trips circuit breaker once with singl
     else process.env.AGB_POOLS_DIR = savedPoolsDir;
     rmSync(repo, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
-    rmSync(binDir, { recursive: true, force: true });
   }
 });
 

@@ -817,6 +817,24 @@ EOF
           echo "TICKET-DONE"
         fi
         exit 0 ;;
+      # ratelimit-once: first build hits structured 429 on stderr (exit 1), second behaves.
+      ratelimit-once)
+        count_file="$FAKE_STATE_DIR/builds"
+        n=$(cat "$count_file" 2>/dev/null || echo 0)
+        echo $((n + 1)) > "$count_file"
+        if [ "$n" -lt 1 ]; then
+          echo "AGY_ERROR: {\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\"}" >&2
+          echo "exiting after agy shutdown" >&2
+          exit 1
+        fi
+        echo "did the work" > "${tid:-out}.txt"
+        if [ "$output_format" = "stream-json" ]; then
+          echo '{"type":"step_update","step":1,"action":"ratelimit-good"}'
+          echo '{"type":"result","status":"SUCCESS","exit_code":0'$conv_field'}'
+        else
+          echo "TICKET-DONE"
+        fi
+        exit 0 ;;
       # blocked-ratelimit-good: strike 1 blocks (records a conversation id),
       # the next build is rate limited (structured 429 on stderr, exit 1), and
       # the one after behaves.
