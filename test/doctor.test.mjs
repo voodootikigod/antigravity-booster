@@ -1098,6 +1098,27 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
     );
     assert.strictEqual(exitCode2, 0, output2);
     assert.match(output2, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
+
+    // Non-git directory under $HOME with global ~/.adlc does NOT misattribute ~/.gemini/hooks.json as workspace hooks
+    mkdirSync(join(home, '.adlc'), { recursive: true });
+    writeFileSync(join(home, '.gemini', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 9"' }] }));
+    const nonGitSub = join(home, 'Downloads', 'scratch');
+    mkdirSync(nonGitSub, { recursive: true });
+    const { result: exitCode3, output: output3 } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: nonGitSub,
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(exitCode3, 0, output3);
+    assert.match(output3, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

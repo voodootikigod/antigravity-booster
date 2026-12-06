@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { constants, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkCliSettings, checkHooksConfig, stripJsonc } from '../lib/doctor-settings.mjs';
+import { checkCliSettings, checkHooksConfig, readSafeJsonConfigFile, stripJsonc } from '../lib/doctor-settings.mjs';
 import { applyDoctorFixes } from '../lib/doctor.mjs';
 
 function makeHome() {
@@ -312,15 +312,29 @@ test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.js
       symlinkSync(stowTarget, join(stowHome, '.gemini', 'antigravity-cli'));
       assert.equal(checkCliSettings({ home: stowHome }).level, 'pass');
 
-      // O_NOFOLLOW=0 fallback on regular file vs symlinked leaf hooks.json
+      // Direct unit coverage of readSafeJsonConfigFile for O_NOFOLLOW=0 fallback and ENOTDIR ancestor error
       const noNofollow = { ...constants, O_NOFOLLOW: 0 };
-      assert.equal(checkCliSettings({ home: stowHome, _fsConstants: noNofollow }).level, 'pass');
+      assert.equal(readSafeJsonConfigFile(join(stowTarget, 'hooks.json'), 'user hooks.json', [], noNofollow).status, 'ok');
       rmSync(join(stowTarget, 'hooks.json'));
       const symTarget = join(stowTarget, 'real-hooks.json');
       writeFileSync(symTarget, '{}');
       symlinkSync(symTarget, join(stowTarget, 'hooks.json'));
-      assert.equal(checkCliSettings({ home: stowHome, _fsConstants: noNofollow }).detail, 'user hooks.json is a symbolic link');
+      assert.equal(
+        readSafeJsonConfigFile(join(stowTarget, 'hooks.json'), 'user hooks.json', [], noNofollow).detail,
+        'user hooks.json is a symbolic link',
+      );
       rmSync(join(stowTarget, 'hooks.json'));
+
+      const fileNotDir = join(stowTarget, 'not-a-repo-dir');
+      writeFileSync(fileNotDir, 'plain-file');
+      const ancErr = readSafeJsonConfigFile(
+        join(fileNotDir, '.gemini', 'hooks.json'),
+        'workspace .gemini/hooks.json',
+        [{ path: join(fileNotDir, '.gemini'), label: 'workspace .gemini directory' }],
+      );
+      assert.equal(ancErr.status, 'error');
+      assert.equal(ancErr.code, 'unreadable');
+      assert.match(ancErr.detail, /^unreadable workspace \.gemini\/hooks\.json:/);
 
       // Both settings.json warning AND hooks.json warning surface together without short-circuiting
       writeFileSync(join(stowTarget, 'settings.json'), '{"toolPermission": "always-proceed"}');

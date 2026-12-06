@@ -174,14 +174,23 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
   });
   try {
     const n1 = JSON.parse((await noClosePool.prompt({ prompt: 'n-1', model: 'gemini-4-neon-high' })).output);
-    const n2 = JSON.parse((await noClosePool.prompt({ prompt: 'n-2', model: 'gemini-4-neon-high' })).output);
+    // Fire prompt 2 (which hits maxUnclosedSessions=2 and retires worker 1) concurrently with queued prompt 3
+    const [rN2, rN3] = await Promise.all([
+      noClosePool.prompt({ prompt: 'n-2', model: 'gemini-4-neon-high' }),
+      noClosePool.prompt({ prompt: 'n-3', model: 'gemini-4-neon-high' }),
+    ]);
+    const n2 = JSON.parse(rN2.output);
+    const n3 = JSON.parse(rN3.output);
     assert.equal(n2.pid, n1.pid, 'within maxUnclosedSessions=2, warm worker is reused');
     assert.equal(n2.closedCount, 0);
-    const n3 = JSON.parse((await noClosePool.prompt({ prompt: 'n-3', model: 'gemini-4-neon-high' })).output);
-    assert.notEqual(n3.pid, n1.pid, 'exceeding maxUnclosedSessions recycles daemon so sessions never leak unboundedly');
+    assert.notEqual(n3.pid, n1.pid, 'retired worker is evicted and queued waiter receives a freshly spawned daemon');
     assert.equal(n3.sessions, 1);
     assert.equal(n3.mode, 'plan');
     assert.equal(n3.model, 'gemini-4-neon-high');
+    // Prompt 4 reuses the fresh worker 2 (promptCount was reset to 1, not stuck >= maxUnclosedSessions)
+    const n4 = JSON.parse((await noClosePool.prompt({ prompt: 'n-4', model: 'gemini-4-neon-high' })).output);
+    assert.equal(n4.pid, n3.pid, 'fresh replacement worker stays warm until its own maxUnclosedSessions limit');
+    assert.equal(n4.sessions, 2);
   } finally {
     await noClosePool.shutdown();
   }
