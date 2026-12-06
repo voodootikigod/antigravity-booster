@@ -180,7 +180,7 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
         "import { spawnSync } from 'node:child_process';",
         "import { rmSync, symlinkSync } from 'node:fs';",
         `const res = spawnSync(${JSON.stringify(FAKE_AGY)}, process.argv.slice(2), { stdio: 'inherit', env: process.env });`,
-        "if (process.argv.includes('/quota')) {",
+        "if (process.argv.includes('usage') || process.argv.includes('/quota')) {",
         `  const roPath = ${JSON.stringify(join(postQuotaHome, '.adlc', 'readonly-runtime'))};`,
         '  rmSync(roPath, { recursive: true, force: true });',
         `  symlinkSync(${JSON.stringify(htmlDir)}, roPath, 'dir');`,

@@ -404,7 +404,7 @@ test('runPlan: consensus-fix candidate violating symbol_rails or symbol_scope is
         `  exec "${FAKE_AGY}" "$@"`,
         'fi',
         'for arg in "$@"; do',
-        '  if [ "$arg" = "/quota" ] || [ "$arg" = "--version" ] || [ "$arg" = "models" ]; then',
+        '  if [ "$arg" = "usage" ] || [ "$arg" = "/quota" ] || [ "$arg" = "--version" ] || [ "$arg" = "models" ]; then',
         `    exec "${FAKE_AGY}" "$@"`,
         '  fi',
         'done',

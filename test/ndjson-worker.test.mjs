@@ -104,7 +104,7 @@ test('NdjsonWorkerDaemon defaults: settings derived from role profile, useRoleSe
     assert.equal(d1.useRoleSettings, true);
     assert.equal(d1.hasCodegraph, false);
     assert.equal(d1.sanitizeEnv, false);
-    assert.equal(d1.agyVersion, '1.5.17');
+    assert.equal(d1.agyVersion, '1.5.22');
     assert.equal((await d1.sendTurn('hi')).ok, true);
     await d1.close();
     const argv1 = a.read().argv;

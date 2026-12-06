@@ -2130,7 +2130,7 @@ test('runPlan (T-TE-6): System-1 fast-ship skips prosecutor lease, emits split t
         "import { appendFileSync, writeFileSync } from 'node:fs';",
         "import { spawnSync } from 'node:child_process';",
         'const args = process.argv.slice(2);',
-        `if (args.includes('--print') || args.includes('models') || args[0] === '--version' || args[0] === '--help' || (args[0] === '-p' && args[1] === '/quota')) {`,
+        `if (args.includes('--print') || args.includes('models') || args[0] === '--version' || args[0] === '--help' || args[0] === 'usage' || (args[0] === '-p' && args[1] === '/quota')) {`,
         '  if (process.env.AGB_WORKER_TICKET === "T-S1") {',
         `    appendFileSync(${JSON.stringify(join(state, 's1-agy-calls'))}, args.join(' ') + '\\n');`,
         "    writeFileSync('lib/leaf.mjs', 'export const x = 2;\\n');",
@@ -2420,7 +2420,7 @@ test('runPlan: Gemini-only single-group /quota account falls back across same-fa
       geminiOnlyAgy,
       [
         '#!/bin/sh',
-        'if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then',
+        'if [ "$1" = "usage" ] || { [ "$1" = "-p" ] && [ "$2" = "/quota" ]; }; then',
         '  f5=$(date -u -d "+5 hours" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")',
         '  fw=$(date -u -d "+7 days" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")',
         '  printf \'{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g-w","name":"Weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"%s"},{"id":"g-5","name":"5h","window":"5h","remaining_fraction":0.9,"reset_time":"%s"}]}]}}}\\n\' "$fw" "$f5"',
@@ -4011,6 +4011,168 @@ test('runPlan: sandboxed gate.twins + gate.autofix + hollow-test preserve Digita
     try { forceRemoveTree(repo); } catch {}
     rmSync(state, { recursive: true, force: true });
     rmSync(fakeSbxBin, { recursive: true, force: true });
+  }
+});
+
+test('post-429: healthy-probe fall-through calls refreshQuota once after 429 and merges on strike 2', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-healthy-state-'));
+  const buildsFile = join(state, 'builds');
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+
+    let post429RefreshCount = 0;
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, FAKE_AGY);
+      const builds = existsSync(buildsFile) ? Number(readFileSync(buildsFile, 'utf8').trim() || '0') : 0;
+      if (builds === 1) {
+        post429RefreshCount += 1;
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'ratelimit-once',
+        FAKE_STATE_DIR: state,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, ['T1']);
+        assert.equal(post429RefreshCount, 1);
+        const runJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+        assert.ok(
+          Object.values(runJson.modelStats ?? {}).some((s) => (s?.rateLimits ?? 0) >= 1),
+          'build.rateLimited === true branch must fire on Strike 1',
+        );
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('post-429: failing-probe fall-through trips circuit breaker once with single refreshQuota call', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-fail-state-'));
+  const buildsFile = join(state, 'builds');
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+
+    let post429RefreshCount = 0;
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, FAKE_AGY);
+      const builds = existsSync(buildsFile) ? Number(readFileSync(buildsFile, 'utf8').trim() || '0') : 0;
+      if (builds === 1) {
+        post429RefreshCount += 1;
+        pools.recordQuotaFailure();
+        return { ok: false, error: 'simulated post-429 probe failure', tripped: true };
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'ratelimit-once',
+        FAKE_STATE_DIR: state,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, []);
+        assert.match(report.failed.T1 ?? '', /circuit breaker/i);
+        assert.equal(post429RefreshCount, 1);
+        assert.equal(pools.quotaRefreshFailures, 1);
+        const runJson = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+        assert.ok(
+          Object.values(runJson.modelStats ?? {}).some((s) => (s?.rateLimits ?? 0) >= 1),
+          'build.rateLimited === true branch must fire before circuit breaker trips',
+        );
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('post-429: non-rate-limited builder failure still invokes refreshQuota once post-dispatch', async () => {
+  const repo = makeRepo();
+  const state = mkdtempSync(join(tmpdir(), 'agb-post429-ctrl-state-'));
+  const savedPoolsDir = process.env.AGB_POOLS_DIR;
+  try {
+    process.env.AGB_POOLS_DIR = state;
+    const pools = new PoolSet({ 'gemini-flash': 2, claude: 0 }, { repo });
+    const argvLog = join(state, 'agy-argv-seen');
+
+    let postFailureRefreshCount = 0;
+    pools.refreshQuota = async (agyBin) => {
+      assert.equal(agyBin, FAKE_AGY);
+      const argvLines = existsSync(argvLog) ? readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+      const builderDispatches = argvLines.filter((l) => l.includes('--model')).length;
+      if (builderDispatches === 1) {
+        postFailureRefreshCount += 1;
+      }
+      return { ok: true, quota: { paused: false } };
+    };
+
+    await withEnv(
+      {
+        AGB_AGY_BIN: FAKE_AGY,
+        FAKE_BUILDER_MODE: 'missing-result',
+        FAKE_STATE_DIR: state,
+        AGB_SANDBOX_GATES: '0',
+        AGB_QUOTA_TIMEOUT_MS: '100',
+      },
+      async () => {
+        const report = await runPlan(
+          {
+            repo,
+            gate: { test: 'true' },
+            tickets: [{ id: 'T1', title: 'one', body: 'write T1.txt', scope: ['T1.txt'], tier: 'cheap' }],
+            pools,
+          },
+          quiet,
+        );
+        assert.deepEqual(report.merged, []);
+        assert.equal(postFailureRefreshCount, 1);
+      },
+    );
+  } finally {
+    if (savedPoolsDir === undefined) delete process.env.AGB_POOLS_DIR;
+    else process.env.AGB_POOLS_DIR = savedPoolsDir;
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(state, { recursive: true, force: true });
   }
 });
 

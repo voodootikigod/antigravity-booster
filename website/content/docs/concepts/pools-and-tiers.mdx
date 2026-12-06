@@ -28,7 +28,7 @@ Base family caps: [lib/pools.mjs](https://github.com/voodootikigod/antigravity-b
 
 ### Caps scale with live quota
 
-Before planning or running, `agb` probes `agy -p /quota --output-format json` ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1319-L1328)). Each family's cap then scales with the lower of its remaining five-hour and weekly percentages ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L724-L726), [lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L735-L742)), and each model pool's cap becomes the smaller of its default cap and its family's scaled cap ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1434-L1438)):
+Before planning or running, `agb` probes `agy usage --json` ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1319-L1328)), which returns exact `remaining_fraction` values (whereas plain-text `agy usage` rounds to whole percentages). Each family's cap then scales with the lower of its remaining five-hour and weekly percentages ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L724-L726), [lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L735-L742)), and each model pool's cap becomes the smaller of its default cap and its family's scaled cap ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1434-L1438)):
 
 | Remaining quota | Family cap |
 | --- | --- |
@@ -37,7 +37,9 @@ Before planning or running, `agb` probes `agy -p /quota --output-format json` ([
 | 10% to 24% | 1 |
 | under 10% | 0 (dispatch waits for the reset) |
 
-If telemetry is unavailable, `agb plan` and `agb run` stop rather than guess; a failed refresh trips a circuit breaker that suspends dispatch ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1502-L1504)).
+Upstream quota deductions exhibit a settling lag (~17s on Claude, up to ~60s on Gemini), so a sudden burst can hit a 429 before the probe reflects the drop. This lag motivates both reactive 429 cross-pool rerouting and the 10% depletion safety floor. If telemetry is unavailable, `agb plan` and `agb run` stop rather than guess; a failed refresh trips a circuit breaker that suspends dispatch ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1502-L1504)).
+
+For unattended recovery after a quota pause, the `agb-quota-resume.json` automation template checks `agy usage --json` for `remaining_fraction >= 0.10` before invoking `agb run <plan-file> --resume`. Because `agy` automations run on your default model pool, that pool must have enough headroom for the automation itself to fire; to pick up the updated template on an existing repo without overwriting other automations, selectively remove `.agents/automations/agb-quota-resume.json` and run `agb init --automations` (or overwrite all templates with `agb init --automations --force`).
 
 ## Tiers
 

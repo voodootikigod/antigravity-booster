@@ -25,7 +25,7 @@ test('runInit({ automations: true }) scaffolds symlink-safe .agents/automations/
     const expectedTemplates = {
       'agb-quota-resume': {
         name: 'AGB Quota Reset Fleet Resume',
-        description: 'Checks 4-window pool quota status and resumes paused ADLC fleet runs when capacity replenishes.',
+        description: 'Checks live pool quota via agy usage --json and resumes quota-paused ADLC fleet runs once remaining_fraction >= 0.10.',
         schedule: '*/30 * * * *',
         timezone: 'UTC',
       },
@@ -54,6 +54,14 @@ test('runInit({ automations: true }) scaffolds symlink-safe .agents/automations/
       assert.equal(parsed.timezone, exp.timezone);
       assert.equal(parsed.commandExecutionPolicy, 'sandbox');
       assert.ok(typeof parsed.prompt === 'string' && parsed.prompt.includes('~/.local/bin/agb'));
+      if (id === 'agb-quota-resume') {
+        assert.ok(parsed.prompt.includes('agb status .'));
+        assert.ok(parsed.prompt.includes('done === false'));
+        assert.ok(parsed.prompt.includes('agy usage --json'));
+        assert.ok(parsed.prompt.includes('remaining_fraction >= 0.10'));
+        assert.ok(parsed.prompt.includes('--resume'));
+        assert.equal(parsed.prompt.includes('kill -0'), false);
+      }
     }
 
     // 3. Re-running without force preserves user customizations

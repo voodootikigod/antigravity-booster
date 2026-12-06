@@ -18,6 +18,11 @@ Stage A/B recycling.
     `pytest`, etc.).
 -   Ground every file path, export signature, and architectural boundary in real
     repository state before interviewing or drafting.
+-   **Desktop Chat Links (`conversation://<id>`)**: Antigravity Desktop
+    `2.37.0+` (`2.38.0`) cross-project drag-in chat link chips
+    (`conversation://<id>`) are valid context during `/agb-shape`
+    reconnaissance and `/grill-me`, **but headless `agb run` worktree builders
+    cannot open or dereference Desktop chat links**.
 
 ### Step 2: `/grill-me` Alignment Loop (Interactive by Default)
 
@@ -37,7 +42,10 @@ Stage A/B recycling.
 1.  Write the specification to `specs/<slug>-spec.md` using structured ticket
     sections (`### Ticket N: <id> -- Title` with `- **Scope**:`, `- **Rails**:`,
     `- **Edges**:`, `- **Tier**:`, `- **Pool Hint**:`, `- **Objectives**:`, and
-    `- **Acceptance Criteria**:`).
+    `- **Acceptance Criteria**:`). Distill every referenced contract, file path,
+    schema, and decision from any Desktop chat link (`conversation://<id>`)
+    inline into each ticket's `body` so ADLC P0 and coldstart self-containment
+    hold without dereferencing external threads.
 2.  Run deterministic DAG pre-analysis via the terminal shim (or the
     `mcp__agb__agb_shape` tool when the `agb` MCP server is connected):
 

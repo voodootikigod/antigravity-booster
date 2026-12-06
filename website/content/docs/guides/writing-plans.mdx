@@ -76,6 +76,7 @@ Each ticket gets two strikes: one regeneration with the failure appended, then i
 - Put shared types, directory layout and dispatchers in a **foundation** ticket that everything else depends on.
 - Prefer more, smaller tickets with clean edges over a few large ones; parallelism comes from width, and failures stay cheap.
 - Write the `body` so a fresh agent with no other context can execute it: name the files, the behavior and the tests.
+- Distill Desktop drag-in chat links (`conversation://<id>`, including cross-project threads in Desktop `2.37.0+`) inline into ticket bodies before `agb plan`; headless `agb run` builders cannot follow or dereference Desktop chat links.
 - Use `cheap` for mechanical work, `mid` by default, `frontier` for design-heavy or subtle work. See [Pools and tiers](/docs/concepts/pools-and-tiers).
 
 ## Check before you run

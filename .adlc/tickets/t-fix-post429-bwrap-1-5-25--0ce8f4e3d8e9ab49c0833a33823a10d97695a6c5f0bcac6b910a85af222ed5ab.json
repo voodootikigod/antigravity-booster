@@ -1,0 +1,21 @@
+{
+  "body": "Fix Linux bwrap ENOENT failures in the two post-429 scheduler tests (`healthy-probe fall-through` and `failing-probe fall-through`) introduced in PR #224.\n\nRoot cause:\n1. Both tests omitted `FAKE_STATE_DIR: state` from `withEnv(...)`, so Linux `bwrap` (`--bind bwrapTempDir /tmp`) did not bind-mount `state` into the builder sandbox (`lib/agy.mjs` L1577-L1590).\n2. `makePost429AgyWrapper` lived in `/tmp` and called `spawnSync(FAKE_AGY)` inside `test/fixtures/fake-agy`, which is outside `dirname(agyBin)` inside Linux `bwrap` (`lib/agy.mjs` L1656-L1686).\n\nChanges:\n1. Add `ratelimit-once` mode to `test/fixtures/fake-agy` (`$FAKE_STATE_DIR/builds`: `n == 0` -> structured 429 on stderr + exit 1; `n >= 1` -> write `${tid:-out}.txt` + SUCCESS + exit 0).\n2. Remove `makePost429AgyWrapper` in `test/scheduler.test.mjs` and run both post-429 tests directly against `FAKE_AGY` with `FAKE_BUILDER_MODE: 'ratelimit-once'` and `FAKE_STATE_DIR: state`, asserting `agyBin === FAKE_AGY` and keying post-Strike-1 `refreshQuota` counts off `$FAKE_STATE_DIR/builds === '1'`.\n\nAcceptance criteria:\n1. All post-429 and scheduler tests pass. Verify: `node --test test/scheduler.test.mjs`\n2. Zero mutation survivors across `origin/main..HEAD`. Verify: `npx adlc hollow-test`",
+  "category": "test",
+  "completed": true,
+  "duration": 1,
+  "edges": [],
+  "id": "T-FIX-POST429-BWRAP-1-5-25",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs"
+  ],
+  "scope": [
+    "test/fixtures/fake-agy",
+    "test/scheduler.test.mjs"
+  ],
+  "title": "Use FAKE_AGY ratelimit-once and FAKE_STATE_DIR in post-429 scheduler tests for Linux bwrap"
+}

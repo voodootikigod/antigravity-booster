@@ -1898,7 +1898,7 @@ test('withLockSync and withLock: do not retry callback errors with code EEXIST a
 
 
 
-// --- T-QUOTA-PROBE-AGY-JSON: the real agy 1.3.1 `/quota --output-format json` envelope ---
+// --- T-QUOTA-PROBE-AGY-JSON: the real agy usage --json envelope ---
 const QUOTA_FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
 const iso = (s) => new Date(Date.now() + s * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
@@ -2016,7 +2016,7 @@ test('agy envelope: reset_time goes through the strict RFC 3339 UTC + future che
   assert.throws(() => parse(envelope({ gemini: { buckets: past } })), (e) => e.kind === 'invalid_quota_timestamp');
 });
 
-test('probeQuota asks agy for --output-format json (fake-agy prints the real text table otherwise)', async () => {
+test('probeQuota asks agy for usage --json (fake-agy prints the real text table otherwise)', async () => {
   const q = await probeQuota(QUOTA_FAKE_AGY);
   assert.equal(q.gemini.fiveHourRemainingPercent, 100);
   assert.equal(typeof q.claude_gpt.weeklyRemainingPercent, 'number');
@@ -2249,6 +2249,80 @@ console.log(JSON.stringify({
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('probeQuota spawns binary once with exact argv [usage, --json] in ephemeral .agb_home and rejects fail-closed on all error modes', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'agb-quota-usage-modes-'));
+  const logFile = join(workDir, 'invocations.jsonl');
+  const stubBin = join(workDir, 'usage-stub.mjs');
+  const validEnvelope = envelope();
+  try {
+    writeFileSync(
+      stubBin,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  home: process.env.HOME,
+}) + '\\n');
+const mode = process.env.TEST_QUOTA_CASE || 'ok';
+if (mode === 'exit2') {
+  process.stderr.write('Error: unexpected argument\\n');
+  process.exit(2);
+}
+if (mode === 'oversized') {
+  process.stdout.write(' '.repeat(1024 * 1024 + 512) + ${JSON.stringify(JSON.stringify(validEnvelope))}, () => process.exit(0));
+} else if (mode === 'error-envelope') {
+  process.stdout.write(${JSON.stringify(JSON.stringify(envelope({ status: 'ERROR' })))}, () => process.exit(0));
+} else {
+  process.stdout.write(${JSON.stringify(JSON.stringify(validEnvelope))}, () => process.exit(0));
+}
+`,
+      { mode: 0o755 },
+    );
+
+    const q = await probeQuota(stubBin, { env: { TEST_QUOTA_CASE: 'ok' } });
+    assert.equal(q.gemini.fiveHourRemainingPercent, 100);
+    assert.equal(q.claude_gpt.fiveHourRemainingPercent, 25);
+
+    const calls = readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(calls.length, 1, 'probeQuota must spawn binary once without --version preflight');
+    assert.deepEqual(calls[0].argv, ['usage', '--json']);
+    assert.match(calls[0].home, /agb-ro-[^/\\]+[/\\]\.agb_home$/);
+
+    await assert.rejects(
+      probeQuota(stubBin, { env: { TEST_QUOTA_CASE: 'exit2' } }),
+      (e) => e.kind === 'quota_probe_failure' && /requires agy >= 1\.5\.22/.test(e.message),
+      'non-zero exit (exit 2) must fail closed with agy >= 1.5.22 upgrade hint',
+    );
+    await assert.rejects(
+      probeQuota(join(workDir, 'missing-agy-bin')),
+      (e) => e.kind === 'quota_probe_failure',
+      'ENOENT must fail closed',
+    );
+    await assert.rejects(
+      probeQuota(QUOTA_FAKE_AGY, { timeoutMs: 250, env: { FAKE_AGY_QUOTA_MODE: 'hang' } }),
+      (e) => e.kind === 'quota_probe_failure',
+      'timeout (FAKE_AGY_QUOTA_MODE=hang) must fail closed',
+    );
+    await assert.rejects(
+      probeQuota(stubBin, { env: { TEST_QUOTA_CASE: 'oversized' } }),
+      (e) => e.kind === 'quota_probe_failure' && /maxBuffer/i.test(e.message),
+      'oversized stdout > 1 MiB must fail closed via maxBuffer',
+    );
+    await assert.rejects(
+      probeQuota(QUOTA_FAKE_AGY, { env: { FAKE_AGY_QUOTA_MODE: 'unparseable' } }),
+      (e) => e.kind === 'quota_probe_failure',
+      'unparseable stdout must fail closed',
+    );
+    await assert.rejects(
+      probeQuota(stubBin, { env: { TEST_QUOTA_CASE: 'error-envelope' } }),
+      (e) => e.kind === 'quota_probe_failure' && /status is not SUCCESS/i.test(e.message),
+      'status: ERROR JSON envelope must fail closed',
+    );
+  } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
 });

@@ -8,12 +8,14 @@ Practical notes for running `agb` day to day. For the concepts behind them see [
 
 ## Quotas
 
-`agb` reads quota telemetry from `agy` and sizes the fleet from it.
+`agb` reads live quota telemetry from `agy usage --json` (which emits exact `remaining_fraction` values rather than plain-text `agy usage`'s whole-percent rounding) and sizes the fleet from it.
 
 - **Commands that spend quota check it first.** `plan`, `preflight` (unless `--no-coldstart`), `review` and `import-brain` refresh telemetry and exit `1` with `quota telemetry unavailable from agy` if they cannot ([plan check](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L204-L211)).
 - **Caps shrink as quota drains.** The effective percentage for each upstream family (Gemini, and Claude plus GPT-OSS) is the lower of the 5-hour and weekly remaining figures ([effective percent](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L724-L726)). Each pool's cap is the smaller of your configured cap and the scaled cap, and recovers as quota returns ([cap scaling](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1420-L1438)). Default caps are `gemini-flash` 8, `gemini-pro` 4, `claude` 4, `gpt-oss` 2 ([DEFAULT_CAPS](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L71-L76)); override them with `caps` in the plan.
+- **Settling lag and reactive rerouting.** Upstream quota deductions lag by ~17s on Claude and up to ~60s on Gemini. Because a burst can trigger a 429 before the probe drops, `agb` pairs reactive 429 cross-pool rerouting with a 10% depletion safety floor.
 - **A depleted pool fails fast.** If a pool's cap drops to 0, queued requests for it are aborted rather than left hanging ([depleted pool](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1463-L1468)).
 - **A failed probe stops dispatch.** When a quota probe fails, the circuit breaker trips, `CRITICAL: Quota probe failed; fleet dispatch suspended` is logged, and the state is shared with other `agb` processes ([circuit breaker](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1502-L1522)).
+- **Auto-resume with `agb-quota-resume.json`.** The `agb-quota-resume.json` automation template verifies live quota via `agy usage --json` (`remaining_fraction >= 0.10` on both `5h` and `weekly` buckets) before running `agb run <plan-file> --resume`. Note that `agy` automations execute on your default model pool, so that pool must be available for the check to run. To refresh only this template in an existing repo without overwriting other automations, remove `.agents/automations/agb-quota-resume.json` and run `agb init --automations` (or use `agb init --automations --force` to overwrite all templates).
 
 Tips: run large fan-outs early in a quota window; give mechanical tickets `tier: "cheap"` so they draw from the wide Flash pool; use `agb probe` to measure real concurrency (see [Calibration](/docs/reference/calibration)).
 
