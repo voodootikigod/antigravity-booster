@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { deriveDeterministicFenceTag, prosecutionPrompt, regenPrompt } from '../lib/charters.mjs';
 import { lensPrompt, CODE_LENSES } from '../lib/review.mjs';
@@ -566,41 +567,7 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
         );
 
         // (b) Warm AcpReviewPool single-PID reuse across 5 prompts + AGB_ACP_POOL='0' fallback
-        const responderPath = join(tmpDir, 'acp-responder.mjs');
-        writeFileSync(
-          responderPath,
-          [
-            'import { createInterface } from "node:readline";',
-            'let model = "default";',
-            'let effort = "medium";',
-            'let count = 0;',
-            'const writeMsg = (obj) => process.stdout.write(`${JSON.stringify(obj)}\\n`);',
-            'const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });',
-            'rl.on("line", (line) => {',
-            '  const trimmed = line.trim();',
-            '  if (!trimmed) return;',
-            '  let msg; try { msg = JSON.parse(trimmed); } catch { return; }',
-            '  const { id, method, params } = msg;',
-            '  if (method === "initialize") { writeMsg({ jsonrpc: "2.0", id, result: { protocolVersion: 1, serverInfo: { name: "hermetic-acp" }, agentCapabilities: { sessionCapabilities: { close: {} }, _meta: { antigravity: { autoReview: true } } } } }); return; }',
-            '  if (method === "session/close") { writeMsg({ jsonrpc: "2.0", id, result: { ok: true } }); return; }',
-            '  if (method === "session/new") { writeMsg({ jsonrpc: "2.0", id, result: { sessionId: `sess-${process.pid}` } }); return; }',
-            '  if (method === "session/set_config_option") {',
-            '    if (params?.configId === "model") model = String(params.value);',
-            '    if (params?.configId === "thought_level") effort = String(params.value);',
-            '    if (params?.configId === "mode") { /* accepted */ }',
-            '    writeMsg({ jsonrpc: "2.0", id, result: { ok: true } }); return;',
-            '  }',
-            '  if (method === "session/prompt") {',
-            '    count += 1;',
-            '    writeMsg({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params?.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ pid: process.pid, count, model, effort }) } } } });',
-            '    writeMsg({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } });',
-            '    return;',
-            '  }',
-            '  if (method === "session/cancel") return;',
-            '});',
-          ].join('\n') + '\n',
-          'utf8'
-        );
+        const responderPath = fileURLToPath(new URL('../test/fixtures/fake-agy-acp', import.meta.url));
 
         const pool = new AcpReviewPool({
           agyBin: process.execPath,

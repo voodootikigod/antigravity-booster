@@ -40,6 +40,8 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
     assert.equal(r1.ok, true, JSON.stringify(r1));
     const p1 = JSON.parse(r1.output);
     assert.equal(p1.count, 1);
+    assert.equal(p1.sessions, 1, 'first prompt must use the initial session created in start()');
+    assert.equal(p1.closedCount, 0);
     assert.equal(p1.model, 'gemini-4-neon-high');
     assert.equal(p1.effort, 'high');
     assert.equal(p1.mode, 'plan');

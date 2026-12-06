@@ -70,6 +70,9 @@ rl.on('line', (line) => {
     return;
   }
   if (method === 'initialize') {
+    // Emit non-object JSON lines first to exercise non-object frame filtering.
+    writeMsg(null);
+    writeMsg(42);
     if (process.env.FAKE_ACP_FAIL_INIT === '1') {
       writeMsg({ jsonrpc: '2.0', id, error: { code: -32000, message: 'ACP init refused' } });
       return;
