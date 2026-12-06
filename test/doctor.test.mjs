@@ -1099,14 +1099,10 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
     assert.strictEqual(exitCode2, 0, output2);
     assert.match(output2, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
 
-    // Non-git directory under $HOME with global ~/.adlc does NOT misattribute ~/.gemini/hooks.json as workspace hooks
-    mkdirSync(join(home, '.adlc'), { recursive: true });
-    writeFileSync(join(home, '.gemini', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 9"' }] }));
-    const nonGitSub = join(home, 'Downloads', 'scratch');
-    mkdirSync(nonGitSub, { recursive: true });
-    const { result: exitCode3, output: output3 } = await captureConsoleLog(() =>
+    // Non-existent leaf cwd inside a git repo falls back from realpathSync to resolve() and still finds <repo>/.gemini/hooks.json
+    const { result: ecMissingLeaf, output: outMissingLeaf } = await captureConsoleLog(() =>
       runDoctor({
-        cwd: nonGitSub,
+        cwd: join(repo, 'uncreated-subdir'),
         pluginRoot,
         env: {
           HOME: home,
@@ -1117,8 +1113,59 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
         },
       })
     );
-    assert.strictEqual(exitCode3, 0, output3);
-    assert.match(output3, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
+    assert.strictEqual(ecMissingLeaf, 0, outMissingLeaf);
+    assert.match(outMissingLeaf, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
+
+    // Non-git directory under $HOME, cwd === $HOME (even with .git), and symlinked $HOME never misattribute ~/.gemini/hooks.json as workspace hooks
+    mkdirSync(join(home, '.adlc'), { recursive: true });
+    mkdirSync(join(home, '.git'), { recursive: true });
+    writeFileSync(join(home, '.gemini', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 9"' }] }));
+    const nonGitSub = join(home, 'Downloads', 'scratch');
+    mkdirSync(nonGitSub, { recursive: true });
+    const symlinkHome = join(base, 'home-link');
+    symlinkSync(home, symlinkHome);
+    for (const [testCwd, testHome] of [
+      [nonGitSub, home],
+      [home, home],
+      [home, symlinkHome],
+    ]) {
+      const { result: ec, output: out } = await captureConsoleLog(() =>
+        runDoctor({
+          cwd: testCwd,
+          home: testHome,
+          pluginRoot,
+          env: {
+            HOME: testHome,
+            PATH: process.env.PATH,
+            AGB_AGY_BIN: FAKE_AGY,
+            AGB_SANDBOX_GATES: '0',
+            AGB_SYNC_MODELS_OFFLINE: '1',
+          },
+        })
+      );
+      assert.strictEqual(ec, 0, out);
+      assert.match(out, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
+    }
+
+    // Outside $HOME with no .git ancestor also resolves null without misattributing
+    const outsideNonRepo = join(base, 'outside-scratch');
+    mkdirSync(outsideNonRepo, { recursive: true });
+    const { result: ecOut, output: outOutside } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: outsideNonRepo,
+        home,
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(ecOut, 0, outOutside);
+    assert.match(outOutside, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
