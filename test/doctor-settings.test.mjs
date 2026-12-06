@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkCliSettings, stripJsonc } from '../lib/doctor-settings.mjs';
+import { checkCliSettings, checkHooksConfig, stripJsonc } from '../lib/doctor-settings.mjs';
 import { applyDoctorFixes } from '../lib/doctor.mjs';
 
 function makeHome() {
@@ -177,6 +177,115 @@ test('applyDoctorFixes: never mutates or creates settings.json', async () => {
     await applyDoctorFixes({ cwd: repoDir, home: dir, env: { HOME: dir } });
     const contentAfter = (await import('node:fs')).readFileSync(settingsPath, 'utf8');
     assert.equal(contentBefore, contentAfter);
+  } finally {
+    cleanup();
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.json PreToolUse fail-open hygiene (agy >= 1.5.25)', () => {
+  const { dir, cliDir, cleanup } = makeHome();
+  const repoDir = mkdtempSync(join(tmpdir(), 'agb-hooks-repo-'));
+  try {
+    // 1. Clean absence in both home and workspace passes
+    assert.deepEqual(checkHooksConfig({ home: dir, repo: repoDir }), { ok: true, warnings: [] });
+    assert.deepEqual(checkHooksConfig({ env: { HOME: dir }, cwd: repoDir }), { ok: true, warnings: [] });
+
+    // 2. Symlink, directory, and 1MB boundary on user hooks.json
+    const realHooks = join(dir, 'real-hooks.json');
+    writeFileSync(realHooks, '{}');
+    symlinkSync(realHooks, join(cliDir, 'hooks.json'));
+    assert.equal(checkCliSettings({ home: dir }).level, 'warn');
+    assert.equal(checkCliSettings({ home: dir }).detail, 'user hooks.json is a symbolic link');
+    rmSync(join(cliDir, 'hooks.json'));
+
+    mkdirSync(join(cliDir, 'hooks.json'));
+    assert.equal(checkCliSettings({ home: dir }).detail, 'user hooks.json is not a regular file');
+    rmSync(join(cliDir, 'hooks.json'), { recursive: true });
+
+    const maxBytes = 1024 * 1024;
+    const padLen = maxBytes - '{\n  "pad": ""\n}\n'.length;
+    writeFileSync(join(cliDir, 'hooks.json'), `{\n  "pad": "${'a'.repeat(padLen)}"\n}\n`);
+    assert.equal(checkCliSettings({ home: dir }).level, 'pass');
+    writeFileSync(join(cliDir, 'hooks.json'), `{\n  "pad": "${'a'.repeat(padLen + 1)}"\n}\n`);
+    assert.equal(checkCliSettings({ home: dir }).detail, 'user hooks.json exceeds 1MB limit');
+
+    // 3. Invalid JSON and non-object roots
+    writeFileSync(join(cliDir, 'hooks.json'), '{ bad json');
+    assert.match(checkCliSettings({ home: dir }).detail, /^invalid JSON in user hooks\.json:/);
+    for (const rootVal of ['[]', 'null', '123', '"str"']) {
+      writeFileSync(join(cliDir, 'hooks.json'), rootVal);
+      assert.equal(checkCliSettings({ home: dir }).detail, 'user hooks.json must contain a JSON object');
+    }
+
+    // 4. Valid grouped & top-level PreToolUse hooks (including JSONC, timeout=60, exit 0, and exit 2 with decision)
+    writeFileSync(
+      join(cliDir, 'hooks.json'),
+      `// user hooks
+      {
+        "PreToolUse": [
+          null,
+          "ignored-non-object",
+          { "command": "sh -c 'exit 0'", "timeout": 60 },
+          { "hooks": [null, { "command": "printf '{\\"decision\\":\\"deny\\"}' && exit 2", "timeout": "custom" }] }
+        ],
+        "custom-guard": {
+          "PreToolUse": [
+            { "matcher": "*", "hooks": [{ "command": "/bin/sh hook-runner.sh", "timeout": 15 }] }
+          ]
+        }
+      }`,
+    );
+    assert.deepEqual(checkCliSettings({ home: dir }), {
+      name: 'CLI settings',
+      level: 'pass',
+      detail: 'defaults (no settings.json)',
+      fix: null,
+    });
+
+    // Also passes when valid settings.json is present alongside valid hooks.json
+    writeFileSync(join(cliDir, 'settings.json'), '{"toolPermission": "ask"}');
+    assert.deepEqual(checkCliSettings({ home: dir }), {
+      name: 'CLI settings',
+      level: 'pass',
+      detail: 'guardrails intact',
+      fix: null,
+    });
+
+    // 5. Missing/blank command (top-level and nested), timeout > 60, and inline non-zero exit (single & multi-digit)
+    for (const badCmd of [123, '', '   ']) {
+      writeFileSync(join(cliDir, 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: badCmd }] }));
+      const r = checkCliSettings({ home: dir });
+      assert.equal(r.level, 'warn');
+      assert.match(r.detail, /missing a valid command string/);
+      assert.match(r.fix, /PreToolUse hooks in hooks\.json/);
+    }
+
+    writeFileSync(
+      join(cliDir, 'hooks.json'),
+      JSON.stringify({ group: { PreToolUse: [{ hooks: [{ command: 'echo hi', timeout: 61 }] }] } }),
+    );
+    assert.match(checkCliSettings({ home: dir }).detail, /timeout \(61s\) exceeds 60s/);
+
+    for (const exitCmd of ["sh -c 'exit 2'", "sh -c 'exit 10'"]) {
+      writeFileSync(join(cliDir, 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: exitCmd }] }));
+      assert.match(checkCliSettings({ home: dir }).detail, /relies on non-zero exit/);
+    }
+    rmSync(join(cliDir, 'hooks.json'));
+
+    // 6. Workspace .gemini/hooks.json ENOTDIR & warning propagation (via both repo and cwd)
+    writeFileSync(join(repoDir, '.gemini'), 'not-a-dir');
+    assert.match(checkCliSettings({ home: dir, repo: repoDir }).detail, /^unreadable workspace \.gemini\/hooks\.json:/);
+    rmSync(join(repoDir, '.gemini'));
+
+    mkdirSync(join(repoDir, '.gemini'), { recursive: true });
+    writeFileSync(
+      join(repoDir, '.gemini', 'hooks.json'),
+      JSON.stringify({ PreToolUse: [{ hooks: [{ command: 'bash -c "exit 1"' }] }] }),
+    );
+    const wsWarn = checkCliSettings({ home: dir, cwd: repoDir });
+    assert.equal(wsWarn.level, 'warn');
+    assert.match(wsWarn.detail, /^workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
   } finally {
     cleanup();
     rmSync(repoDir, { recursive: true, force: true });

@@ -71,7 +71,7 @@ test('Modernize Skill: SKILL.md frontmatter and structure conformance', () => {
   assert.match(content, /audit\.mjs/);
 });
 
-const AGY_RELEASE_FIXTURE = join(import.meta.dirname, '..', 'docs', 'research', 'roadmap-agy-1.5.20-adlc-1.13.0.md');
+const AGY_RELEASE_FIXTURE = join(import.meta.dirname, '..', 'docs', 'research', 'roadmap-agy-1.5.25-adlc-1.13.0.md');
 const ADLC_CHANGELOG_FIXTURE = join(import.meta.dirname, 'fixtures', 'adlc-changelog-fixture-1.11.1.json');
 const REPO_WITH_NM = (() => {
   let d = join(import.meta.dirname, '..');
@@ -100,7 +100,7 @@ function makeAuditRepoCopy() {
 // throwaway key) with the registry digests of the published @adlc/cli@1.13.0
 // tarball and the sha256 of the pinned changelog fixture, never the real store.
 const AUDIT_ADLC_TARGET = '1.13.0';
-const AUDIT_AGY_TARGET = '1.5.20';
+const AUDIT_AGY_TARGET = '1.5.25';
 const AUDIT_TEST_KEY = 'agb-test-only-admin-key';
 function auditTrustEnv() {
   const home = makeTempDir('agb-mod-trust-home-');

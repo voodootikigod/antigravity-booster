@@ -793,7 +793,7 @@ test('runPlan: builder emitting TICKET-BLOCKED after dirtying worktree skips com
     [
       '#!/bin/sh',
       'for arg in "$@"; do',
-      '  if [ "$arg" = "/quota" ] || [ "$arg" = "--version" ] || [ "$arg" = "models" ]; then',
+      '  if [ "$arg" = "/quota" ] || [ "$arg" = "usage" ] || [ "$arg" = "--version" ] || [ "$arg" = "models" ]; then',
       `    exec "${realFakeAgy}" "$@"`,
       '  fi',
       'done',

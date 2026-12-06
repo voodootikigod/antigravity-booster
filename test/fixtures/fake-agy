@@ -127,12 +127,43 @@ if [ "$1" = "plugin" ]; then
               if (!fs.existsSync(p)) return 0;
               return fs.readdirSync(p).filter((f) => !ext || f.endsWith(ext)).length;
             };
+            const mcpPath = fs.existsSync(path.join(d, "mcp_config.json"))
+              ? path.join(d, "mcp_config.json")
+              : (fs.existsSync(path.join(d, "mcp.json")) ? path.join(d, "mcp.json") : null);
+            let mcpCount = 0;
+            if (mcpPath) {
+              mcpCount = 1;
+              const mcpJson = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+              const servers = mcpJson.mcpServers || {};
+              const pluginName = pkg.name || "plugin";
+              for (const [srvName, srvCfg] of Object.entries(servers)) {
+                const prefix = `mcp_${pluginName}_${srvName}_`;
+                if (!/^[A-Za-z0-9_-]+$/.test(prefix) || prefix.length >= 64) {
+                  findings.push({
+                    severity: "error",
+                    file: path.basename(mcpPath),
+                    message: `Invalid or over-long MCP tool prefix "${prefix}" (must match /^[A-Za-z0-9_-]+$/ and leave room within 64 chars)`,
+                  });
+                } else if (srvCfg && typeof srvCfg.tools === "object" && srvCfg.tools !== null) {
+                  for (const toolName of Object.keys(srvCfg.tools)) {
+                    const fullTool = `${prefix}${toolName}`;
+                    if (!/^[A-Za-z0-9_-]+$/.test(fullTool) || fullTool.length > 64) {
+                      findings.push({
+                        severity: "error",
+                        file: path.basename(mcpPath),
+                        message: `MCP tool name "${fullTool}" exceeds 64-character or charset limit`,
+                      });
+                    }
+                  }
+                }
+              }
+            }
             const components = {
               skills: countDir("skills"),
               agents: validAgents,
               rules: countDir("rules", ".md"),
               hooks: fs.existsSync(path.join(d, "hooks.json")) ? 1 : 0,
-              mcpServers: (fs.existsSync(path.join(d, "mcp.json")) || fs.existsSync(path.join(d, "mcp_config.json"))) ? 1 : 0,
+              mcpServers: mcpCount,
               sidecars: 0,
             };
             console.log(JSON.stringify({
@@ -160,7 +191,10 @@ if [ "$1" = "plugin" ]; then
   esac
 fi
 
-if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then
+if [ "$1" = "usage" ] || { [ "$1" = "-p" ] && [ "$2" = "/quota" ]; }; then
+  if [ -n "$FAKE_STATE_DIR" ]; then
+    printf '%s\n' "$*" >> "$FAKE_STATE_DIR/agy-quota-argv-seen"
+  fi
   case "${FAKE_AGY_QUOTA_MODE:-ok}" in
     fail) echo "boom: simulated quota probe failure" >&2; exit 1 ;;
     unparseable) echo "invalid json" ; exit 0 ;;
@@ -168,10 +202,10 @@ if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then
     *)
       future_5h=$(date -u -d "+5 hours" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -v+5H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")
       future_weekly=$(date -u -d "+7 days" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -v+7d +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")
-      # Mirrors agy 1.3.1: a plain-text table by default, the structured
-      # usage envelope only under --output-format json.
+      # Mirrors agy 1.5.22+ `agy usage` and legacy `-p /quota`: a plain-text
+      # table by default, the structured usage envelope under --output-format json or --json.
       case " $* " in
-        *" --output-format json "*)
+        *" --output-format json "*|*" --json "*)
           cat <<EOF
 {"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[
   {"name":"Gemini Models","buckets":[
@@ -282,7 +316,7 @@ if [ "$input_format" = "stream-json" ] && [ "$FAKE_AGY_NDJSON_DAEMON" = "1" ]; t
   done
   exit 0
 fi
-if [ -z "$prompt" ] && [ "$1" != "--version" ] && [ "$1" != "--help" ] && [ "$1" != "models" ] && [ "$1" != "plugin" ]; then
+if [ -z "$prompt" ] && [ "$1" != "--version" ] && [ "$1" != "--help" ] && [ "$1" != "models" ] && [ "$1" != "plugin" ] && [ "$1" != "usage" ]; then
   prompt=$(cat)
 fi
 
@@ -377,7 +411,7 @@ elif [ "${FAKE_AGY_REQUIRE_CONVERSATION_FILE:-0}" = "1" ] && [ "$conv_id" != "no
 fi
 
 if [ "$1" = "--version" ]; then
-  echo "agy version ${FAKE_AGY_VERSION:-1.5.20}"
+  echo "agy version ${FAKE_AGY_VERSION:-1.5.25}"
   exit 0
 fi
 
@@ -396,6 +430,7 @@ Usage of agy:
 Available subcommands:
   models                          List available models
   plugin                          Manage plugins
+  usage                           Show account quota usage
 EOF
   exit 0
 fi

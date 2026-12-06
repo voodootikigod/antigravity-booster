@@ -2016,10 +2016,20 @@ test('agy envelope: reset_time goes through the strict RFC 3339 UTC + future che
   assert.throws(() => parse(envelope({ gemini: { buckets: past } })), (e) => e.kind === 'invalid_quota_timestamp');
 });
 
-test('probeQuota asks agy for --output-format json (fake-agy prints the real text table otherwise)', async () => {
-  const q = await probeQuota(QUOTA_FAKE_AGY);
-  assert.equal(q.gemini.fiveHourRemainingPercent, 100);
-  assert.equal(typeof q.claude_gpt.weeklyRemainingPercent, 'number');
+test('probeQuota invokes `agy usage --output-format json` directly without starting a `-p /quota` session', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agb-quota-argv-'));
+  const saved = process.env.FAKE_STATE_DIR;
+  process.env.FAKE_STATE_DIR = stateDir;
+  try {
+    const q = await probeQuota(QUOTA_FAKE_AGY);
+    assert.equal(q.gemini.fiveHourRemainingPercent, 100);
+    assert.equal(typeof q.claude_gpt.weeklyRemainingPercent, 'number');
+    const seen = readFileSync(join(stateDir, 'agy-quota-argv-seen'), 'utf8').trim();
+    assert.equal(seen, 'usage --output-format json');
+  } finally {
+    if (saved === undefined) delete process.env.FAKE_STATE_DIR; else process.env.FAKE_STATE_DIR = saved;
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('agy envelope: a half-envelope (status only, or command only) is judged as an envelope', () => {

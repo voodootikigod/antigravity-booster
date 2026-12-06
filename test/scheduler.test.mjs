@@ -2130,7 +2130,7 @@ test('runPlan (T-TE-6): System-1 fast-ship skips prosecutor lease, emits split t
         "import { appendFileSync, writeFileSync } from 'node:fs';",
         "import { spawnSync } from 'node:child_process';",
         'const args = process.argv.slice(2);',
-        `if (args.includes('--print') || args.includes('models') || args[0] === '--version' || args[0] === '--help' || (args[0] === '-p' && args[1] === '/quota')) {`,
+        `if (args.includes('--print') || args.includes('models') || args[0] === 'usage' || args[0] === '--version' || args[0] === '--help' || (args[0] === '-p' && args[1] === '/quota')) {`,
         '  if (process.env.AGB_WORKER_TICKET === "T-S1") {',
         `    appendFileSync(${JSON.stringify(join(state, 's1-agy-calls'))}, args.join(' ') + '\\n');`,
         "    writeFileSync('lib/leaf.mjs', 'export const x = 2;\\n');",
@@ -2420,7 +2420,7 @@ test('runPlan: Gemini-only single-group /quota account falls back across same-fa
       geminiOnlyAgy,
       [
         '#!/bin/sh',
-        'if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then',
+        'if [ "$1" = "usage" ] || { [ "$1" = "-p" ] && [ "$2" = "/quota" ]; }; then',
         '  f5=$(date -u -d "+5 hours" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")',
         '  fw=$(date -u -d "+7 days" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2029-01-01T00:00:00Z")',
         '  printf \'{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g-w","name":"Weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"%s"},{"id":"g-5","name":"5h","window":"5h","remaining_fraction":0.9,"reset_time":"%s"}]}]}}}\\n\' "$fw" "$f5"',

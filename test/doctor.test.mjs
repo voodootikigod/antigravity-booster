@@ -40,27 +40,20 @@ test('checkAgyBinary: passes when fake-agy is provided', async () => {
   assert.equal(res.version, RECOMMENDED_AGY_VERSION);
 });
 
-test('checkAgyBinary: version bands (< 1.5.17 fail, 1.5.17..1.5.19 warn, >= 1.5.20 pass)', async () => {
-  assert.equal(MIN_AGY_VERSION, '1.5.17');
-  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.20');
+test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () => {
+  assert.equal(MIN_AGY_VERSION, '1.5.25');
+  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.25');
   const FAKE_AGY = join(process.cwd(), 'test/fixtures/fake-agy');
   const at = (v) => checkAgyBinary({ env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: v } });
 
-  for (const v of ['1.2.6', '1.5.13', '1.5.16']) {
+  for (const v of ['1.2.6', '1.5.17', '1.5.20', '1.5.24']) {
     const fail = await at(v);
     assert.equal(fail.level, 'fail', v);
     assert.equal(fail.version, v);
-    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.17/);
+    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.25/);
   }
 
-  for (const v of ['1.5.17', '1.5.18', '1.5.19']) {
-    const warn = await at(v);
-    assert.equal(warn.level, 'warn', v);
-    assert.equal(warn.version, v);
-    assert.match(warn.fix, /Upgrade agy to >= 1\.5\.20/);
-  }
-
-  for (const v of ['1.5.20', '1.6.0']) {
+  for (const v of ['1.5.25', '1.6.0']) {
     const pass = await at(v);
     assert.equal(pass.level, 'pass', v);
     assert.equal(pass.version, v);
