@@ -121,7 +121,8 @@ test('layout: hooks.json registers the 6-event agb-policy-guard lifecycle suite 
 });
 
 test('layout: mcp_config.json launches the bundled MCP server via node with timeoutSeconds: -1 and background/eager tool hints', () => {
-  assert.deepEqual(readJson('mcp_config.json'), {
+  const mcpCfg = readJson('mcp_config.json');
+  assert.deepEqual(mcpCfg, {
     mcpServers: {
       agb: {
         command: 'node',
@@ -135,6 +136,45 @@ test('layout: mcp_config.json launches the bundled MCP server via node with time
       },
     },
   });
+  const manifest = readJson('plugin.json');
+  const mcpServerSrc = readFileSync(join(ROOT, 'mcp', 'server.mjs'), 'utf8');
+  const registeredTools = [...mcpServerSrc.matchAll(/name:\s*['"](agb_[a-z0-9_]+)['"]/g)].map((m) => m[1]);
+  assert.ok(registeredTools.length >= 15, 'must extract MCP tools from mcp/server.mjs');
+  for (const [srv, srvCfg] of Object.entries(mcpCfg.mcpServers)) {
+    const allTools = new Set([...Object.keys(srvCfg.tools || {}), ...registeredTools]);
+    for (const tool of allTools) {
+      const fullName = `mcp_${manifest.name}_${srv}_${tool}`;
+      assert.ok(fullName.length <= 64, `${fullName} (${fullName.length} chars) exceeds agy 1.5.25 64-char MCP tool limit`);
+      assert.match(fullName, /^[A-Za-z0-9_-]+$/, `${fullName} violates agy 1.5.25 MCP tool charset`);
+    }
+  }
+
+  // Verify fake-agy plugin validate --json enforces the agy 1.5.25 64-char MCP tool name limit.
+  const badDir = mkdtempSync(join(tmpdir(), 'agb-mcp-len-'));
+  try {
+    writeFileSync(join(badDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-booster', version: '1.0.0' }));
+    writeFileSync(
+      join(badDir, 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          agb: {
+            command: 'node',
+            args: ['s.mjs'],
+            tools: { [`agb_${'x'.repeat(50)}`]: { eager: true } },
+          },
+        },
+      }),
+    );
+    const res = spawnSync(join(ROOT, 'test', 'fixtures', 'fake-agy'), ['plugin', 'validate', '--json', badDir], {
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 1);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.valid, false);
+    assert.ok(parsed.findings.some((f) => /exceeds 64-character/.test(f.message)));
+  } finally {
+    rmSync(badDir, { recursive: true, force: true });
+  }
 });
 
 test('layout: commands/ holds exactly the 7 agb slash commands', () => {

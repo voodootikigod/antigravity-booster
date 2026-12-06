@@ -2130,7 +2130,7 @@ test('runPlan (T-TE-6): System-1 fast-ship skips prosecutor lease, emits split t
         "import { appendFileSync, writeFileSync } from 'node:fs';",
         "import { spawnSync } from 'node:child_process';",
         'const args = process.argv.slice(2);',
-        `if (args.includes('--print') || args.includes('models') || args[0] === '--version' || args[0] === '--help' || args[0] === 'usage' || (args[0] === '-p' && args[1] === '/quota')) {`,
+        `if (args.includes('--print') || args.includes('models') || args[0] === 'usage' || args[0] === '--version' || args[0] === '--help' || (args[0] === '-p' && args[1] === '/quota')) {`,
         '  if (process.env.AGB_WORKER_TICKET === "T-S1") {',
         `    appendFileSync(${JSON.stringify(join(state, 's1-agy-calls'))}, args.join(' ') + '\\n');`,
         "    writeFileSync('lib/leaf.mjs', 'export const x = 2;\\n');",

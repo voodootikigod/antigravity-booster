@@ -260,7 +260,7 @@ test('preflight CLI hydrates quota from fresh agb_statusline_quota.json without 
     `#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "/quota" ] || [ "$arg" = "usage" ]; then
-    echo "ERROR: usage/quota probe should have been bypassed by statusline cache" >&2
+    echo "ERROR: usage quota probe should have been bypassed by statusline cache" >&2
     exit 1
   fi
 done
