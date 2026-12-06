@@ -137,6 +137,43 @@ test('Gate 1: rail names inside content or instruction keys never cause false de
   assert.equal(v.decision, 'pass');
 });
 
+test('Gate 1: agy 1.5.22 atomic multi-edit edit_file with Path and Edits array enforces rails and schema', () => {
+  const edits = [
+    { Target: 'const p = "/etc/passwd";', Replacement: 'const p = "./ok";' },
+    { Target: 'a', Replacement: 'b' },
+  ];
+  assert.equal(
+    run('edit_file', { Path: join(fx.active, 'lib/feature.mjs'), Edits: edits }, fx.active, INTERACTIVE).decision,
+    'pass',
+  );
+  assert.equal(
+    run('edit_file', { Path: join(fx.active, 'lib/feature.mjs'), Edits: edits }, fx.active, WORKER).decision,
+    'pass',
+  );
+
+  const railDeny = run('edit_file', { Path: join(fx.active, 'lib/lock.mjs'), Edits: edits }, fx.active, INTERACTIVE);
+  assert.equal(railDeny.decision, 'deny');
+  assert.equal(railDeny.reason, 'Target path matches frozen rail: lib/lock.mjs');
+  assert.equal(
+    run('edit_file', { Path: join(fx.active, 'lib/lock.mjs'), Edits: edits }, fx.active, WORKER).decision,
+    'deny',
+  );
+
+  // Schema-violating edit_file (missing Path/TargetFile) with raw rail or protected path in Edits denies
+  assert.equal(
+    run('edit_file', { Edits: [join(fx.active, 'lib/lock.mjs')] }, fx.active, INTERACTIVE).decision,
+    'deny',
+  );
+  assert.equal(
+    run('edit_file', { Edits: [join(fx.active, 'lib/lock.mjs')] }, fx.plain, INTERACTIVE).decision,
+    'deny',
+  );
+  assert.equal(
+    run('edit_file', { Edits: [{ Target: 'a', Replacement: 'b' }, join(fx.home, '.local/bin/agb')] }, fx.plain, INTERACTIVE).decision,
+    'deny',
+  );
+});
+
 test('Gate 1: move checks both source and destination; directory ops containing a rail are denied', () => {
   assert.equal(run('move', { source: join(fx.active, 'lib/lock.mjs'), destination: join(fx.active, 'x.mjs') }, fx.active).decision, 'deny');
   assert.equal(run('move', { source: join(fx.active, 'lib/feature.mjs'), destination: join(fx.active, 'lib/lock.mjs') }, fx.active).decision, 'deny');
