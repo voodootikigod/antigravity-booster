@@ -8810,8 +8810,8 @@ function readSafeJsonConfigFile(filePath, label, ancestorDirs = [], fsConstants3
     }
   }
 }
-function inspectSingleHooksFile(hooksPath, label, ancestorDirs, fsConstants3) {
-  const readRes = readSafeJsonConfigFile(hooksPath, label, ancestorDirs, fsConstants3);
+function inspectSingleHooksFile(hooksPath, label, ancestorDirs) {
+  const readRes = readSafeJsonConfigFile(hooksPath, label, ancestorDirs);
   if (readRes.status === "absent") return [];
   if (readRes.status === "error") return [readRes.detail];
   let parsed;
@@ -8853,7 +8853,7 @@ function inspectSingleHooksFile(hooksPath, label, ancestorDirs, fsConstants3) {
   }
   return fileWarnings;
 }
-function checkHooksConfig({ home, repo = null, env = process.env, _fsConstants = constants3 } = {}) {
+function checkHooksConfig({ home, repo = null, env = process.env } = {}) {
   const resolvedHome = home || env.HOME || homedir5();
   const candidates = [
     {
@@ -8872,13 +8872,13 @@ function checkHooksConfig({ home, repo = null, env = process.env, _fsConstants =
   }
   const warnings = [];
   for (const c of candidates) {
-    warnings.push(...inspectSingleHooksFile(c.path, c.label, c.ancestors, _fsConstants));
+    warnings.push(...inspectSingleHooksFile(c.path, c.label, c.ancestors));
   }
   return { ok: warnings.length === 0, warnings };
 }
-function validateSettingsFile(resolvedHome, fsConstants3) {
+function validateSettingsFile(resolvedHome) {
   const settingsPath = join21(resolvedHome, ".gemini", "antigravity-cli", "settings.json");
-  const readRes = readSafeJsonConfigFile(settingsPath, "settings.json", [], fsConstants3);
+  const readRes = readSafeJsonConfigFile(settingsPath, "settings.json", []);
   if (readRes.status === "absent") {
     return { absent: true, warn: null };
   }
@@ -8985,11 +8985,11 @@ function validateSettingsFile(resolvedHome, fsConstants3) {
   }
   return { absent: false, warn: null };
 }
-function checkCliSettings({ home, repo = null, env = process.env, _fsConstants = constants3 } = {}) {
+function checkCliSettings({ home, repo = null, env = process.env } = {}) {
   const name = "CLI settings";
   const resolvedHome = home || env.HOME || homedir5();
-  const settingsRes = validateSettingsFile(resolvedHome, _fsConstants);
-  const hooksRes = checkHooksConfig({ home: resolvedHome, repo, env, _fsConstants });
+  const settingsRes = validateSettingsFile(resolvedHome);
+  const hooksRes = checkHooksConfig({ home: resolvedHome, repo, env });
   if (settingsRes.warn || !hooksRes.ok) {
     const details = [];
     const fixes = [];
@@ -11534,16 +11534,19 @@ async function applyDoctorFixes(opts = {}) {
   }
   return fixesApplied;
 }
-function resolveWorkspaceRepoRoot(dir) {
-  let cur = resolve10(dir);
-  while (true) {
-    if (lstatOrNull(join23(cur, ".git")) || lstatOrNull(join23(cur, ".adlc"))) {
+function resolveWorkspaceRepoRoot(dir, home) {
+  const start = resolve10(dir);
+  const resolvedHome = home ? resolve10(home) : null;
+  let cur = start;
+  while (cur !== resolvedHome) {
+    if (lstatOrNull(join23(cur, ".git"))) {
       return cur;
     }
     const parent = dirname15(cur);
-    if (parent === cur) return resolve10(dir);
+    if (parent === cur) break;
     cur = parent;
   }
+  return start;
 }
 async function runDoctor(opts = {}) {
   const env = opts.env ?? process.env;
@@ -11598,7 +11601,7 @@ async function runDoctor(opts = {}) {
     checkDecisionEngine(resolvedOpts),
     checkCliSettings({
       ...resolvedOpts,
-      repo: resolveWorkspaceRepoRoot(resolvedOpts.repo ?? resolvedOpts.cwd ?? process.cwd())
+      repo: resolveWorkspaceRepoRoot(resolvedOpts.repo ?? resolvedOpts.cwd ?? process.cwd(), home)
     })
   ];
   const results = await Promise.allSettled(checks);
