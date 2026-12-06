@@ -8759,10 +8759,82 @@ function stripJsonc(raw) {
   }
   return out;
 }
-function checkCliSettings({ home, env = process.env } = {}) {
+function inspectSingleHooksFile(hooksPath, label) {
+  let st;
+  let raw;
+  try {
+    st = lstatSync9(hooksPath);
+    if (st.isSymbolicLink()) {
+      return `${label} is a symbolic link`;
+    }
+    if (!st.isFile()) {
+      return `${label} is not a regular file`;
+    }
+    if (st.size > MAX_JSON_CONFIG_BYTES) {
+      return `${label} exceeds 1MB limit`;
+    }
+    raw = readFileSync17(hooksPath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    return `unreadable ${label}: ${err.message}`;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stripJsonc(raw));
+  } catch (err) {
+    return `invalid JSON in ${label}: ${err.message}`;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return `${label} must contain a JSON object`;
+  }
+  const collectPreToolHooks = (obj) => {
+    const out = [];
+    if (Array.isArray(obj.PreToolUse)) out.push(...obj.PreToolUse);
+    for (const val of Object.values(obj)) {
+      if (Array.isArray(val?.PreToolUse)) {
+        out.push(...val.PreToolUse);
+      }
+    }
+    return out;
+  };
+  for (const rule of collectPreToolHooks(parsed)) {
+    const hooks = Array.isArray(rule?.hooks) ? rule.hooks : [rule];
+    for (const h of hooks) {
+      if (!h || typeof h !== "object") continue;
+      if (typeof h.command !== "string" || !h.command.trim()) {
+        return `${label} PreToolUse hook is missing a valid command string (fails open on agy >= 1.5.25)`;
+      }
+      if (typeof h.timeout === "number" && h.timeout > 60) {
+        return `${label} PreToolUse hook timeout (${h.timeout}s) exceeds 60s (timeouts fail open on agy >= 1.5.25)`;
+      }
+      if (INLINE_NONZERO_EXIT_RE.test(h.command) && !h.command.includes("decision")) {
+        return `${label} PreToolUse hook relies on non-zero exit (fails open on agy >= 1.5.25; exit 0 with {"decision":"deny"})`;
+      }
+    }
+  }
+  return null;
+}
+function checkHooksConfig({ home, repo = null, cwd = null, env = process.env } = {}) {
+  const resolvedHome = home || env.HOME || homedir5();
+  const targetRepo = repo || cwd || null;
+  const candidates = [
+    { path: join21(resolvedHome, ".gemini", "antigravity-cli", "hooks.json"), label: "user hooks.json" }
+  ];
+  if (targetRepo) {
+    candidates.push({ path: join21(targetRepo, ".gemini", "hooks.json"), label: "workspace .gemini/hooks.json" });
+  }
+  const warnings = [];
+  for (const c of candidates) {
+    const w = inspectSingleHooksFile(c.path, c.label);
+    if (w) warnings.push(w);
+  }
+  return { ok: warnings.length === 0, warnings };
+}
+function checkCliSettings({ home, repo = null, cwd = null, env = process.env } = {}) {
   const name = "CLI settings";
   const resolvedHome = home || env.HOME || homedir5();
   const settingsPath = join21(resolvedHome, ".gemini", "antigravity-cli", "settings.json");
+  const hooksFix = 'Ensure PreToolUse hooks in hooks.json exit 0 with {"decision":"deny"} within a bounded timeout (agy >= 1.5.25 fails open on PreToolUse errors).';
   let st;
   let raw;
   try {
@@ -8773,12 +8845,16 @@ function checkCliSettings({ home, env = process.env } = {}) {
     if (!st.isFile()) {
       return { name, level: "warn", detail: "settings.json is not a regular file", fix: "Ensure settings.json is a regular file." };
     }
-    if (st.size > 1024 * 1024) {
+    if (st.size > MAX_JSON_CONFIG_BYTES) {
       return { name, level: "warn", detail: "settings.json exceeds 1MB limit", fix: "Reduce settings.json size below 1MB." };
     }
     raw = readFileSync17(settingsPath, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") {
+      const hooksRes2 = checkHooksConfig({ home: resolvedHome, repo, cwd, env });
+      if (!hooksRes2.ok) {
+        return { name, level: "warn", detail: hooksRes2.warnings[0], fix: hooksFix };
+      }
       return { name, level: "pass", detail: "defaults (no settings.json)", fix: null };
     }
     return { name, level: "warn", detail: `unreadable settings: ${err.message}`, fix: "Inspect permissions and path to ~/.gemini/antigravity-cli/settings.json." };
@@ -8815,11 +8891,18 @@ function checkCliSettings({ home, env = process.env } = {}) {
       }
     }
   }
+  const hooksRes = checkHooksConfig({ home: resolvedHome, repo, cwd, env });
+  if (!hooksRes.ok) {
+    return { name, level: "warn", detail: hooksRes.warnings[0], fix: hooksFix };
+  }
   return { name, level: "pass", detail: "guardrails intact", fix: null };
 }
+var MAX_JSON_CONFIG_BYTES, INLINE_NONZERO_EXIT_RE;
 var init_doctor_settings = __esm({
   "lib/doctor-settings.mjs"() {
     init_role_settings();
+    MAX_JSON_CONFIG_BYTES = 1024 * 1024;
+    INLINE_NONZERO_EXIT_RE = /\bexit\s+[1-9]\d*\b/;
   }
 });
 
@@ -9645,20 +9728,11 @@ async function checkAgyBinary({ env = process.env, home = env.HOME || homedir6()
         level: "fail",
         version: versionStr,
         detail: `${rawOut} (required >= v${MIN_AGY_VERSION})`,
-        fix: "Upgrade agy to >= 1.5.17 (recommended >= 1.5.20) for Antigravity Booster 2.0 native guardrails, PreToolUse force_ask, and Orchestrator support."
+        fix: "Upgrade agy to >= 1.5.25 (run `agy update`) for Antigravity Booster 2.0 native guardrails, agy usage quota probing, ACP stream/autoReview parity, and 5-hour usage limit classification."
       };
     }
     let v = rawOut;
     if (!v.startsWith("v")) v = "v" + v;
-    if (!semverGte(versionStr, RECOMMENDED_AGY_VERSION)) {
-      return {
-        name: "agy CLI",
-        level: "warn",
-        version: versionStr,
-        detail: `${v} (recommended >= v${RECOMMENDED_AGY_VERSION})`,
-        fix: `Upgrade agy to >= ${RECOMMENDED_AGY_VERSION} (run \`agy update\`) for ACP trajectory isolation, --conversation fail-fast, and subagent wakeup fixes.`
-      };
-    }
     return { name: "agy CLI", level: "pass", version: versionStr, detail: v, fix: null };
   } catch (err) {
     return { name: "agy CLI", level: "fail", detail: "not found or error", fix: "Install Google Antigravity CLI and ensure it is on PATH." };
@@ -11412,7 +11486,7 @@ async function runDoctor(opts = {}) {
   console.log("");
   return failed ? 1 : 0;
 }
-var execFileAsync2, MIN_NODE_VERSION, MIN_AGY_VERSION, RECOMMENDED_AGY_VERSION, PLUGIN_FIX, SELFTEST_RAIL, SELFTEST_REASON, MINIMAL_PATH, HOOK_TIMEOUT_MS, sha256File2, DECISION_KEY_ENV, CLOUD_ENVIRONMENT_JSON, CLOUD_ADLC_RULE_MD, CLOUD_SKILL_MD, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
+var execFileAsync2, MIN_NODE_VERSION, MIN_AGY_VERSION, PLUGIN_FIX, SELFTEST_RAIL, SELFTEST_REASON, MINIMAL_PATH, HOOK_TIMEOUT_MS, sha256File2, DECISION_KEY_ENV, CLOUD_ENVIRONMENT_JSON, CLOUD_ADLC_RULE_MD, CLOUD_SKILL_MD, CLOUD_PROSECUTOR_AGENT_MD, CLOUD_SPEC_LINTER_AGENT_MD, AUTOMATION_TEMPLATES;
 var init_doctor2 = __esm({
   "lib/doctor.mjs"() {
     init_adlc_bridge();
@@ -11426,8 +11500,7 @@ var init_doctor2 = __esm({
     init_decision_engine();
     execFileAsync2 = promisify2(execFile3);
     MIN_NODE_VERSION = "22.19.0";
-    MIN_AGY_VERSION = "1.5.17";
-    RECOMMENDED_AGY_VERSION = "1.5.20";
+    MIN_AGY_VERSION = "1.5.25";
     PLUGIN_FIX = {
       "not-installed": "Run `agb bootstrap` to install the bundled plugin.",
       "corrupt-manifest": "Run `agb bootstrap --force-reinstall`.",
@@ -12969,7 +13042,7 @@ async function probeQuota(agyBin = defaultAgyBin(), { timeoutMs = QUOTA_PROBE_TI
     if (process.platform === "win32") {
       probeEnv.USERPROFILE = staged.agbHome;
     }
-    const { stdout: stdout2 } = await execFileP(resolvedAgyBin, ["-p", "/quota", "--output-format", "json"], {
+    const { stdout: stdout2 } = await execFileP(resolvedAgyBin, ["usage", "--output-format", "json"], {
       encoding: "utf8",
       timeout: timeoutMs,
       env: probeEnv,
@@ -16884,9 +16957,9 @@ var init_agy = __esm({
       "unclassified"
     ]);
     AGY_ERROR_LINE_RE = /^AGY_ERROR:\s*(\{[^\r\n]*\})$/;
-    MODEL_UNAVAILABLE_MSG_RE = /^unknown model\b|model\s+['"]?[a-z0-9._-]+['"]?\s+not (?:found|available)/i;
+    MODEL_UNAVAILABLE_MSG_RE = /^unknown model\b|model\s+['"]?[a-z0-9._-]+['"]?\s+not (?:found|available)|\b[a-z0-9._-]+\s+(?:isn't|is\s+not)\s+available\s+for\s+remote\s+conversations\b/i;
     CONVERSATION_NOT_FOUND_MSG_RE = /(?:^|\berror:\s*)conversation\s+['"]?[a-z0-9._-]+['"]?\s+not found\b/i;
-    RATE_LIMIT_MSG_RE = /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit(?:ed)?|quota exceeded/i;
+    RATE_LIMIT_MSG_RE = /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit(?:ed)?|quota exceeded|\busage limit reached\b|prepaid AI credits are empty/i;
     WRITABLE_GEMINI_RUNTIME_DIRS = /* @__PURE__ */ new Set(["antigravity-cli", "antigravity", "config", "jetski", "tmp", "logs", "locks"]);
     WRITABLE_ANTIGRAVITY_CLI_ENTRIES = /* @__PURE__ */ new Set([
       "bin",

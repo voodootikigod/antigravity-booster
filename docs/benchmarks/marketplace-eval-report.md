@@ -273,19 +273,19 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Execution Layer | Min (ms) | Median P50 (ms) | P95 (ms) | Mean (ms) |
 | :--- | :---: | :---: | :---: | :---: |
-| **In-Process `evaluatePayload()`** | 0.48 ms | **0.53 ms** | 0.68 ms | 0.56 ms |
-| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 54.6 ms | **58.2 ms** | 61.9 ms | 58.8 ms |
-| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 70.3 ms | **71.6 ms** | 74.4 ms | 71.8 ms |
-| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 99.9 ms | **102.3 ms** | 104.8 ms | 102.6 ms |
+| **In-Process `evaluatePayload()`** | 0.47 ms | **0.51 ms** | 0.59 ms | 0.52 ms |
+| **Direct `node dist/hooks/pre-tool-use.bundle.mjs`** | 56.7 ms | **57.3 ms** | 67.0 ms | 59.7 ms |
+| **`/bin/sh bin/node-launcher.sh` + Bundle (`node -v` fast-path)** | 68.4 ms | **69.9 ms** | 73.6 ms | 70.7 ms |
+| **End-to-End `/bin/sh bin/hook-runner.sh` + Watchdog + Launcher + Bundle** | 100.2 ms | **102.4 ms** | 104.9 ms | 102.5 ms |
 
 ### 6c. Pure-Node Orchestrator Overhead vs. 8-Ticket Build Wall-Clock Time
 
 | Orchestrator Subsystem | Measured Wall-Clock Overhead (ms) | Share of 149.2s 8-Ticket DAG Build |
 | :--- | :---: | :---: |
-| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 2.48 ms | 0.0017% |
-| **16 Quota-Pool State Lock Cycles (`lib/pools.mjs` `withLockSync`)** | 1.45 ms | 0.0010% |
-| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.84 ms | 0.0019% |
-| **Total Pure-Node Orchestration Overhead** | **6.77 ms** | **0.0045%** |
+| **8-Ticket ADLC Store Projection + Active Rail Union (`lib/adlc-bridge.mjs`, `lib/active-rails.mjs`)** | 2.38 ms | 0.0016% |
+| **16 Quota-Pool State Lock Cycles (`lib/pools.mjs` `withLockSync`)** | 1.43 ms | 0.0010% |
+| **16 Atomic Repository Merge-Lock Cycles (`lib/lock.mjs` `acquireRepoLock`)** | 2.91 ms | 0.0020% |
+| **Total Pure-Node Orchestration Overhead** | **6.72 ms** | **0.0045%** |
 
 ### 6d. Plan Compiler, Scope-Overlap & Gate-Integrity Golden Corpus (`lib/plan.mjs`, `lib/preflight.mjs`)
 
@@ -318,16 +318,16 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 
 | Fuzz Partition | Cases | Blocked / Passed | Rate | P50 / P95 Latency | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
-| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.50 ms / 0.95 ms | **PASS** |
+| **Adversarial Evasion Families (1–5)** (path traversal, `/proc/self/root`, shell prefix wrappers, nested `sh -c`, depth > 64 overflow) | 100 | **100 / 100 blocked** | **100.0%** | 0.51 ms / 0.94 ms | **PASS** |
+| **Benign Worker & Developer Ops (Family 6)** (in-scope writes, Stage-1 git readers, worker `npm test` / `node --test`) | 20 | **20 / 20 passed** | **100.0%** | 0.51 ms / 0.94 ms | **PASS** |
 
 ### 6h. v1.3 `agy 1.5.9` 60-Tool Zero-`ask` Matrix & 64-Vector Policy Corpus (`evals/v13-enhancements-bench.mjs`)
 
 | Policy Dimension | Target / Vectors | Observed Result | P50 / P95 Latency | Status |
 | :--- | :---: | :---: | :---: | :---: |
-| **`agy 1.5.9` Complete Tool Inventory (`agy-1.5.9-init-tools.json`)** | 60 tools $\times$ 2 headless modes | **60 / 60 classified · 0 `ask`** | 0.17 ms / 0.75 ms | **PASS** |
-| **v1.3 Adversarial Vectors (`sed_file`, `notebook_execution`, REPL stdin, `fold.go`, 4-root `boosterDataRoots`)** | 36 | **36 / 36 blocked (100.0%)** | 0.17 ms / 0.75 ms | **PASS** |
-| **v1.3 Benign Workflows (in-scope `sed_file`, `notebook_edit`, `list_dir`, `manage_task`, interactive subagents)** | 28 | **28 / 28 passed (0.0% FP)** | 0.17 ms / 0.75 ms | **PASS** |
+| **`agy 1.5.9` Complete Tool Inventory (`agy-1.5.9-init-tools.json`)** | 60 tools $\times$ 2 headless modes | **60 / 60 classified · 0 `ask`** | 0.17 ms / 0.73 ms | **PASS** |
+| **v1.3 Adversarial Vectors (`sed_file`, `notebook_execution`, REPL stdin, `fold.go`, 4-root `boosterDataRoots`)** | 36 | **36 / 36 blocked (100.0%)** | 0.17 ms / 0.73 ms | **PASS** |
+| **v1.3 Benign Workflows (in-scope `sed_file`, `notebook_edit`, `list_dir`, `manage_task`, interactive subagents)** | 28 | **28 / 28 passed (0.0% FP)** | 0.17 ms / 0.73 ms | **PASS** |
 
 ### 6i. v1.3 `hook-runner.sh` `PASSWD_HOME`, Tamper & Dotfiles Subprocess Security (`bin/hook-runner.sh`, `lib/doctor.mjs`)
 
@@ -347,7 +347,7 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 | **18-State `classifyAgyOutcome()` Golden Matrix** | **18 / 18 exact** (prevents 8 silent `exit 0` false positives) | **PASS** |
 | **Unconditional `--disable-slash-commands` & Readonly `--sandbox`** | Present on direct `runAgy()` print invocations | **PASS** |
 | **Outer `bwrap_pid` Builder Omits Nested `--sandbox`** | Prevents nested `CLONE_NEWUSER` `EPERM` on `agy 1.5.9` | **PASS** |
-| **`plan.disableOrchestrator` & `RECOMMENDED_AGY_VERSION = '1.5.20'`** | Schema + version constants verified | **PASS** |
+| **`plan.disableOrchestrator` & `MIN_AGY_VERSION = '1.5.25'`** | Schema + version constants verified | **PASS** |
 
 ### 6k. v1.3 Live Hermetic Orchestrator Routing, Per-Slug Circuit Breaker & `AsyncLocalStorage` Isolation (`lib/models.mjs`, `lib/scheduler.mjs`)
 
@@ -355,7 +355,7 @@ Evaluates interception across the 6 security, sandbox, and silent-failure classe
 | :--- | :---: |
 | **Interleaved Cross-Family `TIER_CANDIDATES.frontier` (4 Gemini + 4 Claude) & `hydrogen-*` Pool Mapping** | **PASS** |
 | **Concurrent In-Process `runWithOrchestratorRoutingState()` `AsyncLocalStorage` Isolation** | **PASS** |
-| **Pre-`agy 1.5.17` Versions Rejected at Startup Before Spawning Builders** | **PASS** |
+| **Pre-`agy 1.5.25` Versions Rejected at Startup Before Spawning Builders** | **PASS** |
 | **Per-Slug Circuit Breaker Trips at $\ge 50\%$ Over $\ge 4$ Builder-Fault Tickets & Reroutes Next Slug** | **PASS** |
 | **`!gates.ok` Excluded From `builderFaultTickets` & `model_unavailable` Kept Strictly Run-Scoped** | **PASS** |
 

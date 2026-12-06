@@ -855,9 +855,11 @@ var init_role_settings = __esm({
 });
 
 // lib/doctor-settings.mjs
+var MAX_JSON_CONFIG_BYTES;
 var init_doctor_settings = __esm({
   "lib/doctor-settings.mjs"() {
     init_role_settings();
+    MAX_JSON_CONFIG_BYTES = 1024 * 1024;
   }
 });
 
