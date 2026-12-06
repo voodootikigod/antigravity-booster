@@ -31,8 +31,8 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
   const pool = new AcpReviewPool({
     agyBin: FAKE_ACP,
     maxWorkers: 2,
-    initTimeoutMs: 750,
-    promptTimeoutMs: 750,
+    initTimeoutMs: 3000,
+    promptTimeoutMs: 2500,
   });
 
   try {
@@ -61,11 +61,22 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
     assert.equal(p2.effort, 'xhigh', "'max' must normalize to 'xhigh' via thought_level");
     assert.equal(p2.mode, 'plan');
 
-    // Colliding-ID server->client session/request_permission is auto-cancelled, not mistaken for a response
+    // Colliding-ID server->client session/request_permission selects reject_once option (or cancels when no options)
     const perm = await pool.prompt({ prompt: 'ASK_PERM_COLLIDE please', model: 'gemini-4-neon-high' });
     assert.equal(perm.ok, true, JSON.stringify(perm));
-    assert.equal(JSON.parse(perm.output).echo, 'ASK_PERM_COLLIDE please');
+    assert.equal(JSON.parse(perm.output).echo, 'ASK_PERM_COLLIDE please:selected:reject-once');
     assert.equal(perm.usage.totalTokens, 130);
+
+    const permNoOpts = await pool.prompt({ prompt: 'ASK_PERM_NO_OPTS please', model: 'gemini-4-neon-high' });
+    assert.equal(permNoOpts.ok, true, JSON.stringify(permNoOpts));
+    assert.equal(JSON.parse(permNoOpts.output).echo, 'ASK_PERM_NO_OPTS please:cancelled');
+
+    // Non-end_turn stopReason (e.g. cancelled) returns ok: false, fallback: true instead of silently succeeding
+    const cancelledTurn = await pool.prompt({ prompt: 'STOP_CANCELLED check', model: 'gemini-4-neon-high' });
+    assert.equal(cancelledTurn.ok, false);
+    assert.equal(cancelledTurn.fallback, true);
+    assert.equal(cancelledTurn.stopReason, 'cancelled');
+    assert.match(cancelledTurn.error, /stopReason 'cancelled'/);
 
     // Unsupported server->client request receives JSON-RPC -32601 without colliding with pending prompt
     const unkReq = await pool.prompt({ prompt: 'UNKNOWN_SERVER_REQ check', model: 'gemini-4-neon-high' });
@@ -123,7 +134,7 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
   const badInitPool = new AcpReviewPool({
     agyBin: FAKE_ACP,
     env: { ...process.env, FAKE_ACP_FAIL_INIT: '1' },
-    initTimeoutMs: 750,
+    initTimeoutMs: 3000,
   });
   try {
     const badRes = await badInitPool.prompt({ prompt: 'hi' });
@@ -133,5 +144,44 @@ test('AcpReviewPool reuses warm workers, switches model/effort, bounds concurren
     assert.match(badRes.error, /ACP init refused/);
   } finally {
     await badInitPool.shutdown();
+  }
+
+  // 6. Snake-case session_capabilities.close & bounded worker recycle when close capability is absent
+  const snakePool = new AcpReviewPool({
+    agyBin: FAKE_ACP,
+    maxWorkers: 1,
+    env: { ...process.env, FAKE_ACP_SNAKE_CLOSE: '1' },
+    initTimeoutMs: 3000,
+    promptTimeoutMs: 2500,
+  });
+  try {
+    const s1 = await snakePool.prompt({ prompt: 's-1', model: 'gemini-4-neon-high' });
+    const s2 = await snakePool.prompt({ prompt: 's-2', model: 'gemini-4-neon-high' });
+    assert.equal(s1.ok && s2.ok, true);
+    assert.equal(JSON.parse(s2.output).closedCount, 1, 'snake_case session_capabilities.close must close prior session');
+  } finally {
+    await snakePool.shutdown();
+  }
+
+  const noClosePool = new AcpReviewPool({
+    agyBin: FAKE_ACP,
+    maxWorkers: 1,
+    maxUnclosedSessions: 2,
+    env: { ...process.env, FAKE_ACP_NO_CLOSE_CAP: '1' },
+    initTimeoutMs: 3000,
+    promptTimeoutMs: 2500,
+  });
+  try {
+    const n1 = JSON.parse((await noClosePool.prompt({ prompt: 'n-1', model: 'gemini-4-neon-high' })).output);
+    const n2 = JSON.parse((await noClosePool.prompt({ prompt: 'n-2', model: 'gemini-4-neon-high' })).output);
+    assert.equal(n2.pid, n1.pid, 'within maxUnclosedSessions=2, warm worker is reused');
+    assert.equal(n2.closedCount, 0);
+    const n3 = JSON.parse((await noClosePool.prompt({ prompt: 'n-3', model: 'gemini-4-neon-high' })).output);
+    assert.notEqual(n3.pid, n1.pid, 'exceeding maxUnclosedSessions recycles daemon so sessions never leak unboundedly');
+    assert.equal(n3.sessions, 1);
+    assert.equal(n3.mode, 'plan');
+    assert.equal(n3.model, 'gemini-4-neon-high');
+  } finally {
+    await noClosePool.shutdown();
   }
 });

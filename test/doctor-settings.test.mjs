@@ -189,7 +189,7 @@ test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.js
   try {
     // 1. Clean absence in both home and workspace passes
     assert.deepEqual(checkHooksConfig({ home: dir, repo: repoDir }), { ok: true, warnings: [] });
-    assert.deepEqual(checkHooksConfig({ env: { HOME: dir }, cwd: repoDir }), { ok: true, warnings: [] });
+    assert.deepEqual(checkHooksConfig({ env: { HOME: dir } }), { ok: true, warnings: [] });
 
     // 2. Symlink, directory, and 1MB boundary on user hooks.json
     const realHooks = join(dir, 'real-hooks.json');
@@ -273,19 +273,35 @@ test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.js
     }
     rmSync(join(cliDir, 'hooks.json'));
 
-    // 6. Workspace .gemini/hooks.json ENOTDIR & warning propagation (via both repo and cwd)
+    // 6. Workspace .gemini/hooks.json ENOTDIR, symlinked .gemini directory, and multi-warning aggregation
     writeFileSync(join(repoDir, '.gemini'), 'not-a-dir');
     assert.match(checkCliSettings({ home: dir, repo: repoDir }).detail, /^unreadable workspace \.gemini\/hooks\.json:/);
     rmSync(join(repoDir, '.gemini'));
 
+    const externalDir = mkdtempSync(join(tmpdir(), 'agb-hooks-ext-'));
+    try {
+      writeFileSync(join(externalDir, 'hooks.json'), '{}');
+      symlinkSync(externalDir, join(repoDir, '.gemini'));
+      assert.equal(checkCliSettings({ home: dir, repo: repoDir }).detail, 'workspace .gemini directory is a symbolic link');
+      rmSync(join(repoDir, '.gemini'));
+    } finally {
+      rmSync(externalDir, { recursive: true, force: true });
+    }
+
     mkdirSync(join(repoDir, '.gemini'), { recursive: true });
     writeFileSync(
       join(repoDir, '.gemini', 'hooks.json'),
-      JSON.stringify({ PreToolUse: [{ hooks: [{ command: 'bash -c "exit 1"' }] }] }),
+      JSON.stringify({
+        PreToolUse: [
+          { hooks: [{ command: 'bash -c "exit 1"', timeout: 90 }, { command: '' }] },
+        ],
+      }),
     );
-    const wsWarn = checkCliSettings({ home: dir, cwd: repoDir });
+    const wsWarn = checkCliSettings({ home: dir, repo: repoDir });
     assert.equal(wsWarn.level, 'warn');
-    assert.match(wsWarn.detail, /^workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
+    assert.match(wsWarn.detail, /timeout \(90s\) exceeds 60s/);
+    assert.match(wsWarn.detail, /relies on non-zero exit/);
+    assert.match(wsWarn.detail, /missing a valid command string/);
   } finally {
     cleanup();
     rmSync(repoDir, { recursive: true, force: true });
