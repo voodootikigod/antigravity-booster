@@ -50,7 +50,8 @@ test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () =
     const fail = await at(v);
     assert.equal(fail.level, 'fail', v);
     assert.equal(fail.version, v);
-    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.25/);
+    assert.match(fail.detail, /required >= v1\.5\.25/);
+    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.25.*5-hour usage limit/);
   }
 
   for (const v of ['1.5.25', '1.6.0']) {
@@ -60,14 +61,18 @@ test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () =
     assert.equal(pass.fix, null);
   }
 
-  const belowRec = await checkAgyBinary({
-    env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: '1.5.25' },
-    recommendedVersion: '1.5.26',
-  });
-  assert.equal(belowRec.level, 'warn');
-  assert.equal(belowRec.version, '1.5.25');
-  assert.match(belowRec.detail, /recommended >= v1\.5\.26/);
-  assert.match(belowRec.fix, /Upgrade agy to >= 1\.5\.26/);
+  const homeWithBin = mkdtempSync(join(tmpdir(), 'agb-home-bin-'));
+  try {
+    mkdirSync(join(homeWithBin, '.local', 'bin'), { recursive: true });
+    symlinkSync(FAKE_AGY, join(homeWithBin, '.local', 'bin', 'agy'));
+    const viaHomeEnv = await checkAgyBinary({
+      env: { HOME: homeWithBin, PATH: '/usr/bin:/bin', FAKE_AGY_VERSION: '9.9.9' },
+    });
+    assert.equal(viaHomeEnv.level, 'pass');
+    assert.equal(viaHomeEnv.version, '9.9.9');
+  } finally {
+    rmSync(homeWithBin, { recursive: true, force: true });
+  }
 
   const malformed = await at('dev-snapshot');
   assert.equal(malformed.level, 'fail');
@@ -1069,15 +1074,18 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
     assert.match(output, /Decision Engine\s+\|\s+INFO\s+\|\s+opt-in, not configured/);
     assert.match(output, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
 
-    // Verify runDoctor forwards repo/cwd into checkCliSettings so workspace .gemini/hooks.json is inspected
+    // Verify runDoctor resolves workspace root from a nested subdirectory and forwards it into checkCliSettings
+    mkdirSync(join(repo, '.git'), { recursive: true });
     mkdirSync(join(repo, '.gemini'), { recursive: true });
+    const nestedCwd = join(repo, 'packages', 'sub');
+    mkdirSync(nestedCwd, { recursive: true });
     writeFileSync(
       join(repo, '.gemini', 'hooks.json'),
       JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 2"' }] }),
     );
     const { result: exitCode2, output: output2 } = await captureConsoleLog(() =>
       runDoctor({
-        cwd: repo,
+        cwd: nestedCwd,
         pluginRoot,
         env: {
           HOME: home,
