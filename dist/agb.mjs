@@ -11534,19 +11534,25 @@ async function applyDoctorFixes(opts = {}) {
   }
   return fixesApplied;
 }
+function canonicalOrResolve(p) {
+  try {
+    return realpathSync5(p);
+  } catch {
+    return resolve10(p);
+  }
+}
 function resolveWorkspaceRepoRoot(dir, home) {
-  const start = resolve10(dir);
-  const resolvedHome = home ? resolve10(home) : null;
-  let cur = start;
-  while (cur !== resolvedHome) {
+  const canonHome = canonicalOrResolve(home);
+  let cur = canonicalOrResolve(dir);
+  while (cur !== canonHome) {
     if (lstatOrNull(join23(cur, ".git"))) {
       return cur;
     }
     const parent = dirname15(cur);
-    if (parent === cur) break;
+    if (parent === cur) return null;
     cur = parent;
   }
-  return start;
+  return null;
 }
 async function runDoctor(opts = {}) {
   const env = opts.env ?? process.env;
