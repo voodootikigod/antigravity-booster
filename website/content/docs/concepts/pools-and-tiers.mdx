@@ -28,7 +28,7 @@ Base family caps: [lib/pools.mjs](https://github.com/voodootikigod/antigravity-b
 
 ### Caps scale with live quota
 
-Before planning or running, `agb` probes `agy -p /quota --output-format json` ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1319-L1328)). Each family's cap then scales with the lower of its remaining five-hour and weekly percentages ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L724-L726), [lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L735-L742)), and each model pool's cap becomes the smaller of its default cap and its family's scaled cap ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1434-L1438)):
+Before planning or running, `agb` probes `agy usage --output-format json` ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1319-L1328)). Each family's cap then scales with the lower of its remaining five-hour and weekly percentages ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L724-L726), [lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L735-L742)), and each model pool's cap becomes the smaller of its default cap and its family's scaled cap ([lib/pools.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/pools.mjs#L1434-L1438)):
 
 | Remaining quota | Family cap |
 | --- | --- |

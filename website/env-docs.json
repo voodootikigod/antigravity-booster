@@ -545,7 +545,7 @@
       "group": "pools-and-quota",
       "default": "unset",
       "bundledIgnored": false,
-      "description": "Set to 1 to force PoolSet.refreshQuota to bypass agb_statusline_quota.json and spawn agy -p /quota directly."
+      "description": "Set to 1 to force PoolSet.refreshQuota to bypass agb_statusline_quota.json and spawn agy usage --output-format json directly."
     },
     {
       "name": "AGB_HOLDOUT_DIR",
