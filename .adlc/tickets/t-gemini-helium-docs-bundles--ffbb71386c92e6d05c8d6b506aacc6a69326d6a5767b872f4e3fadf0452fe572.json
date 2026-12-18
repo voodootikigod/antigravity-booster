@@ -1,0 +1,20 @@
+{
+  "body": "Synchronize documentation and compiled bundles with Gemini Helium:\n1. Update `website/content/docs/concepts/pools-and-tiers.mdx`, `website/content/docs/concepts/prosecution.mdx`, and `website/content/docs/reference/agy-integration.mdx` to document Gemini Helium (`gemini-helium-{low,medium,high,xhigh}`) as the primary `gemini-flash` fast/efficiency model with Hydrogen as fallback.\n2. Run `npm run build` and `npm --prefix website run check && npm --prefix website test` to confirm zero bundle or reference drift.",
+  "edges": [],
+  "id": "t-gemini-helium-docs-bundles",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "website/content/docs/**",
+    "website/generated/**",
+    "dist/**",
+    "vendor/adlc/dist/**"
+  ],
+  "title": "Refresh docs and rebuild dist bundles for Gemini Helium"
+}

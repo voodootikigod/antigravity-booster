@@ -1,0 +1,35 @@
+{
+  "body": "Integrate Gemini Helium (`gemini-helium-{low,medium,high,xhigh}`, launched 2026-12-18) into booster's model registry, routing tables, fixtures, and tests:\n1. In `lib/models.mjs`: add `gemini-helium-{low,medium,high,xhigh}` to `MODELS['gemini-flash']` ahead of Hydrogen (`ALL_MODELS` = 23); add `gemini helium (low|medium|high|xhigh)` to `MODEL_ALIASES`; add `'gemini-helium'` to `DYNAMIC_EFFORT_BASE_MODELS`; include `normalized.includes('helium')` in `poolOf()` -> `'gemini-flash'`; handle `norm.includes('helium')` in `sameFamilyProsecutorsFor()`; promote `gemini-helium-*` ahead of `gemini-4-hydrogen-*` in `TIER_CANDIDATES` (`cheap`, `mid`), `PROSECUTOR_CANDIDATES`, `ARL_LENS_MODELS` (`simplicity` fallback, `evidence_runner` primary, `anti_slop` fallback, `evidence_strategy` primary), `ROLE_MODELS` (`coldstart`, `parallaxReader`, `probeDefault`, `reviewFleetAlternates`), `RISK_TIERED_PROSECUTOR_CANDIDATES`, and `selectRiskTieredLensModel()` while keeping `gemini-4-hydrogen-*` as live fallbacks.\n2. Update `test/fixtures/fake-agy` `models` output with the 4 `gemini-helium-*` entries and regenerate `skills/adversarial-review/references/models.json` via `node scripts/sync-models.mjs --offline --write`.\n3. Update and extend tests & evals (`test/models-registry.test.mjs`, `test/models-live-catalog.test.mjs`, `test/sync-models.test.mjs`, `test/orchestrator-routing.test.mjs`, `test/review-arl.test.mjs`, `test/workflow-emit.test.mjs`, `test/pools.test.mjs`, `test/unit.test.mjs`, `test/agy-json-schema.test.mjs`, `test/agy-1-5-9-print.test.mjs`, `test/remote-control-and-mobile.test.mjs`, `evals/v13-enhancements-bench.mjs`).",
+  "edges": [
+    {
+      "to": "t-gemini-helium-docs-bundles"
+    }
+  ],
+  "id": "t-gemini-helium-catalog-routing",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "lib/models.mjs",
+    "skills/adversarial-review/references/models.json",
+    "test/fixtures/fake-agy",
+    "test/models-registry.test.mjs",
+    "test/models-live-catalog.test.mjs",
+    "test/sync-models.test.mjs",
+    "test/orchestrator-routing.test.mjs",
+    "test/review-arl.test.mjs",
+    "test/workflow-emit.test.mjs",
+    "test/pools.test.mjs",
+    "test/unit.test.mjs",
+    "test/agy-json-schema.test.mjs",
+    "test/agy-1-5-9-print.test.mjs",
+    "test/remote-control-and-mobile.test.mjs",
+    "evals/v13-enhancements-bench.mjs"
+  ],
+  "title": "Add Gemini Helium to model catalog and promote it as primary fast/efficiency tier model"
+}
