@@ -158,6 +158,21 @@ if [ "$1" = "plugin" ]; then
                 }
               }
             }
+            const scanHidden = (cur, relBase = "") => {
+              for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+                const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+                if (ent.name.startsWith(".") || ent.name === "__pycache__") {
+                  findings.push({
+                    severity: "warning",
+                    file: rel,
+                    message: `Plugin path "${rel}" sits under a dot-prefixed or __pycache__ segment dropped from Marketplace bundles`,
+                  });
+                  continue;
+                }
+                if (ent.isDirectory()) scanHidden(path.join(cur, ent.name), rel);
+              }
+            };
+            scanHidden(d);
             const components = {
               skills: countDir("skills"),
               agents: validAgents,
@@ -410,8 +425,26 @@ elif [ "${FAKE_AGY_REQUIRE_CONVERSATION_FILE:-0}" = "1" ] && [ "$conv_id" != "no
   esac
 fi
 
+if [ "$1" = "login" ]; then
+  if [ "$2" = "--status" ]; then
+    if [ "${FAKE_AGY_AUTH:-ok}" = "logged-out" ]; then
+      echo "Not signed in" >&2
+      exit 1
+    fi
+    echo "Signed in"
+    exit 0
+  fi
+  echo "Signed in"
+  exit 0
+fi
+
+if [ "$1" = "logout" ]; then
+  echo "Signed out"
+  exit 0
+fi
+
 if [ "$1" = "--version" ]; then
-  echo "agy version ${FAKE_AGY_VERSION:-1.5.25}"
+  echo "agy version ${FAKE_AGY_VERSION:-1.5.30}"
   exit 0
 fi
 
@@ -428,6 +461,8 @@ Usage of agy:
   --sandbox                       Run in a sandbox with terminal restrictions enabled
 
 Available subcommands:
+  login                           Sign in or check authentication status
+  logout                          Clear saved authentication credentials
   models                          List available models
   plugin                          Manage plugins
   usage                           Show account quota usage
