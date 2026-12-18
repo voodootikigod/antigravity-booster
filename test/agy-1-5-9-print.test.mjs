@@ -937,6 +937,20 @@ test('classifyAgyOutcome: classifies agy 1.5.28 NON_RETRYABLE_QUOTA_EXCEEDED (st
     terminalResult: { is_error: true, error: 'quota-exceeded for pool' },
   });
   assert.equal(hyphenated.rateLimited, true);
+
+  const codeOnly429 = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: 'AGY_ERROR: {"code":429,"message":"too many requests"}',
+  });
+  assert.equal(codeOnly429.rateLimited, true);
+
+  const codeOnly430 = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: 'AGY_ERROR: {"code":430,"message":"other"}',
+  });
+  assert.equal(codeOnly430.rateLimited, false);
 });
 
 test('DANGEROUS_RUNTIME_ENV_VARS: blocks agy 1.5.30 shell hijacking env vars (GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF, LESSOPEN)', () => {
