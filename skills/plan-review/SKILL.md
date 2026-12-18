@@ -13,8 +13,8 @@ DAG/scope-partitioning hazards across `gemini` and `claude` model families.
 
 1.  **`devils_advocate`**: `claude-opus-5-5-high` (`claude`) -> fallback `gemini-4-neon-high` (`gemini`)
 2.  **`requirements_fidelity`**: `gemini-4-neon-medium` (`gemini`) -> fallback `claude-sonnet-5-5-high` (`claude`)
-3.  **`simplicity`**: `claude-sonnet-5-5-medium` (`claude`) -> fallback `gemini-4-hydrogen-medium` (`gemini`)
-4.  **`evidence_strategy`**: `gemini-4-hydrogen-medium` (`gemini`) -> fallback `claude-sonnet-5-5-medium` (`claude`)
+3.  **`simplicity`**: `claude-sonnet-5-5-medium` (`claude`) -> fallback `gemini-helium-medium` (`gemini`)
+4.  **`evidence_strategy`**: `gemini-helium-medium` (`gemini`) -> fallback `claude-sonnet-5-5-medium` (`claude`)
 5.  **`dag_topology`**: `gemini-4-neon-high` (`gemini`) -> fallback `claude-opus-5-5-high` (`claude`)
 6.  **`arbiter`**: `gemini-4-neon-high` (`gemini`) -> fallback `claude-opus-5-5-high` (`claude`)
 

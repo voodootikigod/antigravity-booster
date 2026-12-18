@@ -35,7 +35,7 @@ function poolOf(model) {
   }
   if (typeof slug !== "string") throw new Error(`unknown model: ${slug}`);
   const normalized = slug.toLowerCase();
-  if (normalized.includes("flash") || normalized.includes("hydrogen")) return "gemini-flash";
+  if (normalized.includes("flash") || normalized.includes("helium") || normalized.includes("hydrogen")) return "gemini-flash";
   if (normalized.includes("gemini")) return "gemini-pro";
   if (normalized.includes("claude") || normalized.includes("sonnet") || normalized.includes("opus")) return "claude";
   if (normalized.includes("gpt")) return "gpt-oss";
@@ -71,6 +71,10 @@ var init_models = __esm({
   "lib/models.mjs"() {
     MODELS = {
       "gemini-flash": [
+        "gemini-helium-low",
+        "gemini-helium-medium",
+        "gemini-helium-high",
+        "gemini-helium-xhigh",
         "gemini-4-hydrogen-low",
         "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-high",
@@ -99,6 +103,10 @@ var init_models = __esm({
     };
     ALL_MODELS = Object.freeze(Object.values(MODELS).flat());
     MODEL_ALIASES = {
+      "gemini helium (low)": "gemini-helium-low",
+      "gemini helium (medium)": "gemini-helium-medium",
+      "gemini helium (high)": "gemini-helium-high",
+      "gemini helium (xhigh)": "gemini-helium-xhigh",
       "gemini 4 hydrogen (low)": "gemini-4-hydrogen-low",
       "gemini 4 hydrogen (medium)": "gemini-4-hydrogen-medium",
       "gemini 4 hydrogen (high)": "gemini-4-hydrogen-high",
@@ -163,8 +171,14 @@ var init_models = __esm({
       "claude-opus-5-5-high"
     ]);
     TIER_CANDIDATES = {
-      cheap: ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"],
+      cheap: [
+        "gemini-helium-low",
+        "gemini-helium-medium",
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-medium"
+      ],
       mid: [
+        "gemini-helium-high",
         "gemini-4-hydrogen-high",
         "gemini-4-neon-low",
         "gemini-4-neon-medium",
@@ -197,12 +211,12 @@ var init_models = __esm({
     ARL_LENS_MODELS = Object.freeze({
       correctness_redteam: { primary: "claude-opus-5-5-high", fallback: "gemini-4-neon-high" },
       security: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" },
-      simplicity: { primary: "claude-sonnet-5-5-medium", fallback: "gemini-4-hydrogen-medium" },
-      evidence_runner: { primary: "gemini-4-hydrogen-medium", fallback: "claude-sonnet-5-5-medium" },
-      anti_slop: { primary: "claude-sonnet-5-5-high", fallback: "gemini-4-hydrogen-high" },
+      simplicity: { primary: "claude-sonnet-5-5-medium", fallback: "gemini-helium-medium" },
+      evidence_runner: { primary: "gemini-helium-medium", fallback: "claude-sonnet-5-5-medium" },
+      anti_slop: { primary: "claude-sonnet-5-5-high", fallback: "gemini-helium-high" },
       devils_advocate: { primary: "claude-opus-5-5-high", fallback: "gemini-4-neon-high" },
       requirements_fidelity: { primary: "gemini-4-neon-medium", fallback: "claude-sonnet-5-5-high" },
-      evidence_strategy: { primary: "gemini-4-hydrogen-medium", fallback: "claude-sonnet-5-5-medium" },
+      evidence_strategy: { primary: "gemini-helium-medium", fallback: "claude-sonnet-5-5-medium" },
       dag_topology: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" },
       arbiter: { primary: "gemini-4-neon-high", fallback: "claude-opus-5-5-high" }
     });
@@ -216,13 +230,13 @@ var init_models = __esm({
     RISK_TIERED_PROSECUTOR_CANDIDATES = Object.freeze({
       low: Object.freeze({
         gemini: Object.freeze(["claude-sonnet-5-5-low", "claude-sonnet-5-5-medium"]),
-        claude: Object.freeze(["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-neon-low"]),
-        "gpt-oss": Object.freeze(["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "claude-sonnet-5-5-low"])
+        claude: Object.freeze(["gemini-helium-medium", "gemini-helium-high", "gemini-4-hydrogen-medium", "gemini-4-neon-low"]),
+        "gpt-oss": Object.freeze(["gemini-helium-medium", "gemini-helium-high", "gemini-4-hydrogen-medium", "claude-sonnet-5-5-low"])
       }),
       medium: Object.freeze({
         gemini: Object.freeze(["claude-sonnet-5-5-medium", "claude-sonnet-5-5-low", "claude-sonnet-5-5-high"]),
-        claude: Object.freeze(["gemini-4-neon-medium", "gemini-4-hydrogen-high", "gemini-4-carbon-medium"]),
-        "gpt-oss": Object.freeze(["gemini-4-neon-medium", "gemini-4-hydrogen-high", "claude-sonnet-5-5-medium"])
+        claude: Object.freeze(["gemini-4-neon-medium", "gemini-helium-high", "gemini-4-hydrogen-high", "gemini-4-carbon-medium"]),
+        "gpt-oss": Object.freeze(["gemini-4-neon-medium", "gemini-helium-high", "gemini-4-hydrogen-high", "claude-sonnet-5-5-medium"])
       })
     });
   }

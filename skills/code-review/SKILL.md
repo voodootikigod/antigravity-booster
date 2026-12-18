@@ -17,9 +17,9 @@ High-risk diffs route to full frontier models below; lower blast-radius diffs au
 
 1.  **`correctness_redteam`**: `claude-opus-5-5-high` (`claude`) -> fallback `gemini-4-neon-high` (`gemini`)
 2.  **`security`**: `gemini-4-neon-high` (`gemini`) -> fallback `claude-opus-5-5-high` (`claude`)
-3.  **`simplicity`**: `claude-sonnet-5-5-medium` (`claude`) -> fallback `gemini-4-hydrogen-medium` (`gemini`)
-4.  **`evidence_runner`**: `gemini-4-hydrogen-medium` (`gemini`) -> fallback `claude-sonnet-5-5-medium` (`claude`)
-5.  **`anti_slop`**: `claude-sonnet-5-5-high` (`claude`) -> fallback `gemini-4-hydrogen-high` (`gemini`)
+3.  **`simplicity`**: `claude-sonnet-5-5-medium` (`claude`) -> fallback `gemini-helium-medium` (`gemini`)
+4.  **`evidence_runner`**: `gemini-helium-medium` (`gemini`) -> fallback `claude-sonnet-5-5-medium` (`claude`)
+5.  **`anti_slop`**: `claude-sonnet-5-5-high` (`claude`) -> fallback `gemini-helium-high` (`gemini`)
 6.  **`arbiter`**: `gemini-4-neon-high` (`gemini`) -> fallback `claude-opus-5-5-high` (`claude`) (hybrid cascade: System-1 -> deterministic fast-path -> System-2)
 
 ## How to run it
