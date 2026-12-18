@@ -498,3 +498,42 @@ test('renderCliStatusLine: renders bright-yellow !RUNWAY badge only on active ru
   }
 });
 
+test('renderCliStatusLine & renderCliWindowTitle: surface agy 1.5.28 tool_confirmation_pending and waiting subagents without breaking idle output', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agb-sl-ask-'));
+  try {
+    const home = join(tmp, 'home');
+    const repo = join(home, 'proj');
+    mkdirSync(join(repo, '.adlc', 'tickets'), { recursive: true });
+
+    // Neither flag nor waiting subagent -> unchanged output
+    const cleanLine = renderCliStatusLine({ cwd: repo, tool_confirmation_pending: false, subagents: [{ status: 'running' }] }, { home });
+    assert.doesNotMatch(cleanLine, /⏳ASK/);
+    assert.equal(renderCliWindowTitle({ cwd: repo, tool_confirmation_pending: false, subagents: [{ status: 'running' }] }, { home }), 'AGB · proj · idle');
+
+    // tool_confirmation_pending: true -> renders ⏳ASK and ⏳ title prefix
+    const pendingLine = renderCliStatusLine({ cwd: repo, tool_confirmation_pending: true }, { home });
+    assert.match(pendingLine, /\x1b\[93m\x1b\[1m⏳ASK\x1b\[0m/);
+    assert.equal(renderCliWindowTitle({ cwd: repo, tool_confirmation_pending: true }, { home }), '⏳ AGB · proj · idle');
+
+    // Waiting subagent in subagents[] -> renders ⏳ASK and ⏳ title prefix
+    const waitingLine = renderCliStatusLine({ cwd: repo, subagents: [{ status: 'running' }, { status: 'waiting' }] }, { home });
+    assert.match(waitingLine, /⏳ASK/);
+    assert.equal(renderCliWindowTitle({ cwd: repo, subagents: [{ status: 'waiting' }] }, { home }), '⏳ AGB · proj · idle');
+
+    // Omitted remaining_fraction (agy >= 1.5.28) does not report 0% or poison quota cache
+    const omittedLine = renderCliStatusLine({
+      cwd: repo,
+      quota: {
+        buckets: [
+          { id: 'gemini-5h' },
+          { id: '3p-5h', remaining_fraction: 0.5 },
+        ],
+      },
+    }, { home });
+    assert.match(stripAnsi(omittedLine), /G:-- C:50%/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+

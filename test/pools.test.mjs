@@ -2000,11 +2000,16 @@ test('agy envelope: a missing or duplicated window fails closed', () => {
   assert.throws(() => parse(envelope({ claude: { buckets: 'nope' } })), (e) => e.kind === 'quota_parse_failure');
 });
 
-test('agy envelope: remaining_fraction must be a finite number in [0, 1]', () => {
+test('agy envelope: remaining_fraction must be a finite number in [0, 1] and omitted fraction fails closed as quota_unavailable', () => {
   for (const bad of [1.01, -0.01, '0.5', null, Number.NaN]) {
     const buckets = [{ window: 'weekly', remaining_fraction: 1, reset_time: iso(86400) }, { window: '5h', remaining_fraction: bad, reset_time: iso(3600) }];
     assert.throws(() => parse(envelope({ gemini: { buckets } })), (e) => e.kind === 'invalid_quota_percentage', String(bad));
   }
+  const omitted = [{ window: 'weekly', remaining_fraction: 1, reset_time: iso(86400) }, { window: '5h', reset_time: iso(3600) }];
+  assert.throws(
+    () => parse(envelope({ gemini: { buckets: omitted } })),
+    (e) => e.kind === 'quota_unavailable' && /remaining_fraction omitted/.test(e.message),
+  );
   const edge = [{ window: 'weekly', remaining_fraction: 0, reset_time: iso(86400) }, { window: '5h', remaining_fraction: 1, reset_time: iso(3600) }];
   assert.equal(parse(envelope({ gemini: { buckets: edge } })).gemini.weeklyRemainingPercent, 0);
 });
