@@ -40,31 +40,37 @@ test('checkAgyBinary: passes when fake-agy is provided', async () => {
   assert.equal(res.version, RECOMMENDED_AGY_VERSION);
 });
 
-test('checkAgyBinary: version bands (< 1.5.22 fail, 1.5.22..1.5.24 warn, >= 1.5.25 pass)', async () => {
-  assert.equal(MIN_AGY_VERSION, '1.5.22');
+test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () => {
+  assert.equal(MIN_AGY_VERSION, '1.5.25');
   assert.equal(RECOMMENDED_AGY_VERSION, '1.5.25');
   const FAKE_AGY = join(process.cwd(), 'test/fixtures/fake-agy');
   const at = (v) => checkAgyBinary({ env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: v } });
 
-  for (const v of ['1.2.6', '1.5.17', '1.5.20', '1.5.21']) {
+  for (const v of ['1.2.6', '1.5.17', '1.5.20', '1.5.24']) {
     const fail = await at(v);
     assert.equal(fail.level, 'fail', v);
     assert.equal(fail.version, v);
-    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.22/);
+    assert.match(fail.detail, /required >= v1\.5\.25/);
+    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.25.*5-hour usage limit/);
   }
-
-  for (const v of ['1.5.22', '1.5.23', '1.5.24']) {
-    const warn = await at(v);
-    assert.equal(warn.level, 'warn', v);
-    assert.equal(warn.version, v);
-    assert.match(warn.fix, /Upgrade agy to >= 1\.5\.25/);
-  }
-
   for (const v of ['1.5.25', '1.6.0']) {
     const pass = await at(v);
     assert.equal(pass.level, 'pass', v);
     assert.equal(pass.version, v);
     assert.equal(pass.fix, null);
+  }
+
+  const homeWithBin = mkdtempSync(join(tmpdir(), 'agb-home-bin-'));
+  try {
+    mkdirSync(join(homeWithBin, '.local', 'bin'), { recursive: true });
+    symlinkSync(FAKE_AGY, join(homeWithBin, '.local', 'bin', 'agy'));
+    const viaHomeEnv = await checkAgyBinary({
+      env: { HOME: homeWithBin, PATH: '/usr/bin:/bin', FAKE_AGY_VERSION: '9.9.9' },
+    });
+    assert.equal(viaHomeEnv.level, 'pass');
+    assert.equal(viaHomeEnv.version, '9.9.9');
+  } finally {
+    rmSync(homeWithBin, { recursive: true, force: true });
   }
 
   const malformed = await at('dev-snapshot');
@@ -1065,6 +1071,100 @@ test('T-TE-7a: runDoctor surfaces CodeGraph and Decision Engine advisory checks 
     assert.strictEqual(exitCode, 0, output);
     assert.match(output, /CodeGraph index\s+\|\s+INFO\s+\|\s+not initialized \(opt-in\)/);
     assert.match(output, /Decision Engine\s+\|\s+INFO\s+\|\s+opt-in, not configured/);
+    assert.match(output, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
+
+    // Verify runDoctor resolves workspace root from a nested subdirectory and forwards it into checkCliSettings
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, '.gemini'), { recursive: true });
+    const nestedCwd = join(repo, 'packages', 'sub');
+    mkdirSync(nestedCwd, { recursive: true });
+    writeFileSync(
+      join(repo, '.gemini', 'hooks.json'),
+      JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 2"' }] }),
+    );
+    const { result: exitCode2, output: output2 } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: nestedCwd,
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(exitCode2, 0, output2);
+    assert.match(output2, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
+
+    // Non-existent leaf cwd inside a git repo falls back from realpathSync to resolve() and still finds <repo>/.gemini/hooks.json
+    const { result: ecMissingLeaf, output: outMissingLeaf } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: join(repo, 'uncreated-subdir'),
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(ecMissingLeaf, 0, outMissingLeaf);
+    assert.match(outMissingLeaf, /CLI settings\s+\|\s+WARN\s+\|\s+workspace \.gemini\/hooks\.json PreToolUse hook relies on non-zero exit/);
+
+    // Non-git directory under $HOME, cwd === $HOME (even with .git), and symlinked $HOME never misattribute ~/.gemini/hooks.json as workspace hooks
+    mkdirSync(join(home, '.adlc'), { recursive: true });
+    mkdirSync(join(home, '.git'), { recursive: true });
+    writeFileSync(join(home, '.gemini', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'sh -c "exit 9"' }] }));
+    const nonGitSub = join(home, 'Downloads', 'scratch');
+    mkdirSync(nonGitSub, { recursive: true });
+    const symlinkHome = join(base, 'home-link');
+    symlinkSync(home, symlinkHome);
+    for (const [testCwd, testHome] of [
+      [nonGitSub, home],
+      [home, home],
+      [home, symlinkHome],
+    ]) {
+      const { result: ec, output: out } = await captureConsoleLog(() =>
+        runDoctor({
+          cwd: testCwd,
+          home: testHome,
+          pluginRoot,
+          env: {
+            HOME: testHome,
+            PATH: process.env.PATH,
+            AGB_AGY_BIN: FAKE_AGY,
+            AGB_SANDBOX_GATES: '0',
+            AGB_SYNC_MODELS_OFFLINE: '1',
+          },
+        })
+      );
+      assert.strictEqual(ec, 0, out);
+      assert.match(out, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
+    }
+
+    // Outside $HOME with no .git ancestor also resolves null without misattributing
+    const outsideNonRepo = join(base, 'outside-scratch');
+    mkdirSync(outsideNonRepo, { recursive: true });
+    const { result: ecOut, output: outOutside } = await captureConsoleLog(() =>
+      runDoctor({
+        cwd: outsideNonRepo,
+        home,
+        pluginRoot,
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          AGB_AGY_BIN: FAKE_AGY,
+          AGB_SANDBOX_GATES: '0',
+          AGB_SYNC_MODELS_OFFLINE: '1',
+        },
+      })
+    );
+    assert.strictEqual(ecOut, 0, outOutside);
+    assert.match(outOutside, /CLI settings\s+\|\s+PASS\s+\|\s+defaults \(no settings\.json\)/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

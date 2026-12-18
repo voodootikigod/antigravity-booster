@@ -209,6 +209,55 @@ test('classifyAgyOutcome: unstructured stderr rate-limit prose is detected', () 
   assert.equal(classifyAgyOutcome({ outputFormat: 'text', code: 1, err: 'something else' }).rateLimited, false);
 });
 
+test('classifyAgyOutcome: agy 1.5.25 usage limits and exhausted prepaid AI credits are classified as rateLimited', () => {
+  for (const msg of [
+    '5-hour usage limit reached',
+    'Weekly usage limit reached',
+    'Organization prepaid AI credits are empty',
+  ]) {
+    const textRes = classifyAgyOutcome({ outputFormat: 'text', code: 1, err: msg });
+    assert.equal(textRes.ok, false, msg);
+    assert.equal(textRes.rateLimited, true, msg);
+
+    const streamRes = classifyAgyOutcome({
+      outputFormat: 'stream-json',
+      code: 1,
+      terminalResult: { status: 'ERROR', exit_code: 1, error: msg },
+    });
+    assert.equal(streamRes.ok, false, msg);
+    assert.equal(streamRes.rateLimited, true, msg);
+  }
+});
+
+test('classifyAgyOutcome: agy 1.5.24 remote-agent unsupported model error classifies as model_unavailable', () => {
+  const msg = "gemini-4-hydrogen-low isn't available for remote conversations yet. Choose another model and try again.";
+  const structured = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `AGY_ERROR: ${JSON.stringify({ message: msg })}`,
+    requestedModel: 'gemini-4-hydrogen-low',
+  });
+  assert.equal(structured.ok, false);
+  assert.equal(structured.kind, 'model_unavailable');
+
+  const terminal = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    terminalResult: { status: 'ERROR', exit_code: 1, error: msg },
+    requestedModel: 'gemini-4-hydrogen-low',
+  });
+  assert.equal(terminal.ok, false);
+  assert.equal(terminal.kind, 'model_unavailable');
+
+  const mismatch = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: `AGY_ERROR: ${JSON.stringify({ message: msg })}`,
+    requestedModel: 'other-model',
+  });
+  assert.equal(mismatch.kind, 'server');
+});
+
 test('classifyAgyOutcome: lastErrLine overrides stderr scanning', () => {
   const r = classifyAgyOutcome({ outputFormat: 'text', code: 1, err: 'ignored', lastErrLine: AGY_429 });
   assert.equal(r.rateLimited, true);
