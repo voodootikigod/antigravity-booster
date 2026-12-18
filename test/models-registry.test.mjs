@@ -196,7 +196,7 @@ describe('models-registry: single source of truth', () => {
 
   it('PoolSet.prosecutorsFor returns candidates in preference order across families and falls back cleanly', () => {
     const pools = new PoolSet();
-    assert.deepEqual(pools.prosecutorsFor('gemini-4-hydrogen-low'), [
+    assert.deepEqual(pools.prosecutorsFor('gemini-helium-low'), [
       'claude-sonnet-5-5-medium',
       'claude-sonnet-5-5-high',
       'claude-opus-5-5-high',
@@ -204,11 +204,13 @@ describe('models-registry: single source of truth', () => {
     assert.deepEqual(pools.prosecutorsFor('claude-sonnet-5-5-medium'), [
       'gemini-4-neon-high',
       'gemini-4-carbon-high',
+      'gemini-helium-high',
       'gemini-4-hydrogen-high',
     ]);
     assert.deepEqual(pools.prosecutorsFor('gpt-future-oss'), [
       'gemini-4-neon-high',
       'gemini-4-carbon-high',
+      'gemini-helium-high',
       'gemini-4-hydrogen-high',
       'claude-sonnet-5-5-medium',
     ]);
@@ -216,7 +218,7 @@ describe('models-registry: single source of truth', () => {
     const saved = PROSECUTOR_CANDIDATES.gemini;
     try {
       delete PROSECUTOR_CANDIDATES.gemini;
-      assert.deepEqual(pools.prosecutorsFor('gemini-4-hydrogen-low'), [PROSECUTORS.gemini]);
+      assert.deepEqual(pools.prosecutorsFor('gemini-helium-low'), [PROSECUTORS.gemini]);
     } finally {
       PROSECUTOR_CANDIDATES.gemini = saved;
     }
@@ -271,7 +273,7 @@ describe('models-registry: single source of truth', () => {
   });
 
   it('no raw model string literals exist in lib/*.mjs outside lib/models.mjs', () => {
-    const regex = /['"](?:gemini-(?:3\.[0-9]|4-|pro-orchestrator)[^'"]*|claude-(?:sonnet|opus)-[0-9][^'"]*|gpt-oss-[0-9][^'"]*)['"]/g;
+    const regex = /['"](?:gemini-(?:3\.[0-9]|4-|helium|pro-orchestrator)[^'"]*|claude-(?:sonnet|opus)-[0-9][^'"]*|gpt-oss-[0-9][^'"]*)['"]/g;
     const libDir = join(process.cwd(), 'lib');
     const files = readdirSync(libDir).filter((f) => f.endsWith('.mjs') && f !== 'models.mjs');
 
@@ -300,6 +302,9 @@ describe('models-registry: single source of truth', () => {
     assert.equal(escalateModelSlugInFamily('claude-opus-5-5-high'), 'claude-opus-5-5-high');
     assert.equal(escalateModelSlugInFamily('gemini-4-neon-high'), 'gemini-4-neon-xhigh');
     assert.equal(escalateModelSlugInFamily('gemini-4-neon-xhigh'), 'gemini-4-neon-xhigh');
+    assert.equal(escalateModelSlugInFamily('gemini-helium-low'), 'gemini-helium-medium');
+    assert.equal(escalateModelSlugInFamily('gemini-helium-high'), 'gemini-helium-xhigh');
+    assert.equal(escalateModelSlugInFamily('gemini-helium-xhigh'), 'gemini-helium-xhigh');
     assert.equal(escalateModelSlugInFamily('gemini-4-hydrogen-high'), 'gemini-4-hydrogen-xhigh');
     assert.equal(escalateModelSlugInFamily('gemini-pro-orchestrator-neon'), 'gemini-pro-orchestrator-neon');
 
@@ -317,15 +322,18 @@ describe('models-registry: single source of truth', () => {
     // Unsuffixed dynamic-effort base slugs emit tier-scaled Strike-0 effort and xhigh/max on Strike >= 1
     assert.equal(selectCliEffortFlag({ model: 'gemini-4-neon', tier: 'frontier', strike: 0, defaultEffort: null }), 'high');
     assert.equal(selectCliEffortFlag({ model: 'gemini-4-neon', tier: 'mid', strike: 0, defaultEffort: null }), 'medium');
+    assert.equal(selectCliEffortFlag({ model: 'gemini-helium', tier: 'cheap', strike: 0, defaultEffort: null }), 'low');
+    assert.equal(selectCliEffortFlag({ model: 'gemini-helium', tier: 'mid', strike: 1, defaultEffort: null }), 'xhigh');
     assert.equal(selectCliEffortFlag({ model: 'gemini-4-hydrogen', tier: 'cheap', strike: 0, defaultEffort: null }), 'low');
     assert.equal(selectCliEffortFlag({ model: 'gemini-4-neon', tier: 'frontier', strike: 1, defaultEffort: null }), 'xhigh');
     assert.equal(selectCliEffortFlag({ model: 'gemini-4-hydrogen', tier: 'mid', strike: 1, allowMax: true, defaultEffort: null }), 'max');
 
     // Same-family prosecutor fallbacks
-    assert.deepEqual(sameFamilyProsecutorsFor('gemini-4-neon-high'), ['gemini-4-carbon-high', 'gemini-4-hydrogen-high']);
-    assert.deepEqual(sameFamilyProsecutorsFor('gemini-pro-orchestrator-neon'), ['gemini-4-carbon-high', 'gemini-4-hydrogen-high']);
+    assert.deepEqual(sameFamilyProsecutorsFor('gemini-4-neon-high'), ['gemini-4-carbon-high', 'gemini-helium-high', 'gemini-4-hydrogen-high']);
+    assert.deepEqual(sameFamilyProsecutorsFor('gemini-pro-orchestrator-neon'), ['gemini-4-carbon-high', 'gemini-helium-high', 'gemini-4-hydrogen-high']);
+    assert.deepEqual(sameFamilyProsecutorsFor('gemini-helium-medium'), ['gemini-4-neon-high', 'gemini-4-carbon-high']);
     assert.deepEqual(sameFamilyProsecutorsFor('gemini-4-hydrogen-medium'), ['gemini-4-neon-high', 'gemini-4-carbon-high']);
-    assert.deepEqual(sameFamilyProsecutorsFor('gemini-4-carbon-high'), ['gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+    assert.deepEqual(sameFamilyProsecutorsFor('gemini-4-carbon-high'), ['gemini-4-neon-high', 'gemini-helium-high', 'gemini-4-hydrogen-high']);
     assert.deepEqual(sameFamilyProsecutorsFor('claude-opus-5-5-high'), ['claude-sonnet-5-5-high']);
     assert.deepEqual(sameFamilyProsecutorsFor('claude-sonnet-5-5-medium'), ['claude-opus-5-5-high']);
     assert.deepEqual(sameFamilyProsecutorsFor('gpt-future-oss'), []);
@@ -339,7 +347,7 @@ describe('models-registry: single source of truth', () => {
     );
     assert.equal(
       selectRiskTieredProsecutor('claude-sonnet-5-5-medium', { blastRadius: 'low', ticketTier: 'mid' }),
-      'gemini-4-hydrogen-medium'
+      'gemini-helium-medium'
     );
 
     // Medium risk (non-frontier)
@@ -354,7 +362,7 @@ describe('models-registry: single source of truth', () => {
     const noGeminiProPools = new PoolSet({ 'gemini-flash': 8, 'gemini-pro': 0, claude: 4, 'gpt-oss': 0 });
     assert.equal(
       selectRiskTieredProsecutor('claude-sonnet-5-5-medium', { blastRadius: 'medium', ticketTier: 'mid', pools: noGeminiProPools }),
-      'gemini-4-hydrogen-high'
+      'gemini-helium-high'
     );
 
     // High risk OR frontier ticketTier escalates to frontier PROSECUTOR_CANDIDATES
@@ -372,7 +380,7 @@ describe('models-registry: single source of truth', () => {
     );
 
     // Strict cross-family invariant across all combinations
-    const builders = ['gemini-4-hydrogen-low', 'gemini-4-neon-high', 'claude-sonnet-5-5-medium'];
+    const builders = ['gemini-helium-low', 'gemini-4-hydrogen-low', 'gemini-4-neon-high', 'claude-sonnet-5-5-medium'];
     for (const b of builders) {
       for (const blastRadius of ['low', 'medium', 'high']) {
         for (const ticketTier of ['cheap', 'mid', 'frontier']) {
@@ -391,13 +399,13 @@ describe('models-registry: single source of truth', () => {
   it('selectRiskTieredLensModel scales by blastRadius while preserving family diversity, fallbackIndex, and pool availability', () => {
     // Low risk preserves family diversity across lenses
     assert.equal(selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'low' }), 'claude-sonnet-5-5-low');
-    assert.equal(selectRiskTieredLensModel('security', { blastRadius: 'low' }), 'gemini-4-hydrogen-medium');
-    assert.equal(selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'low', fallbackIndex: 1 }), 'gemini-4-hydrogen-medium');
+    assert.equal(selectRiskTieredLensModel('security', { blastRadius: 'low' }), 'gemini-helium-medium');
+    assert.equal(selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'low', fallbackIndex: 1 }), 'gemini-helium-medium');
 
     // Medium risk
     assert.equal(selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'medium' }), 'claude-sonnet-5-5-medium');
     assert.equal(selectRiskTieredLensModel('security', { blastRadius: 'medium' }), 'gemini-4-neon-medium');
-    assert.equal(selectRiskTieredLensModel('evidence_runner', { blastRadius: 'medium' }), 'gemini-4-hydrogen-high');
+    assert.equal(selectRiskTieredLensModel('evidence_runner', { blastRadius: 'medium' }), 'gemini-helium-high');
 
     // High risk maps to ARL_LENS_MODELS
     for (const lens of [...CODE_ARL_LENSES, ...PLAN_ARL_LENSES, 'arbiter']) {
@@ -409,7 +417,7 @@ describe('models-registry: single source of truth', () => {
     const noClaudePools = new PoolSet({ 'gemini-flash': 8, 'gemini-pro': 4, claude: 0, 'gpt-oss': 0 });
     assert.equal(
       selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'low', pools: noClaudePools }),
-      'gemini-4-hydrogen-medium'
+      'gemini-helium-medium'
     );
     assert.equal(
       selectRiskTieredLensModel('correctness_redteam', { blastRadius: 'medium', pools: noClaudePools }),

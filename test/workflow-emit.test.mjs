@@ -75,7 +75,7 @@ test('compilePlanToWorkflow generates async /run-workflow waves, defaults to wor
     assert.equal(parsed.waves, 2);
     assert.deepEqual(parsed.results[0].tickets, ['T-1', 'T-2']);
     assert.deepEqual(parsed.results[1].tickets, ['T-3']);
-    assert.equal(parsed.results[0].outcomes[0].model, 'gemini-4-hydrogen-medium');
+    assert.equal(parsed.results[0].outcomes[0].model, 'gemini-helium-medium');
     assert.equal(parsed.results[0].outcomes[1].model, 'claude-sonnet-5-5-medium');
     assert.equal(parsed.results[1].outcomes[0].model, 'gemini-4-neon-high');
 

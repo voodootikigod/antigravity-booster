@@ -2802,9 +2802,9 @@ test('PoolSet.prosecutorFor & prosecutorsFor: prefers Claude 5.5 when Claude cap
   assert.equal(geminiOnlyPools.prosecutorFor('gemini-4-hydrogen-medium'), 'gemini-4-neon-high');
   assert.equal(geminiOnlyPools.prosecutorFor('gemini-4-carbon-high'), 'gemini-4-neon-high');
 
-  // If gemini-pro is 0 but gemini-flash (Hydrogen) has capacity, Neon builder falls back to Hydrogen-High
+  // If gemini-pro is 0 but gemini-flash (Helium/Hydrogen) has capacity, Neon builder falls back to Helium-High
   const flashOnlyPools = new PoolSet({ 'gemini-flash': 4, 'gemini-pro': 0, claude: 0, 'gpt-oss': 0 });
-  assert.equal(flashOnlyPools.prosecutorFor('gemini-4-neon-high'), 'gemini-4-hydrogen-high');
+  assert.equal(flashOnlyPools.prosecutorFor('gemini-4-neon-high'), 'gemini-helium-high');
 
   const withFallback = geminiOnlyPools.prosecutorsFor('gemini-4-neon-high', { includeSameFamilyFallback: true });
   assert.deepEqual(withFallback, [
@@ -2812,6 +2812,7 @@ test('PoolSet.prosecutorFor & prosecutorsFor: prefers Claude 5.5 when Claude cap
     'claude-sonnet-5-5-high',
     'claude-opus-5-5-high',
     'gemini-4-carbon-high',
+    'gemini-helium-high',
     'gemini-4-hydrogen-high',
   ]);
 

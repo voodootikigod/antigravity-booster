@@ -288,12 +288,12 @@ test('PoolSet: caps enforced, waiters released, requests counted', async () => {
 
 test('PoolSet.route: reservation spreads concurrent dispatches across pools', () => {
   const pools = new PoolSet();
-  // First mid ticket -> gemini-4-hydrogen-high (gemini-flash)
-  assert.equal(pools.route('mid'), 'gemini-4-hydrogen-high');
+  // First mid ticket -> gemini-helium-high (gemini-flash)
+  assert.equal(pools.route('mid'), 'gemini-helium-high');
   // Second mid ticket (no slot acquired yet) pushes to idle gemini-pro pool -> gemini-4-neon-low
   assert.equal(pools.route('mid'), 'gemini-4-neon-low');
   // pool_hint still constrains family (both are gemini, so it picks lower load ratio: 1/8 < 1/4)
-  assert.equal(pools.route('mid', 'gemini'), 'gemini-4-hydrogen-high');
+  assert.equal(pools.route('mid', 'gemini'), 'gemini-helium-high');
   // unroute frees the assignment so the pool rebalances.
   pools.unroute('gemini-4-neon-low');
   pools.unroute('gemini-4-neon-low');
