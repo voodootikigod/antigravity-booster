@@ -390,3 +390,34 @@ test('layout: hooks/lifecycle.mjs and hooks/session-start.mjs use strictly Node 
     );
   }
 });
+
+test('layout: staged Marketplace bundle has zero dot-prefixed or __pycache__ paths and fake-agy enforces agy 1.5.28 plugin validate & login --status', () => {
+  const fakeAgy = join(ROOT, 'test', 'fixtures', 'fake-agy');
+  const staged = stageMarketplacePlugin();
+  const badDir = mkdtempSync(join(tmpdir(), 'agb-dot-validate-'));
+  try {
+    const res = validateStagedPluginStrict(staged.pluginDir, { agyBin: fakeAgy });
+    assert.equal(res.ok, true, `staged bundle failed fake-agy validate: ${JSON.stringify(res.findings)}`);
+    assert.equal(res.warnings, 0);
+
+    // Dot-prefixed file and __pycache__ dir must trigger warnings (agy >= 1.5.28)
+    writeFileSync(join(badDir, 'plugin.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }));
+    writeFileSync(join(badDir, '.hidden-hook.sh'), '#!/bin/sh\n');
+    const badRes = spawnSync(fakeAgy, ['plugin', 'validate', '--strict', '--json', badDir], { encoding: 'utf8' });
+    assert.equal(badRes.status, 1);
+    const parsed = JSON.parse(badRes.stdout);
+    assert.ok(parsed.findings.some((f) => f.severity === 'warning' && /dot-prefixed or __pycache__/.test(f.message)));
+
+    // agy login --status exits 0 by default and 1 when logged out (agy >= 1.5.28)
+    assert.equal(spawnSync(fakeAgy, ['login', '--status'], { encoding: 'utf8' }).status, 0);
+    assert.equal(
+      spawnSync(fakeAgy, ['login', '--status'], { encoding: 'utf8', env: { ...process.env, FAKE_AGY_AUTH: 'logged-out' } }).status,
+      1,
+    );
+    assert.equal(spawnSync(fakeAgy, ['logout'], { encoding: 'utf8' }).status, 0);
+  } finally {
+    rmSync(staged.stageRoot, { recursive: true, force: true });
+    rmSync(badDir, { recursive: true, force: true });
+  }
+});
+

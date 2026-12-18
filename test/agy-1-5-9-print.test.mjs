@@ -13,6 +13,8 @@ import {
   stageBuilderGeminiHome,
   ALL_AGY_ERROR_KINDS,
   FAILURE_FINISHED_REASONS,
+  DANGEROUS_RUNTIME_ENV_VARS,
+  isAllowedEnvVar,
 } from '../lib/agy.mjs';
 import { poolOf } from '../lib/models.mjs';
 import { validatePlan } from '../lib/plan.mjs';
@@ -911,3 +913,50 @@ test('prepareBuilderContainment (darwin seatbelt): read- and write-denies <repo>
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('classifyAgyOutcome: classifies agy 1.5.28 NON_RETRYABLE_QUOTA_EXCEEDED (structured and message) as rateLimited', () => {
+  const structured = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: 'AGY_ERROR: {"status":"NON_RETRYABLE_QUOTA_EXCEEDED","message":"quota exhausted"}',
+  });
+  assert.equal(structured.ok, false);
+  assert.equal(structured.rateLimited, true);
+
+  const unstructured = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    terminalResult: { is_error: true, error: 'NON_RETRYABLE_QUOTA_EXCEEDED: daily limit reached' },
+  });
+  assert.equal(unstructured.ok, false);
+  assert.equal(unstructured.rateLimited, true);
+
+  const hyphenated = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    terminalResult: { is_error: true, error: 'quota-exceeded for pool' },
+  });
+  assert.equal(hyphenated.rateLimited, true);
+
+  const codeOnly429 = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: 'AGY_ERROR: {"code":429,"message":"too many requests"}',
+  });
+  assert.equal(codeOnly429.rateLimited, true);
+
+  const codeOnly430 = classifyAgyOutcome({
+    outputFormat: 'stream-json',
+    code: 1,
+    err: 'AGY_ERROR: {"code":430,"message":"other"}',
+  });
+  assert.equal(codeOnly430.rateLimited, false);
+});
+
+test('DANGEROUS_RUNTIME_ENV_VARS: blocks agy 1.5.30 shell hijacking env vars (GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF, LESSOPEN)', () => {
+  for (const key of ['GIT_SSH_COMMAND', 'GIT_EXTERNAL_DIFF', 'LESSOPEN']) {
+    assert.ok(DANGEROUS_RUNTIME_ENV_VARS.includes(key), `missing ${key}`);
+    assert.equal(isAllowedEnvVar(key), false, `${key} must not be allowed`);
+  }
+});
+

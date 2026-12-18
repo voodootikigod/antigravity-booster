@@ -352,3 +352,24 @@ test('checkHooksConfig & checkCliSettings: validates user and workspace hooks.js
     rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('checkCliSettings: validates agy 1.5.28 usageIndicators setting', () => {
+  const { dir, cliDir, cleanup } = makeHome();
+  try {
+    for (const okVal of ['off', false, [], ['context'], ['context', 'quota', 'reset']]) {
+      writeFileSync(join(cliDir, 'settings.json'), JSON.stringify({ usageIndicators: okVal }));
+      const res = checkCliSettings({ home: dir });
+      assert.equal(res.level, 'pass', `expected pass for ${JSON.stringify(okVal)}`);
+    }
+    for (const badVal of ['on', true, 42, {}, ['unknown'], ['context', 123]]) {
+      writeFileSync(join(cliDir, 'settings.json'), JSON.stringify({ usageIndicators: badVal }));
+      const res = checkCliSettings({ home: dir });
+      assert.equal(res.level, 'warn', `expected warn for ${JSON.stringify(badVal)}`);
+      assert.match(res.detail, /usageIndicators must be/);
+      assert.match(res.fix, /usageIndicators/);
+    }
+  } finally {
+    cleanup();
+  }
+});
+

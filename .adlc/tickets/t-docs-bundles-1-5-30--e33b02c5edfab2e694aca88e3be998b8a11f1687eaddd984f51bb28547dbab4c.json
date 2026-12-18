@@ -1,0 +1,24 @@
+{
+  "body": "Synchronize all documentation and compiled plugin bundles with the agy 1.5.30 modernization:\n1. Update `README.md`, `USAGE.md`, and `website/content/docs/` (`getting-started/installation.mdx`, `getting-started/verify.mdx`, `reference/agy-integration.mdx`, `reference/cli/doctor.mdx`, `concepts/pools-and-tiers.mdx`) for the `agy >= 1.5.30` floor, `agy login --status`, `usageIndicators`, auto-compaction-aligned `statusLine` `context_window`, `tool_confirmation_pending`, `NON_RETRYABLE_QUOTA_EXCEEDED`, and `1.5.28` `agy plugin validate` dot-path/`__pycache__` hygiene.\n2. Run `npm run build` to rebuild `dist/` and `vendor/adlc/dist/` with zero drift.\n3. Verify `website/` checks (`npm run check`, `npm run lint:links`, `npm test`, `npm run build`, `npm run check:site`).",
+  "completed": true,
+  "edges": [],
+  "id": "t-docs-bundles-1-5-30",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "README.md",
+    "USAGE.md",
+    "website/content/docs/**",
+    "website/env-docs.json",
+    "website/generated/**",
+    "dist/**",
+    "vendor/adlc/dist/**"
+  ],
+  "title": "Refresh documentation, generated reference, and dist bundles for agy 1.5.30"
+}

@@ -40,20 +40,20 @@ test('checkAgyBinary: passes when fake-agy is provided', async () => {
   assert.equal(res.version, RECOMMENDED_AGY_VERSION);
 });
 
-test('checkAgyBinary: version floor (< 1.5.25 fail, >= 1.5.25 pass)', async () => {
-  assert.equal(MIN_AGY_VERSION, '1.5.25');
-  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.25');
+test('checkAgyBinary: version floor (< 1.5.30 fail, >= 1.5.30 pass)', async () => {
+  assert.equal(MIN_AGY_VERSION, '1.5.30');
+  assert.equal(RECOMMENDED_AGY_VERSION, '1.5.30');
   const FAKE_AGY = join(process.cwd(), 'test/fixtures/fake-agy');
   const at = (v) => checkAgyBinary({ env: { AGB_AGY_BIN: FAKE_AGY, FAKE_AGY_VERSION: v } });
 
-  for (const v of ['1.2.6', '1.5.17', '1.5.20', '1.5.24']) {
+  for (const v of ['1.2.6', '1.5.17', '1.5.25', '1.5.29']) {
     const fail = await at(v);
     assert.equal(fail.level, 'fail', v);
     assert.equal(fail.version, v);
-    assert.match(fail.detail, /required >= v1\.5\.25/);
-    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.25.*5-hour usage limit/);
+    assert.match(fail.detail, /required >= v1\.5\.30/);
+    assert.match(fail.fix, /Upgrade agy to >= 1\.5\.30.*ACP settings\.json permissions/);
   }
-  for (const v of ['1.5.25', '1.6.0']) {
+  for (const v of ['1.5.30', '1.6.0']) {
     const pass = await at(v);
     assert.equal(pass.level, 'pass', v);
     assert.equal(pass.version, v);
