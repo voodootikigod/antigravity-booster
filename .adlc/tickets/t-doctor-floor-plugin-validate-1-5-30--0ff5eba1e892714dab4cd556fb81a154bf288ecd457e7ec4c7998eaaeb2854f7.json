@@ -1,5 +1,6 @@
 {
   "body": "Raise the agy version floor and add agy 1.5.28–1.5.30 doctor and fixture parity:\n1. In `lib/doctor.mjs`: raise `MIN_AGY_VERSION` and `RECOMMENDED_AGY_VERSION` to `'1.5.30'` and update `checkAgyBinary()` fix copy to explain the `1.5.27`/`1.5.28`/`1.5.30` PreToolUse, ACP permissions, and quota fixes.\n2. In `lib/ndjson-worker.mjs`: update default `agyVersion = '1.5.30'`.\n3. In `lib/doctor-settings.mjs`: validate `parsed.usageIndicators` in `settings.json` when present (accept `'off'`, `false`, or an array of unique strings drawn from `'context' | 'quota' | 'reset'`; warn otherwise).\n4. In `test/fixtures/fake-agy`: bump default `FAKE_AGY_VERSION` to `'1.5.30'`; support `agy login --status` (exit 0 unless `FAKE_AGY_AUTH=logged-out`) and `agy logout`, listing both in `--help`; extend `plugin validate --json` to emit a warning finding if any component, hook script, or file under the staged plugin sits inside a dot-prefixed directory/file (other than `.` / `..`) or `__pycache__`.\n5. Update `test/plugin-layout.test.mjs`, `test/doctor.test.mjs`, `test/doctor-settings.test.mjs`, `test/ndjson-worker.test.mjs`, `test/orchestrator-routing.test.mjs`, `test/modernize-skill.test.mjs`, `evals/v13-enhancements-bench.mjs`, and `evals/runner.mjs` for `1.5.30`.",
+  "completed": true,
   "edges": [
     {
       "to": "t-docs-bundles-1-5-30"
