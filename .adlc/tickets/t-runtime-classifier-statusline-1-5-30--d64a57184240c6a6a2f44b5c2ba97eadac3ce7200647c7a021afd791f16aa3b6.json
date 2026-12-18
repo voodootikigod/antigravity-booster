@@ -1,0 +1,26 @@
+{
+  "body": "Adapt runtime classification, quota envelope parsing, and CLI statusLine rendering for agy 1.5.28–1.5.30:\n1. In `lib/agy.mjs`: extend `RATE_LIMIT_MSG_RE` to match `NON_RETRYABLE_QUOTA_EXCEEDED` (and `quota[ _-]exceeded`) and update `detectRateLimit()` to return `true` when `lastAgyErr.status === 'NON_RETRYABLE_QUOTA_EXCEEDED'`. Add `'GIT_SSH_COMMAND'`, `'GIT_EXTERNAL_DIFF'`, and `'LESSOPEN'` to `DANGEROUS_RUNTIME_ENV_VARS`.\n2. In `lib/pools.mjs`: in `poolsFromAgyEnvelope()`, when `matches[0].remaining_fraction === undefined || matches[0].remaining_fraction === null`, throw `quotaParseFailure(..., 'quota_unavailable')` instead of `invalid_quota_percentage` so omitted upstream quota metrics (`agy >= 1.5.28`) fail closed with an explicit unavailable diagnostic.\n3. In `lib/cli-statusline.mjs`: inspect `validPayload?.tool_confirmation_pending === true` and `Array.isArray(validPayload?.subagents) && validPayload.subagents.some((s) => s?.status === 'waiting')`; when active, append an attention segment (`\\x1b[93m\\x1b[1m⏳ASK\\x1b[0m`) in `renderCliStatusLine()` and prefix/mark `renderCliWindowTitle()` with `⏳ ` (leaving existing output unchanged when false or absent).\n4. Add targeted unit tests in `test/agy-1-5-9-print.test.mjs`, `test/pools.test.mjs`, and `test/cli-statusline.test.mjs` covering all new branches.",
+  "edges": [
+    {
+      "to": "t-docs-bundles-1-5-30"
+    }
+  ],
+  "id": "t-runtime-classifier-statusline-1-5-30",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "lib/agy.mjs",
+    "lib/pools.mjs",
+    "lib/cli-statusline.mjs",
+    "test/agy-1-5-9-print.test.mjs",
+    "test/pools.test.mjs",
+    "test/cli-statusline.test.mjs"
+  ],
+  "title": "Classify NON_RETRYABLE_QUOTA_EXCEEDED, harden env denylist, handle omitted remaining_fraction, and surface tool_confirmation_pending in statusLine"
+}
