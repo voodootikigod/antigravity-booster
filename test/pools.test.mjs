@@ -2263,7 +2263,7 @@ console.log(JSON.stringify({
   }
 });
 
-test('probeQuota spawns binary once with exact argv [usage, --json] in ephemeral .agb_home and rejects fail-closed on all error modes', async () => {
+test('probeQuota spawns binary once with exact argv [usage, --output-format, json] in ephemeral .agb_home and rejects fail-closed on all error modes', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'agb-quota-usage-modes-'));
   const logFile = join(workDir, 'invocations.jsonl');
   const stubBin = join(workDir, 'usage-stub.mjs');
@@ -2299,7 +2299,7 @@ if (mode === 'oversized') {
 
     const calls = readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(calls.length, 1, 'probeQuota must spawn binary once without --version preflight');
-    assert.deepEqual(calls[0].argv, ['usage', '--json']);
+    assert.deepEqual(calls[0].argv, ['usage', '--output-format', 'json']);
     assert.match(calls[0].home, /agb-ro-[^/\\]+[/\\]\.agb_home$/);
 
     await assert.rejects(
