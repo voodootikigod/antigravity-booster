@@ -8983,6 +8983,18 @@ function validateSettingsFile(resolvedHome) {
       }
     }
   }
+  if (parsed.usageIndicators !== void 0 && parsed.usageIndicators !== "off" && parsed.usageIndicators !== false) {
+    const VALID_USAGE_INDICATORS = /* @__PURE__ */ new Set(["context", "quota", "reset"]);
+    if (!Array.isArray(parsed.usageIndicators) || parsed.usageIndicators.some((item) => !VALID_USAGE_INDICATORS.has(item))) {
+      return {
+        absent: false,
+        warn: {
+          detail: 'usageIndicators must be "off", false, or an array of "context", "quota", "reset"',
+          fix: 'Set usageIndicators to "off" or a subset of ["context", "quota", "reset"] in ~/.gemini/antigravity-cli/settings.json.'
+        }
+      };
+    }
+  }
   return { absent: false, warn: null };
 }
 function checkCliSettings({ home, repo = null, env = process.env } = {}) {
@@ -9848,7 +9860,7 @@ async function checkAgyBinary({ env = process.env, home = env.HOME || homedir6()
         level: "fail",
         version: versionStr,
         detail: `${rawOut} (required >= v${MIN_AGY_VERSION})`,
-        fix: "Upgrade agy to >= 1.5.25 (run `agy update`) for Antigravity Booster 2.0 native guardrails, agy usage quota probing, ACP stream/autoReview parity, and 5-hour usage limit classification."
+        fix: "Upgrade agy to >= 1.5.30 (run `agy update`) for Antigravity Booster 2.0 native guardrails, PreToolUse {} PASS & non-resource enforcement, ACP settings.json permissions, agy login/usage, and quota classification."
       };
     }
     let v = rawOut;
@@ -11643,7 +11655,7 @@ var init_doctor2 = __esm({
     init_decision_engine();
     execFileAsync2 = promisify2(execFile3);
     MIN_NODE_VERSION = "22.19.0";
-    MIN_AGY_VERSION = "1.5.25";
+    MIN_AGY_VERSION = "1.5.30";
     PLUGIN_FIX = {
       "not-installed": "Run `agb bootstrap` to install the bundled plugin.",
       "corrupt-manifest": "Run `agb bootstrap --force-reinstall`.",
@@ -12471,6 +12483,9 @@ function poolsFromAgyEnvelope(data) {
         throw quotaParseFailure(`Quota group ${name} must have exactly one '${window}' bucket, found ${matches.length}`);
       }
       const fraction = matches[0].remaining_fraction;
+      if (fraction === void 0) {
+        throw quotaParseFailure(`Quota info unavailable in ${name}.${window}: remaining_fraction omitted`, "quota_unavailable");
+      }
       if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) {
         throw quotaParseFailure(`Invalid remaining_fraction in ${name}.${window}: ${fraction}`, "invalid_quota_percentage");
       }
@@ -14694,7 +14709,7 @@ function classifyAgyOutcome({
   );
   const detectRateLimit = () => {
     if (lastAgyErr && (lastAgyErr.code !== void 0 || lastAgyErr.httpStatus !== void 0 || lastAgyErr.status !== void 0)) {
-      return lastAgyErr.code === 429 || lastAgyErr.httpStatus === 429 || lastAgyErr.status === "RESOURCE_EXHAUSTED";
+      return lastAgyErr.code === 429 || lastAgyErr.httpStatus === 429 || lastAgyErr.status === "RESOURCE_EXHAUSTED" || lastAgyErr.status === "NON_RETRYABLE_QUOTA_EXCEEDED";
     }
     const text = terminalResult?.error ?? envelope?.error ?? (code !== 0 ? errLines.join("\n") : "");
     return RATE_LIMIT_MSG_RE.test(String(text ?? ""));
@@ -17077,6 +17092,9 @@ var init_agy = __esm({
       "PERL5OPT",
       "PYTHONPATH",
       "RUBYOPT",
+      "GIT_SSH_COMMAND",
+      "GIT_EXTERNAL_DIFF",
+      "LESSOPEN",
       "XDG_RUNTIME_DIR",
       "DBUS_SESSION_BUS_ADDRESS"
     ];
@@ -17104,7 +17122,7 @@ var init_agy = __esm({
     AGY_ERROR_LINE_RE = /^AGY_ERROR:\s*(\{[^\r\n]*\})$/;
     MODEL_UNAVAILABLE_MSG_RE = /^unknown model\b|model\s+['"]?[a-z0-9._-]+['"]?\s+not (?:found|available)|\b[a-z0-9._-]+\s+(?:isn't|is\s+not)\s+available\s+for\s+remote\s+conversations\b/i;
     CONVERSATION_NOT_FOUND_MSG_RE = /(?:^|\berror:\s*)conversation\s+['"]?[a-z0-9._-]+['"]?\s+not found\b/i;
-    RATE_LIMIT_MSG_RE = /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit(?:ed)?|quota exceeded|\busage limit reached\b|prepaid AI credits are empty/i;
+    RATE_LIMIT_MSG_RE = /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit(?:ed)?|quota[ _-]exceeded|\busage limit reached\b|prepaid AI credits are empty/i;
     WRITABLE_GEMINI_RUNTIME_DIRS = /* @__PURE__ */ new Set(["antigravity-cli", "antigravity", "config", "jetski", "tmp", "logs", "locks"]);
     WRITABLE_ANTIGRAVITY_CLI_ENTRIES = /* @__PURE__ */ new Set([
       "bin",
@@ -33088,6 +33106,10 @@ function formatQuotaGauge(label, pct) {
   const color = pct >= 50 ? "\x1B[32m" : pct >= 25 ? "\x1B[33m" : "\x1B[31m";
   return `${color}${label}:${pct}%\x1B[0m`;
 }
+function hasPendingApproval(payload) {
+  if (payload?.tool_confirmation_pending === true) return true;
+  return Array.isArray(payload?.subagents) && payload.subagents.some((s) => s?.status === "waiting");
+}
 function renderCliStatusLine(payload, { home, cwd, now = Date.now() } = {}) {
   const validPayload = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
   const resolvedHome = resolveHomeDir(home);
@@ -33121,6 +33143,9 @@ function renderCliStatusLine(payload, { home, cwd, now = Date.now() } = {}) {
     const runwayWarn = activeRun.runwayWarning ? "\x1B[93m\x1B[1m !RUNWAY\x1B[0m" : "";
     segments.push(`\u26A1${activeRun.merged}/${activeRun.total}${runwayWarn}`);
   }
+  if (hasPendingApproval(validPayload)) {
+    segments.push("\x1B[93m\x1B[1m\u23F3ASK\x1B[0m");
+  }
   const line = segments.join(" | ");
   return line.endsWith("\x1B[0m") ? line : `${line}\x1B[0m`;
 }
@@ -33134,7 +33159,8 @@ function renderCliWindowTitle(payload, { home, cwd } = {}) {
   const { activeIds } = readActiveTicketsAndRails(adlcRoot);
   const activeTicketOrIdle = stripControlAndAnsi(formatTicketSegment(activeIds)).trim() || "idle";
   const activeRun = readActiveBoosterRun(adlcRoot);
-  const rawTitle = activeRun ? `AGB \xB7 ${repoName} \xB7 ${activeTicketOrIdle} \xB7 \u26A1${activeRun.merged}/${activeRun.total}` : `AGB \xB7 ${repoName} \xB7 ${activeTicketOrIdle}`;
+  const askPrefix = hasPendingApproval(validPayload) ? "\u23F3 " : "";
+  const rawTitle = activeRun ? `${askPrefix}AGB \xB7 ${repoName} \xB7 ${activeTicketOrIdle} \xB7 \u26A1${activeRun.merged}/${activeRun.total}` : `${askPrefix}AGB \xB7 ${repoName} \xB7 ${activeTicketOrIdle}`;
   return stripControlAndAnsi(rawTitle);
 }
 function hasSymlinkInChain(paths2) {
