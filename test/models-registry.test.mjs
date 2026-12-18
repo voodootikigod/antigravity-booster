@@ -105,6 +105,10 @@ describe('models-registry: single source of truth', () => {
     for (const [role, value] of Object.entries(ROLE_MODELS)) {
       assert.deepEqual(modelFor(role), value);
     }
+    assert.equal(modelFor('coldstart'), 'gemini-helium-low');
+    assert.equal(modelFor('parallaxReader'), 'gemini-helium-medium');
+    assert.equal(modelFor('probeDefault'), 'Gemini Helium (Low)');
+    assert.deepEqual(modelFor('reviewFleetAlternates'), ['gemini-helium-high', 'gemini-4-neon-high']);
     assert.throws(() => modelFor('bogus'), /Unknown model role: bogus/);
   });
 
