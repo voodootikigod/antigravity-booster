@@ -20,7 +20,7 @@ import {
   tierCandidates,
 } from '../lib/models.mjs';
 
-// Snapshot of `agy models` post-November 30, 2026. Update together with lib/models.mjs;
+// Snapshot of `agy models` post-December 18, 2026 (Gemini Helium launch). Update together with lib/models.mjs;
 // `agb doctor` (t-doctor-catalog-drift) reports drift against the live CLI.
 const LIVE_CATALOG = [
   'gemini-4-neon-low',
@@ -30,6 +30,10 @@ const LIVE_CATALOG = [
   'gemini-4-carbon-low',
   'gemini-4-carbon-medium',
   'gemini-4-carbon-high',
+  'gemini-helium-low',
+  'gemini-helium-medium',
+  'gemini-helium-high',
+  'gemini-helium-xhigh',
   'gemini-4-hydrogen-low',
   'gemini-4-hydrogen-medium',
   'gemini-4-hydrogen-high',
@@ -53,14 +57,18 @@ const RETIRED_SLUGS = [
   'claude-sonnet-4-6', 'claude-opus-4-6-thinking',
 ];
 
-describe('models-live-catalog: MODELS matches post-Nov-30 Antigravity catalog', () => {
+describe('models-live-catalog: MODELS matches post-Dec-18 Antigravity catalog', () => {
   it('ALL_MODELS equals the live catalog exactly', () => {
     assert.deepEqual([...ALL_MODELS].sort(), [...LIVE_CATALOG].sort());
   });
 
-  it('buckets the live models into the right pools and families (Hydrogen in gemini-flash)', () => {
+  it('buckets the live models into the right pools and families (Helium & Hydrogen in gemini-flash)', () => {
     assert.equal(poolOf('gemini-4-carbon-high'), 'gemini-pro');
     assert.equal(familyOf('gemini-4-carbon-low'), 'gemini');
+    assert.equal(poolOf('gemini-helium-xhigh'), 'gemini-flash');
+    assert.equal(poolOf('gemini-helium-low'), 'gemini-flash');
+    assert.equal(poolOf('helium-preview'), 'gemini-flash');
+    assert.equal(familyOf('gemini-helium-medium'), 'gemini');
     assert.equal(poolOf('gemini-4-hydrogen-xhigh'), 'gemini-flash');
     assert.equal(poolOf('gemini-4-hydrogen-low'), 'gemini-flash');
     assert.equal(familyOf('gemini-4-hydrogen-medium'), 'gemini');
@@ -260,6 +268,10 @@ describe('models-live-catalog: retired slugs migrate to live ones and Enterprise
       'gemini-4-carbon-low': 'Gemini 4 Carbon (Low)',
       'gemini-4-carbon-medium': 'Gemini 4 Carbon (Medium)',
       'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+      'gemini-helium-low': 'Gemini Helium (Low)',
+      'gemini-helium-medium': 'Gemini Helium (Medium)',
+      'gemini-helium-high': 'Gemini Helium (High)',
+      'gemini-helium-xhigh': 'Gemini Helium (XHigh)',
       'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
       'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen (Medium)',
       'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen (High)',
@@ -320,8 +332,8 @@ describe('models-live-catalog: retired slugs migrate to live ones and Enterprise
       }
     }
     assert.deepEqual(counts, {
-      'cheap+gemini': 2, 'cheap+claude': 0, 'cheap+claude-gpt': 0, 'cheap+gpt-oss': 0,
-      'mid+gemini': 4, 'mid+claude': 1, 'mid+claude-gpt': 1, 'mid+gpt-oss': 0,
+      'cheap+gemini': 4, 'cheap+claude': 0, 'cheap+claude-gpt': 0, 'cheap+gpt-oss': 0,
+      'mid+gemini': 5, 'mid+claude': 1, 'mid+claude-gpt': 1, 'mid+gpt-oss': 0,
       'frontier+gemini': 4, 'frontier+claude': 2, 'frontier+claude-gpt': 2, 'frontier+gpt-oss': 0,
     });
   });

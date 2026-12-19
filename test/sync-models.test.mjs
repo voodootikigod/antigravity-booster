@@ -20,6 +20,8 @@ test('parseAgyModels and parseAgyModelsOutput parse cached agy models table clea
   assert.equal(parsed.length, ALL_MODELS.length);
   assert.ok(parsed.some((m) => m.slug === 'gemini-4-neon-high' && m.displayName === 'Gemini 4 Neon (High)'));
   assert.ok(parsed.some((m) => m.slug === 'gemini-4-neon-xhigh' && m.displayName === 'Gemini 4 Neon (XHigh)'));
+  assert.ok(parsed.some((m) => m.slug === 'gemini-helium-high' && m.displayName === 'Gemini Helium (High)'));
+  assert.ok(parsed.some((m) => m.slug === 'gemini-helium-xhigh' && m.displayName === 'Gemini Helium (XHigh)'));
   assert.ok(parsed.some((m) => m.slug === 'gemini-4-hydrogen-xhigh' && m.displayName === 'Gemini 4 Hydrogen (XHigh)'));
 });
 

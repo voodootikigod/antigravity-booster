@@ -15,7 +15,7 @@ agy --print <prompt> --print-timeout <timeout> --model <slug>
     [--project <name> --add-dir <cwd>] [--conversation <id>] [--sandbox]
 ```
 
-The arguments are built as an array and spawned without a shell, so nothing in a prompt is shell-interpreted; `--disable-slash-commands` is enabled by default in `lib/agy.mjs` to eliminate slash-command scanning overhead on automated workers. Display names such as `Gemini 4 Hydrogen (Low)` are mapped to agy model slugs first (and `--effort` is omitted for Orchestrator models, which use a fixed reasoning budget in the CLI). The agy binary is `AGB_AGY_BIN` if set, else `agy` on `PATH`.
+The arguments are built as an array and spawned without a shell, so nothing in a prompt is shell-interpreted; `--disable-slash-commands` is enabled by default in `lib/agy.mjs` to eliminate slash-command scanning overhead on automated workers. Display names such as `Gemini Helium (Low)` and `Gemini 4 Hydrogen (Low)` are mapped to agy model slugs first (and `--effort` is omitted for Orchestrator models, which use a fixed reasoning budget in the CLI). The agy binary is `AGB_AGY_BIN` if set, else `agy` on `PATH`.
 
 ```mermaid
 sequenceDiagram

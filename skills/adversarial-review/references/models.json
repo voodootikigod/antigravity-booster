@@ -2,6 +2,34 @@
   "schema_version": "1.0",
   "catalog": [
     {
+      "slug": "gemini-helium-low",
+      "display_name": "Gemini Helium (Low)",
+      "pool": "gemini-flash",
+      "family": "gemini",
+      "status": "MAPPED"
+    },
+    {
+      "slug": "gemini-helium-medium",
+      "display_name": "Gemini Helium (Medium)",
+      "pool": "gemini-flash",
+      "family": "gemini",
+      "status": "MAPPED"
+    },
+    {
+      "slug": "gemini-helium-high",
+      "display_name": "Gemini Helium (High)",
+      "pool": "gemini-flash",
+      "family": "gemini",
+      "status": "MAPPED"
+    },
+    {
+      "slug": "gemini-helium-xhigh",
+      "display_name": "Gemini Helium (XHigh)",
+      "pool": "gemini-flash",
+      "family": "gemini",
+      "status": "MAPPED"
+    },
+    {
       "slug": "gemini-4-hydrogen-low",
       "display_name": "Gemini 4 Hydrogen (Low)",
       "pool": "gemini-flash",
@@ -146,15 +174,15 @@
     },
     "simplicity": {
       "primary": "claude-sonnet-5-5-medium",
-      "fallback": "gemini-4-hydrogen-medium"
+      "fallback": "gemini-helium-medium"
     },
     "evidence_runner": {
-      "primary": "gemini-4-hydrogen-medium",
+      "primary": "gemini-helium-medium",
       "fallback": "claude-sonnet-5-5-medium"
     },
     "anti_slop": {
       "primary": "claude-sonnet-5-5-high",
-      "fallback": "gemini-4-hydrogen-high"
+      "fallback": "gemini-helium-high"
     }
   },
   "plan_lenses": {
@@ -168,10 +196,10 @@
     },
     "simplicity": {
       "primary": "claude-sonnet-5-5-medium",
-      "fallback": "gemini-4-hydrogen-medium"
+      "fallback": "gemini-helium-medium"
     },
     "evidence_strategy": {
-      "primary": "gemini-4-hydrogen-medium",
+      "primary": "gemini-helium-medium",
       "fallback": "claude-sonnet-5-5-medium"
     },
     "dag_topology": {
@@ -184,16 +212,16 @@
     "fallback": "claude-opus-5-5-high"
   },
   "roles": {
-    "coldstart": "gemini-4-hydrogen-low",
+    "coldstart": "gemini-helium-low",
     "premortem": "gemini-4-neon-high",
-    "parallaxReader": "gemini-4-hydrogen-medium",
+    "parallaxReader": "gemini-helium-medium",
     "parallaxJudge": "gemini-4-neon-high",
     "brainConvert": "gemini-4-neon-high",
     "brainRepair": "gemini-4-neon-high",
     "arbiter": "gemini-4-neon-high",
-    "probeDefault": "Gemini 4 Hydrogen (Low)",
+    "probeDefault": "Gemini Helium (Low)",
     "reviewFleetAlternates": [
-      "gemini-4-hydrogen-high",
+      "gemini-helium-high",
       "gemini-4-neon-high"
     ]
   }
