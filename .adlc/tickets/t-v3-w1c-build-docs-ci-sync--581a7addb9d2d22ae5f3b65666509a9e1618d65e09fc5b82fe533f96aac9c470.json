@@ -15,7 +15,8 @@
     "website/**",
     "dist/**",
     "vendor/adlc/dist/**",
-    "test/**"
+    "test/**",
+    "docs/benchmarks/**"
   ],
   "title": "Sync scripts, website IA/reference docs, and compiled bundles"
 }
