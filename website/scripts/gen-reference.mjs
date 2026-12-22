@@ -222,6 +222,7 @@ function genCli(repo) {
 export function scanEnvTokens(repo) {
   const found = new Map(); // name -> "file:line" of first occurrence
   for (const dir of ENV_SCAN_DIRS) {
+    if (dir === 'sidecars' && !existsSync(path.join(repo, dir))) continue;
     const files = listFiles(
       path.join(repo, dir),
       (r) =>
@@ -360,6 +361,7 @@ function genLayout(repo) {
     ['dist', 2],
     ['vendor', 2],
   ]) {
+    if (dir === 'sidecars' && !existsSync(path.join(repo, dir))) continue;
     listings.push(...dirListing(repo, dir, depth));
   }
   return {
@@ -459,7 +461,9 @@ export function parseExports(src) {
 function genModules(repo) {
   const files = [];
   const add = (dir, filter) => {
-    for (const f of listFiles(path.join(repo, dir), filter)) files.push(`${dir}/${f}`);
+    const abs = path.join(repo, dir);
+    if (dir === 'sidecars' && !existsSync(abs)) return;
+    for (const f of listFiles(abs, filter)) files.push(`${dir}/${f}`);
   };
   add('lib', (r) => /^[^/]+\.mjs$/.test(r));
   add('hooks', (r) => r.endsWith('.mjs'));

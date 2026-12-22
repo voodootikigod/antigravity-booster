@@ -103,7 +103,7 @@ agb preflight plan.json    # scope overlap + per-ticket coldstart; refreshes quo
 agb run plan.json
 ```
 
-Before touching anything, `run` requires the repo to be on the plan's `base` branch and to have a clean tree ([base check](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L1342-L1349), [clean-tree guard](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L1383-L1393)). It then takes the run lock and writes `.booster/run.json` for [status](/docs/reference/cli/status) and the [sidecar dashboard](/docs/guides/sidecar-dashboard).
+Before touching anything, `run` requires the repo to be on the plan's `base` branch and to have a clean tree ([base check](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L1342-L1349), [clean-tree guard](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L1383-L1393)). It then takes the run lock and writes `.booster/run.json` for [status](/docs/reference/cli/status) (and live progress is surfaced via `agy agentview` or `/swarm`).
 
 </Step>
 </Steps>

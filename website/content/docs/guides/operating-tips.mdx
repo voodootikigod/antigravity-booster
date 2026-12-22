@@ -27,7 +27,7 @@ A ticket can end up blocked two ways.
 
 **A predecessor failed.** Tickets downstream of a failed ticket never start; they are recorded in the report's `failed` map as `blocked by failed predecessor` and shown with phase `blocked` ([predecessor block](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/scheduler.mjs#L2382-L2389)).
 
-To recover: fix the failing ticket's body or scope, remove tickets that already merged from `plan.json` (and the edges pointing from them), and run again. Watch progress with `agb status --watch` or the [sidecar dashboard](/docs/guides/sidecar-dashboard).
+To recover: fix the failing ticket's body or scope, remove tickets that already merged from `plan.json` (and the edges pointing from them), and run again. Watch progress with `agy agentview`, the `/swarm` board, or [`agb status`](/docs/reference/cli/status).
 
 ## Pool drain
 

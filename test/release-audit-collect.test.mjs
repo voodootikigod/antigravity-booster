@@ -81,9 +81,9 @@ function tmpRoot(t, prefix = 'agb-release-audit-') {
 
 // ─── the declared surfaces ───────────────────────────────────────────────────
 
-test('UNITS declares nine surfaces with unique ids', () => {
-  assert.equal(UNITS.length, 9);
-  assert.equal(new Set(UNITS.map((u) => u.id)).size, 9);
+test('UNITS declares eight surfaces with unique ids', () => {
+  assert.equal(UNITS.length, 8);
+  assert.equal(new Set(UNITS.map((u) => u.id)).size, 8);
   for (const u of UNITS) assert.match(u.id, /^surface:[a-z-]+$/);
 });
 
@@ -201,7 +201,7 @@ test('inventory reports each file size, so a unit prompt can state its real weig
 
 test('discoverUnits attaches a real inventory to every surface in this repo', () => {
   const units = discoverUnits();
-  assert.equal(units.length, 9);
+  assert.equal(units.length, 8);
   for (const u of units) {
     assert.ok(u.fileCount > 0, `${u.id} has no files`);
     assert.deepEqual(u.missingPaths, [], `${u.id} names missing paths`);
@@ -285,7 +285,7 @@ test('routeIssue tier 2: a linked ticket scope routes when it lands in one surfa
 });
 
 test('routeIssue refuses a ticket scope that spans two surfaces', () => {
-  const tickets = new Map([[8, [{ id: 'T8', scope: ['hooks/**', 'sidecars/**'] }]]]);
+  const tickets = new Map([[8, [{ id: 'T8', scope: ['hooks/**', 'mcp/**'] }]]]);
   const r = routeIssue({ number: 8, title: 'x', body: '' }, UNITS, tickets);
   assert.equal(r.unit, null);
   assert.equal(r.via, 'ambiguous-ticket-scope');
@@ -744,7 +744,7 @@ test('collectMain emits the full document for the real tree with every subproces
   const code = await collectMain(['--skip-build'], deps);
   assert.equal(code, 0);
   const doc = JSON.parse(lines.join(''));
-  assert.equal(doc.unitCount, 9);
+  assert.equal(doc.unitCount, 8);
   assert.deepEqual(doc.units.map((u) => u.id), UNITS.map((u) => u.id));
   assert.equal(doc.since, 'v1.1.0');
   assert.match(doc.version, /^\d+\.\d+\.0$/);

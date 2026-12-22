@@ -2,7 +2,6 @@
 
 | Name | Default | Description | Bundled |
 | --- | --- | --- | --- |
-| AGB_ACP_POOL | 1 | Set to 0 to disable the persistent warm agy acp JSON-RPC daemon pool in lib/acp-pool.mjs and force per-invocation agy --print fallback. | honoured |
 | AGB_AGY_BIN | agy | Path or name of the agy executable used for builds, quota telemetry, doctor checks and bootstrap. | honoured |
 | AGB_ALLOW_DIRTY | unset | Set to 1 to let agb run start against a repository with uncommitted changes (otherwise the run refuses to start). | honoured |
 | AGB_ALLOW_REPO_KEV_URL | unset | Set to 1 to permit a non-loopback accelerators.decision.baseUrl from repository .adlc/config.json for the kev provider (host API keys are still never attached to repo-configured URLs). | honoured |
@@ -15,13 +14,11 @@
 | AGB_DEFAULT_EFFORT | unset | Optional Strike-0 effort level override (low, medium, high, xhigh, max) passed as --effort to agy when ticket.effort is unset. | honoured |
 | AGB_EVENT_PROGRESS_TIMEOUT | 5m | No-progress watchdog: an agy stream that emits no events for this long is terminated. | honoured |
 | AGB_GATE_TIMEOUT_MS | 1800000 | Per-gate execution timeout in milliseconds for deterministic build/test gates in lib/scheduler.mjs. | honoured |
-| AGB_HUD | auto on TTY | Set to 0 to disable the inline ANSI status bar during agb run, or 1 to force-enable it. | honoured |
 | AGB_KEV_API_KEY | unset | Optional Bearer API key for the kev System-1 Decision Engine provider (falls back to OPENROUTER_API_KEY if unset). Scrubbed from error output. | honoured |
 | AGB_KEV_BASE_URL | unset | Base HTTPS (or loopback HTTP) endpoint URL for a local or self-hosted Kev / OpenRouter-compatible System-1 Decision Engine provider. | honoured |
 | AGB_KILL_GRACE_MS | 15000 | Milliseconds to wait between SIGTERM and SIGKILL when stopping an agy process tree. | honoured |
 | AGB_MODEL_STATS_FILE | &lt;plugin_data&gt;/model_stats.jsonl | Unbundled override path for the BanditModelRouter empirical model outcome ledger recorded by agb run and read by agb plan; ignored in bundled plugin builds. | ignored |
 | AGB_PROVIDER | unset | Only the value jetski is meaningful: bootstrap then installs plugins through the jetski runner. | honoured |
-| AGB_REMOTE_SDK_BIN | unset | Optional executable wrapper for agb run --driver remote-sdk overriding the default python3 google-antigravity SDK bridge in lib/remote-sdk-worker.mjs. | honoured |
 | AGB_RESCUE_TICKET | set by agb rescue | Set by agb rescue on interactive agy -i sessions to protect .booster IPC tokens and rescue locks via PreToolUse while preserving interactive operator prompts. | honoured |
 | AGB_ROUTER_STATIC | unset | Set to 1 to bypass empirical BanditModelRouter candidate re-ranking and preserve static TIER_CANDIDATES order. | honoured |
 | AGB_SESSION_ID | unset | Fallback session id used to locate the active brain when ANTIGRAVITY_CONVERSATION_ID is unset; forwarded to builder agy processes. | honoured |
@@ -33,7 +30,6 @@
 | AGB_WORKER_TICKET | set by agb | Set by agb on builder agy processes to the ticket id; the PreToolUse guard scopes writes to that ticket and never prompts. | honoured |
 | AGY_BIN | agy | Override path for the agy CLI executable used by scripts/stage-marketplace-plugin.mjs when validating staged plugin bundles. | honoured |
 | ANTIGRAVITY_CONVERSATION_ID | set by Antigravity | Current Antigravity conversation id. Used to locate the active brain and artifact directory, and forwarded to builder agy processes. | honoured |
-| ANTIGRAVITY_REMOTE_CONTROL | unset | Set to 1 by agb remote-control (or Antigravity Web Remote Control) to render compact vertical mobile status and P6 sign-off cards instead of wide ASCII tables. | honoured |
 | ANTIGRAVITY_RESOLVING_ENVIRONMENT | set by Antigravity SSH | Set to 1 by Antigravity Desktop when probing a remote host's login shell over SSH; causes agb bootstrap to return immediately without running plugin installation. | honoured |
 | ANTIGRAVITY_WORKSPACE | set by agb on builders | Set by agb on builder agy processes (alongside AGY_WORKSPACE and PWD) to the isolated ticket worktree path so headless companion hooks always resolve the worktree root. | honoured |
 | GEMINI_API_KEY | unset | API key for the Google Gemini Decisions API System-1 provider (gemini-decision-1 at v1beta/decisions, zero output tokens). Auto-detected and prioritized by default unless AGB_DECISION_ENGINE=0 or another provider is explicitly configured. Treated as a secret and scrubbed from error output. | honoured |
@@ -56,9 +52,6 @@
 | Name | Default | Description | Bundled |
 | --- | --- | --- | --- |
 | AGB_ALLOW_CODEGRAPH_MCP | unset | Set to 1 to allow CodeGraph MCP queries (codegraph_explore) in headless or read-only agb worker sessions (still restricted to paths inside the declared workspace and outside boosterDataRoots). | honoured |
-| AGB_BROWSER_CHECK_CMD | unset | Optional shell command executed by lib/browser-gate.mjs during P5 verification to inspect rendered routes, capture console/server errors, and emit JSON screenshot telemetry. | honoured |
-| AGB_BROWSER_ROUTES | set by agb on browserGate checkCmd | Exported by lib/browser-gate.mjs as a JSON array of normalized route paths when running a browserGate checkCmd. | honoured |
-| AGB_BROWSER_URL | set by agb on browserGate checkCmd | Exported by lib/browser-gate.mjs to the loopback preview URL when running a browserGate checkCmd. | honoured |
 | AGB_CANDIDATE_ROOT | set by agb on holdout runners | Exported by lib/holdout.mjs to the isolated candidate worktree path during P5 holdout verification so out-of-tree holdout scenarios can dynamically import candidate modules. | honoured |
 | AGB_HOOK_DISABLE | unset | Any non-empty value bypasses the PreToolUse rails guard. Each bypass is logged to hooks.log and agb doctor warns about it. | honoured |
 | AGB_LIFECYCLE_HOOKS | 1 | Set to 0 to bypass the advisory in-session lifecycle hooks (PostToolUse, PreInvocation, PostInvocation, Stop) in hooks/lifecycle.mjs. | honoured |
@@ -68,7 +61,6 @@
 | AGB_SANDBOX_PROBE_CMD | unset | Doctor sandbox-probe command override. Restricted to test execution; otherwise the check fails. | honoured |
 | AGB_SANDBOX_PROBE_HELPER | unset | Helper script passed to the doctor sandbox probe. Honoured only during test execution. | honoured |
 | AGB_STRICT_GATES | on in plan; off in run unless the repo has package.json | Plan compilation uses strict gates unless set to 0. At run time, 1 forces gate commands to match the npm pattern even without a package.json. | honoured |
-| AGB_TICKET_ID | set by agb on browserGate checkCmd | Exported by lib/browser-gate.mjs to the candidate ticket ID when running a browserGate checkCmd. | honoured |
 | AGB_WORKTREE_ROOT | unset | Absolute worktree directory path enforced by PreToolUse (hooks/policy/evaluate.mjs) for Workspace='inherit' cloud/Remote Agent builders; denies file mutations, redirects, destructive shell commands, and run_command Cwd outside the assigned worktree. | honoured |
 
 **Pools and quota**
@@ -90,13 +82,6 @@
 | AGB_QUOTA_STATE | derived | Explicit shared quota state file path; the v2 and lock paths are derived from it when not set. | honoured |
 | AGB_QUOTA_TIMEOUT_MS | unset (wait for reset) | Maximum milliseconds a ticket waits for a quota reset before failing. | honoured |
 
-**Sidecar**
-
-| Name | Default | Description | Bundled |
-| --- | --- | --- | --- |
-| AGB_SIDECAR_PORT | 3333 | Default port for agb sidecar; --port overrides it. | honoured |
-| ANTIGRAVITY_SIDECAR_WEB_PORT | unset (launcher port 3333) | Selects unauthenticated Jetski mode (token = null) and sets the listen port in sidecars/jetski-launcher.mjs only. sidecars/server.mjs and agb sidecar always enforce explicit tokens regardless of this variable. Security: In sidecars/jetski-launcher.mjs, disables token auth (passes token = null to serveSidecar) for Jetski mode; sidecars/server.mjs and agb sidecar always enforce explicit tokens. | honoured |
-
 **Paths**
 
 | Name | Default | Description | Bundled |
@@ -110,7 +95,7 @@
 | AGB_GRAPH_COUPLING_FILE | .adlc/graph-coupling.json | Path to an optional static import-graph coupling JSON file consulted by applyMergeForecast and scanStaticImportCoupling. | honoured |
 | AGB_HOLDOUT_DIR | &lt;plugin_data&gt;/holdouts | Unbundled override directory for sealed Dark-Factory holdout scenarios staged and executed during P5 verification; ignored in bundled plugin builds. | ignored |
 | AGB_HOME_DIR | the OS home directory | Home directory override for agb's per-user state. Ignored in bundled plugin builds (IS_BUNDLED === true). | ignored |
-| AGB_STATUSLINE_QUOTA_FILE | &lt;pools_dir&gt;/agb_statusline_quota.json | Unbundled override path for the lock-free statusline quota cache written by lib/cli-statusline.mjs and read by PoolSet.refreshQuota; ignored in bundled plugin builds. | ignored |
+| AGB_STATUSLINE_QUOTA_FILE | &lt;pools_dir&gt;/agb_statusline_quota.json | Unbundled override path for the lock-free quota cache read by PoolSet.refreshQuota; ignored in bundled plugin builds. | ignored |
 
 **ADLC toolkit**
 

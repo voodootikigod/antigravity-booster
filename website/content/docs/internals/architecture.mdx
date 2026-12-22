@@ -15,7 +15,6 @@ flowchart TD
         CLI["bin/agb.mjs<br/>CLI dispatcher"]
         MCP["mcp/server.mjs<br/>MCP server"]
         HOOK["hooks/pre-tool-use.mjs<br/>PreToolUse policy guard"]
-        SIDE["sidecars/<br/>run dashboard"]
     end
 
     subgraph Plan["Plan compiler"]
@@ -88,15 +87,13 @@ flowchart TD
     BRAIN --> AGY
     SCHED --> AGY
     AGY --> AGYCLI
-    STATUS -.->|.booster/run.json| SIDE
 ```
 
 ### Entry points
 
 - **`bin/agb.mjs`** parses arguments against a static `COMMANDS` table and dispatches to the library ([bin/agb.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L16)). Every subcommand is documented in the [CLI reference](/docs/reference/cli).
-- **`mcp/server.mjs`** is a stdio JSON-RPC server. It imports no `lib/` code; each tool call spawns the agb CLI, resolving `dist/agb.mjs` next to itself when bundled and `bin/agb.mjs` in a source checkout ([mcp/server.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/mcp/server.mjs#L13-L19)). See [MCP tools](/docs/reference/mcp-tools).
-- **`hooks/pre-tool-use.mjs`** is the in-session guard agy calls before every tool use. It depends only on `hooks/policy/*` and `lib/active-rails.mjs`. See [Policy guard](/docs/internals/policy-guard).
-- **`sidecars/`** is the optional local dashboard. It imports no `lib/` code and reads run state from disk. See [Sidecar dashboard](/docs/guides/sidecar-dashboard).
+- **`mcp/server.mjs`** is a thin zero-`lib/`-import stdio JSON-RPC CLI spawner for the 11 active workflow tools; each tool call spawns the agb CLI, resolving `dist/agb.mjs` next to itself when bundled and `bin/agb.mjs` in a source checkout ([mcp/server.mjs](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/mcp/server.mjs#L13-L19)). See [MCP tools](/docs/reference/mcp-tools).
+- **`hooks/pre-tool-use.mjs`** is the in-session guard agy calls before every tool use. It depends only on `hooks/policy/*` and `lib/active-rails.mjs`. See [Policy guard](/docs/internals/policy-guard). The optional `sidecars/` local web dashboard was removed in v3.0.0 in favor of `agy agentview` and `/swarm` board (see [Removed and deprecated](/docs/reference/cli/removed)).
 
 ### Plan compiler
 

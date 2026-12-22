@@ -70,11 +70,10 @@ export const UNITS = Object.freeze([
   {
     id: 'surface:cli',
     kind: 'cli',
-    label: 'CLI entry, slash commands, status, TUI/HUD, mux, remote-control, and acp-pool',
+    label: 'CLI entry, slash commands, status, sweep, and accept',
     paths: ['bin/agb.mjs', 'dist/agb.mjs', 'lib/status.mjs', 'lib/sweep.mjs', 'lib/semver.mjs', 'lib/agy.mjs',
-      'lib/role-settings.mjs', 'lib/charters.mjs', 'lib/brain.mjs', 'lib/plugin-paths.mjs', 'lib/cli-statusline.mjs', 'lib/hud.mjs',
-      'lib/tui.mjs', 'lib/mux.mjs', 'lib/overview-pane.mjs', 'lib/accept-tui.mjs', 'lib/accept.mjs', 'lib/acp-pool.mjs', 'lib/remote-control.mjs',
-      'lib/terminal-osc.mjs', 'lib/models.mjs', 'lib/json.mjs', 'commands', 'agents', 'templates', 'docs/calibration'],
+      'lib/role-settings.mjs', 'lib/charters.mjs', 'lib/brain.mjs', 'lib/plugin-paths.mjs',
+      'lib/accept.mjs', 'lib/models.mjs', 'lib/json.mjs', 'commands', 'agents', 'templates', 'docs/calibration'],
     rails: [],
   },
   {
@@ -83,16 +82,16 @@ export const UNITS = Object.freeze([
     label: 'Run scheduler: lock, pools, worktrees, run integrity, sandbox gates, bandit router, holdouts, twins, distill',
     paths: ['lib/scheduler.mjs', 'lib/lock.mjs', 'lib/pools.mjs', 'lib/worktrees.mjs', 'lib/run-integrity.mjs',
       'lib/gates.mjs', 'lib/sandbox-probe-helper.mjs', 'lib/job-object-wrapper.ps1', 'lib/bandit-router.mjs',
-      'lib/context-slice.mjs', 'lib/control-ipc.mjs', 'lib/factory-ledger.mjs', 'lib/ndjson-worker.mjs',
-      'lib/rescue.mjs', 'lib/scheduler-verify.mjs', 'lib/stream-watchdog.mjs', 'lib/test-impact.mjs',
-      'lib/holdout.mjs', 'lib/twins.mjs', 'lib/distill.mjs', 'lib/remote-sdk-worker.mjs', 'lib/interactive-escalation.mjs'],
+      'lib/context-slice.mjs', 'lib/factory-ledger.mjs',
+      'lib/rescue.mjs', 'lib/scheduler-verify.mjs', 'lib/test-impact.mjs',
+      'lib/holdout.mjs', 'lib/twins.mjs', 'lib/distill.mjs'],
     rails: ['lib/lock.mjs', 'lib/gates.mjs'],
   },
   {
     id: 'surface:adlc-gates',
     kind: 'core',
-    label: 'ADLC integrations: adlc bridge, rails, plan, shape, review, preflight, prosecute, gate-ticket, handoff, browser-gate',
-    paths: ['lib/adlc-bridge.mjs', 'lib/adlc-tool.mjs', 'lib/active-rails.mjs', 'lib/browser-gate.mjs', 'lib/gate-ticket.mjs', 'lib/handoff.mjs', 'lib/prosecute.mjs', 'lib/review.mjs',
+    label: 'ADLC integrations: adlc bridge, rails, plan, shape, review, preflight, prosecute, gate-ticket, handoff',
+    paths: ['lib/adlc-bridge.mjs', 'lib/adlc-tool.mjs', 'lib/active-rails.mjs', 'lib/gate-ticket.mjs', 'lib/handoff.mjs', 'lib/prosecute.mjs', 'lib/review.mjs',
       'lib/plan.mjs', 'lib/plan-integrity.mjs', 'lib/preflight.mjs', 'lib/digest.mjs', 'lib/schemas.mjs',
       'lib/shape.mjs', 'lib/tdd-split.mjs', 'lib/workflow-emit.mjs', 'lib/decision-engine.mjs'],
     rails: [],
@@ -133,13 +132,6 @@ export const UNITS = Object.freeze([
     paths: ['skills', 'maintainer-skills'],
     rails: [],
   },
-  {
-    id: 'surface:sidecar',
-    kind: 'ui',
-    label: 'Dashboard sidecar server and UI',
-    paths: ['sidecars'],
-    rails: [],
-  },
 ]);
 
 /**
@@ -160,10 +152,8 @@ export const COMMAND_UNITS = Object.freeze({
   bootstrap: 'surface:install',
   migrate: 'surface:install',
   status: 'surface:cli',
-  'remote-control': 'surface:cli',
   sweep: 'surface:cli',
   probe: 'surface:cli',
-  sidecar: 'surface:sidecar',
 });
 
 /** Labels that force an issue onto the sweep agent no matter where it routed. */

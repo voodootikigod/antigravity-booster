@@ -1,11 +1,11 @@
 | Command | Arguments | Description |
 | --- | --- | --- |
-| agb accept | [repo] | inspect candidate hunks, external-caller blast radius, and gate evidence for ADLC P6 sign-off |
-| agb bootstrap | [--force] [--force-reinstall] | install adlc-antigravity, ~/.local/bin/agb shim, booster skills, and CLI statusLine/title settings (aliases: setup, install) |
+| agb accept | [repo] | emit candidate hunks, external-caller blast radius, and gate evidence for ADLC P6 sign-off |
+| agb bootstrap | [--force] [--force-reinstall] | install adlc-antigravity, ~/.local/bin/agb shim, and booster skills (aliases: setup, install) |
 | agb brains | — | list Antigravity plan artifacts (GUI + agy sessions) |
 | agb distill | [repo] | scan run/review findings for recurring patterns and stage or apply learned ADLC defenses |
 | agb doctor | [repo] | verify your environment and tools |
-| agb gate-ticket | &lt;ticket-id&gt; [repo] | execute deterministic zero-agy ADLC P5 verification (scope, rails-guard, sandboxed tests, learned checks, browserGate, hollow-test, gate-manifest) |
+| agb gate-ticket | &lt;ticket-id&gt; [repo] | execute deterministic zero-agy ADLC P5 verification (scope, rails-guard, sandboxed tests, learned checks, hollow-test, gate-manifest) |
 | agb handoff | &lt;ticket-id&gt; [repo] | run interactive single-ticket ADLC P5+P6 verification, cross-model prosecution, and handoff dossier |
 | agb holdout | &lt;list&#124;run&#124;clean&gt; [repo] | inspect metadata, execute sanitized P5 checks, or clean sealed Dark-Factory holdout scenarios |
 | agb import-brain | &lt;id&gt; &lt;repo&gt; | DEPRECATED: raw one-shot conversion (use agb plan) |
@@ -15,19 +15,19 @@
 | agb pool | drain [repo] | safely drain active leases and reset coordinator |
 | agb preflight | &lt;plan.json&gt; | plan-time gates: scope overlap + coldstart |
 | agb probe | [widths] [model] | measure pool concurrency/latency, print JSON lines; appends results to $AGB_CALIBRATION_DIR or ./docs/calibration/probes-&lt;day&gt;.md |
-| agb remote-control | [repo] | launch an agy --remote-control fleet supervisor session for antigravity.google.com mobile/web steering |
+| agb remote-control | — | Removed. Use agy --remote-control directly instead. |
 | agb rescue | &lt;ticket-id&gt; [repo] | launch an interactive clean-host agy rescue session for a failed ticket and verify/merge on exit |
 | agb review | [repo] [ref] | read-only lens fleet over a diff or plan spec (single-pass by default) |
 | agb run | &lt;plan.json&gt; | execute a ticket DAG (build → gate → prosecute → merge) |
 | agb shape | &lt;spec.md &#124; id&gt; [repo] | deterministically pre-analyze a structured spec or brain plan for DAG validity, scope overlaps, and import coupling before agb plan |
-| agb sidecar | [repo] | launch the HTTP server for the Antigravity Sidecar UI |
-| agb status | [repo] | render the live dashboard for a repo's current run |
-| agb statusline | [render&#124;title&#124;install&#124;uninstall] | render or configure the ambient agy CLI statusLine and terminal title HUD |
+| agb sidecar | — | Removed. Use agy agentview or /swarm board instead. |
+| agb status | [repo] | render a one-shot summary of a repo's current run |
+| agb statusline | — | Removed. Use native agy Usage Indicators in /config instead. |
 | agb sweep | &lt;sweep.json&gt; | same operation × many targets, then run |
 | agb sync-models | — | audit live agy models output against lib/models.mjs |
-| agb tui | — | Removed. Use agb sidecar or agb watch instead. |
+| agb tui | — | Removed. Use agy agentview or agb status instead. |
 | agb validate | &lt;plan&gt; | validate a plan file without running anything |
-| agb watch | [repo] | launch the interactive live terminal TUI dashboard |
+| agb watch | — | Removed. Use agy agentview or /swarm board instead. |
 | agb help &#124; --help &#124; -h [command] | — | print usage, or one command’s usage |
 | agb --version &#124; -v &#124; version | — | print the installed version |
 

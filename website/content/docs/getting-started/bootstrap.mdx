@@ -25,7 +25,7 @@ In order ([`bootstrap()` in lib/bootstrap.mjs](https://github.com/voodootikigod/
 If any step fails, bootstrap keeps going and exits with code `1` at the end ([L396](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/bootstrap.mjs#L396)).
 
 <Callout type="warn" title="The sidecar is not installed by bootstrap">
-  Bootstrap does **not** install or register the Sidecar dashboard plugin. It was removed from bootstrap for security reasons ([C32](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/bootstrap.mjs#L384)). The sidecar is opt-in: start it yourself with `agb sidecar <repo-path>`. See [Sidecar dashboard](/docs/guides/sidecar-dashboard).
+  Bootstrap does **not** install or register any dashboard sidecar plugin (removed in v3.0.0; see [C32](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/lib/bootstrap.mjs#L384) and [Removed and deprecated](/docs/reference/cli/removed)). Instead, bootstrap removes any legacy v2.0 `agb statusline` entries from `~/.gemini/antigravity-cli/settings.json` without touching custom commands. Use `agy agentview` or `/swarm` board for live monitoring.
 </Callout>
 
 ## Flags

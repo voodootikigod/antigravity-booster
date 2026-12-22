@@ -73,11 +73,11 @@ From another terminal:
 
 ```sh
 agb status /abs/repo             # one-shot snapshot of the current run
-agb status /abs/repo --watch     # refresh in place (--interval <ms>, default 200)
-agb watch /abs/repo              # interactive full-screen TUI dashboard ([q] quit, [r] refresh, [c] compact, [space] pause)
+agb status /abs/repo --compact   # compact phase-count summary
+agb status /abs/repo --json      # machine-readable JSON status
 ```
 
-For a browser/sidecar view, start the [sidecar dashboard](/docs/guides/sidecar-dashboard) with `agb sidecar /abs/repo`.
+For live monitoring, open `agy agentview` or the `/swarm` board, or run `agb status /abs/repo` for a one-shot snapshot.
 
 </Step>
 </Steps>
