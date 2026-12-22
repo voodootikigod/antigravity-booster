@@ -613,7 +613,11 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
           summary.avgStrike0YieldPct === 100 && summary.avgCacheHitPct === 45.7
         );
 
-        const ok = allPillarSubchecksPass([sameFamilyProsecutorDistinctVariant, runwayDetectsExhaustion, ledgerSplitEconomicsExact]);
+        const ok = allPillarSubchecksPass({
+          sameFamilyProsecutorDistinctVariant,
+          runwayDetectsExhaustion,
+          ledgerSplitEconomicsExact,
+        });
         return { ok, sameFamilyProsecutorDistinctVariant, runwayDetectsExhaustion, ledgerSplitEconomicsExact };
       }
     );
@@ -623,10 +627,13 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
 }
 
 /**
- * Returns true iff `checks` is a non-empty array whose entries are all truthy.
+ * Returns true iff `checks` is a non-null plain object with at least one entry
+ * and every entry value truthy.
  */
 export function allPillarSubchecksPass(checks) {
-  return Array.isArray(checks) && checks.length > 0 && checks.every(Boolean);
+  if (!checks || typeof checks !== 'object' || Array.isArray(checks)) return false;
+  const vals = Object.values(checks);
+  return vals.length > 0 && vals.every(Boolean);
 }
 
 /**

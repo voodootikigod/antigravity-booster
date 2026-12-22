@@ -6,7 +6,12 @@ const ROLE_MODELS_SAMPLE_MID = TIER_CANDIDATES.mid.find((m) => m.endsWith('-medi
 const ROLE_MODELS_SAMPLE_HIGH = escalateModelSlugInFamily(ROLE_MODELS_SAMPLE_MID);
 
 test('resolveDynamicEffort enforces precedence between warm Strike-1 resume and fresh-process xhigh escalation', () => {
-  // Strike 0: medium for mid, high for frontier
+  // Strike 0 (explicit and omitted default): medium for mid, high for frontier
+  assert.deepEqual(resolveDynamicEffort({ tier: 'mid' }), {
+    effort: 'medium',
+    escalated: false,
+    reuseWarmDaemon: false,
+  });
   assert.deepEqual(resolveDynamicEffort({ tier: 'mid' }, { strike: 0 }), {
     effort: 'medium',
     escalated: false,

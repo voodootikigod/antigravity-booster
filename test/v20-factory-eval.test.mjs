@@ -131,12 +131,13 @@ test('sharedUtf8PrefixPct computes exact rounded UTF-8 shared prefix percentages
   assert.equal(sharedUtf8PrefixPct(['ab']), 100);
 });
 
-test('allPillarSubchecksPass requires a non-empty array with every check truthy', () => {
-  assert.equal(allPillarSubchecksPass([true, true, true]), true);
-  assert.equal(allPillarSubchecksPass([false, true, true]), false);
-  assert.equal(allPillarSubchecksPass([true, false, true]), false);
-  assert.equal(allPillarSubchecksPass([true, true, false]), false);
-  assert.equal(allPillarSubchecksPass([]), false);
+test('allPillarSubchecksPass requires a non-empty plain object with every check truthy', () => {
+  assert.equal(allPillarSubchecksPass({ a: true, b: true, c: true }), true);
+  assert.equal(allPillarSubchecksPass({ a: false, b: true, c: true }), false);
+  assert.equal(allPillarSubchecksPass({ a: true, b: false, c: true }), false);
+  assert.equal(allPillarSubchecksPass({ a: true, b: true, c: false }), false);
+  assert.equal(allPillarSubchecksPass({}), false);
+  assert.equal(allPillarSubchecksPass([true]), false);
   assert.equal(allPillarSubchecksPass(null), false);
 });
 

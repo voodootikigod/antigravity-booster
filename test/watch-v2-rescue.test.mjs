@@ -292,6 +292,20 @@ test('runPlan: saves pure-FS rescue snapshot on failure with root git integrity 
     assert.equal(runJsonAfter.tickets.T1.phase, 'merged');
     assert.equal(runJsonAfter.tickets.T1.detail, 'resumed (already merged)');
 
+    // Default (resume omitted -> false) must NOT skip an already-merged ticket
+    writeFileSync(join(stateDir, 'built-tickets.log'), '');
+    await withEnv(
+      { AGB_AGY_BIN: customBin, AGB_SANDBOX_GATES: '0', FAKE_STATE_DIR: stateDir },
+      () => runPlan({ ...plan, tickets: [{ id: 'T1', title: 'upstream', body: 'write T1.txt', scope: ['T1.txt'] }] }, quiet)
+    );
+    const builtWithoutResume = readFileSync(join(stateDir, 'built-tickets.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    assert.ok(builtWithoutResume.includes('T1'), 'default resume=false must rebuild T1 even when already merged');
+    const runJsonNoResume = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
+    assert.notEqual(runJsonNoResume.tickets.T1.detail, 'resumed (already merged)');
+
     // Also verify unverified report.json claim is NOT trusted if commit is absent from base & manifest
     writeFileSync(
       join(repo, '.booster', 'report.json'),
