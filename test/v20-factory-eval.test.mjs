@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  allPillarSubchecksPass,
   runLiveAutofixBlueprintBenchmark,
   runLiveFleetResilienceAndEconomicsBenchmark,
   runLiveKvCacheAndSlicingBenchmark,
@@ -14,6 +15,7 @@ import {
   sharedUtf8PrefixPct,
   withHermeticBenchEnv,
 } from '../evals/v20-factory-bench.mjs';
+import { renderMarkdownReport } from '../evals/runner.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BENCH_PATH = join(ROOT, 'evals', 'v20-factory-bench.mjs');
@@ -127,6 +129,15 @@ test('sharedUtf8PrefixPct computes exact rounded UTF-8 shared prefix percentages
   assert.equal(sharedUtf8PrefixPct(['a', 'b']), 0);
   assert.equal(sharedUtf8PrefixPct(['ab', 'ab']), 100);
   assert.equal(sharedUtf8PrefixPct(['ab']), 100);
+});
+
+test('allPillarSubchecksPass requires a non-empty array with every check truthy', () => {
+  assert.equal(allPillarSubchecksPass([true, true, true]), true);
+  assert.equal(allPillarSubchecksPass([false, true, true]), false);
+  assert.equal(allPillarSubchecksPass([true, false, true]), false);
+  assert.equal(allPillarSubchecksPass([true, true, false]), false);
+  assert.equal(allPillarSubchecksPass([]), false);
+  assert.equal(allPillarSubchecksPass(null), false);
 });
 
 test('runLiveV20FactoryBenchmark passes all 4 pillars with exact schemas and invariants', async () => {
@@ -260,3 +271,31 @@ test('runLiveV20FactoryBenchmark succeeds standalone under NODE_ENV=production w
     rmSync(isolatedTmp, { recursive: true, force: true });
   }
 });
+
+test('renderMarkdownReport Section 6n row 4 reflects v3.0.0 zero-Claude fallback wording', () => {
+  const mk = () =>
+    new Proxy(
+      {},
+      {
+        get(_, k) {
+          if (k === 'toLocaleString') return () => '0';
+          if (k === 'toFixed') return () => '0.0';
+          if (k === 'split') return () => [''];
+          if (k === 'replace' || k === 'join') return () => '';
+          if (k === 'map' || k === 'slice') return () => [];
+          if (k === 'failedChecks') return [];
+          if (k === 'length') return 0;
+          if (k === Symbol.toPrimitive) return () => 0;
+          if (k === 'perClass') return { 'spec-ambiguity-unicode': mk(), b: mk(), c: mk(), d: mk() };
+          if (k === 'checks') return {};
+          if (k === 'ci95') return [0, 0];
+          return mk();
+        },
+      }
+    );
+  const md = renderMarkdownReport(mk());
+  assert.match(md, /4\. Zero-Claude Fallback, Quota Runway & `FactoryLedger`/);
+  assert.match(md, /when Claude pool is `0%`/);
+  assert.doesNotMatch(md, /AcpReviewPool/);
+});
+

@@ -613,13 +613,20 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
           summary.avgStrike0YieldPct === 100 && summary.avgCacheHitPct === 45.7
         );
 
-        const ok = Boolean(sameFamilyProsecutorDistinctVariant && runwayDetectsExhaustion && ledgerSplitEconomicsExact);
+        const ok = allPillarSubchecksPass([sameFamilyProsecutorDistinctVariant, runwayDetectsExhaustion, ledgerSplitEconomicsExact]);
         return { ok, sameFamilyProsecutorDistinctVariant, runwayDetectsExhaustion, ledgerSplitEconomicsExact };
       }
     );
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Returns true iff `checks` is a non-empty array whose entries are all truthy.
+ */
+export function allPillarSubchecksPass(checks) {
+  return Array.isArray(checks) && checks.length > 0 && checks.every(Boolean);
 }
 
 /**

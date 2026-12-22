@@ -33,7 +33,7 @@ const GROUP_TITLES = {
   paths: 'Paths',
   adlc: 'ADLC toolkit',
 };
-const ENV_SCAN_DIRS = ['lib', 'bin', 'mcp', 'hooks', 'sidecars', 'scripts'];
+const ENV_SCAN_DIRS = ['lib', 'bin', 'mcp', 'hooks', 'scripts'];
 const ENV_TOKEN = /\b(?:(?:AGB|ADLC|ANTIGRAVITY)_[A-Z0-9_]+|PLUGIN_ROOT|AGY_BIN|TYPESAFE_API_KEY|GEMINI_API_KEY)\b/g;
 
 class GenError extends Error {
@@ -222,7 +222,6 @@ function genCli(repo) {
 export function scanEnvTokens(repo) {
   const found = new Map(); // name -> "file:line" of first occurrence
   for (const dir of ENV_SCAN_DIRS) {
-    if (dir === 'sidecars' && !existsSync(path.join(repo, dir))) continue;
     const files = listFiles(
       path.join(repo, dir),
       (r) =>
@@ -357,11 +356,9 @@ function genLayout(repo) {
   const listings = [];
   for (const [dir, depth] of [
     ['templates', 1],
-    ['sidecars', 1],
     ['dist', 2],
     ['vendor', 2],
   ]) {
-    if (dir === 'sidecars' && !existsSync(path.join(repo, dir))) continue;
     listings.push(...dirListing(repo, dir, depth));
   }
   return {
@@ -461,13 +458,10 @@ export function parseExports(src) {
 function genModules(repo) {
   const files = [];
   const add = (dir, filter) => {
-    const abs = path.join(repo, dir);
-    if (dir === 'sidecars' && !existsSync(abs)) return;
-    for (const f of listFiles(abs, filter)) files.push(`${dir}/${f}`);
+    for (const f of listFiles(path.join(repo, dir), filter)) files.push(`${dir}/${f}`);
   };
   add('lib', (r) => /^[^/]+\.mjs$/.test(r));
   add('hooks', (r) => r.endsWith('.mjs'));
-  add('sidecars', (r) => /^[^/]+\.mjs$/.test(r));
   add('mcp', (r) => /^[^/]+\.mjs$/.test(r));
   add('bin', (r) => /^[^/]+\.mjs$/.test(r));
   files.sort();
