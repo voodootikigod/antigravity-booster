@@ -1,5 +1,6 @@
 {
   "body": "1. Bump package.json and plugin.json to 3.0.0 and remove sidecars/ from package.json files.\n2. Add cleanupLegacyStatusLineSettings() in lib/bootstrap.mjs and lib/migrate.mjs before deleting lib/cli-statusline.mjs.\n3. Delete sidecars/, mcp/ui-views.mjs, skills/agb-sidecar/, skills/agb-watch/, commands/agb-sidecar.md, commands/agb-watch.md, and lib/{tui,hud,mux,terminal-osc,overview-pane,control-ipc,accept-tui,cli-statusline,remote-control}.mjs plus coupled tests.\n4. Slim lib/status.mjs, lib/accept.mjs, lib/handoff.mjs, lib/scheduler.mjs, lib/scheduler-verify.mjs, and restore mcp/server.mjs to zero lib/ imports with 11 CLI-backed tools.\n5. Convert sidecar, watch, statusline, and remote-control in bin/agb.mjs to Removed. exit-1 handlers; sync skills.",
+  "completed": true,
   "edges": [
     {
       "to": "t-v3-w1c-build-docs-ci-sync"

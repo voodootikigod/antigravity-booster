@@ -1,5 +1,6 @@
 {
   "body": "1. Relocate extractNormalizedTokenTelemetry and killDaemonProcessTree from lib/ndjson-worker.mjs to lib/agy.mjs, and resolveDynamicEffort from lib/stream-watchdog.mjs to lib/models.mjs.\n2. Delete lib/acp-pool.mjs, lib/ndjson-worker.mjs, lib/stream-watchdog.mjs, lib/remote-sdk-worker.mjs, lib/browser-gate.mjs, lib/interactive-escalation.mjs and coupled tests/fixtures.\n3. Clean up callers in lib/gate-ticket.mjs, lib/handoff.mjs, lib/scheduler.mjs, bin/agb.mjs, evals/runner.mjs, and evals/v20-factory-bench.mjs.",
+  "completed": true,
   "edges": [
     {
       "to": "t-v3-w1b-retire-uis"
