@@ -125,6 +125,14 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
 
     saveAcceptVerdicts(fx.dir, {
       [dTwo.hunks[0].fingerprint]: 'accepted',
+      [dTwo.hunks[1].fingerprint]: 'pending',
+    });
+    const dPending = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
+    assert.equal(dPending.readyForSignOff, false, 'pending hunk must block P6 sign-off');
+    assert.equal(dPending.counts.pendingHunks, 1);
+
+    saveAcceptVerdicts(fx.dir, {
+      [dTwo.hunks[0].fingerprint]: 'accepted',
       [dTwo.hunks[1].fingerprint]: 'accepted',
     });
     const dReloaded = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });

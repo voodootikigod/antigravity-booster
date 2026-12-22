@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { renderStatus, RunStatus } from '../lib/status.mjs';
+import { cleanOldLogs, renderStatus, RunStatus } from '../lib/status.mjs';
 
 test('renderStatus: renders default text, compact, and json views for completed and empty runs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agb-render-status-'));
@@ -128,5 +128,35 @@ test('RunStatus.runway: persists runway forecast and runwayWarning boolean into 
   }
 });
 
+test('cleanOldLogs removes expired logs, preserves fresh ones, and refuses symlinked .booster/logs', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'agb-status-cleanlogs-'));
+  const victim = mkdtempSync(join(tmpdir(), 'agb-status-cleanlogs-victim-'));
+  const symRepo = mkdtempSync(join(tmpdir(), 'agb-status-cleanlogs-sym-'));
+  try {
+    const logsDir = join(repo, '.booster', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const oldLog = join(logsDir, 'old-run.log');
+    const freshLog = join(logsDir, 'fresh-run.log');
+    writeFileSync(oldLog, 'old');
+    writeFileSync(freshLog, 'fresh');
+    const oldDate = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+    utimesSync(oldLog, oldDate, oldDate);
 
+    const removed = cleanOldLogs(repo);
+    assert.deepEqual(removed, ['old-run.log']);
+    assert.equal(existsSync(oldLog), false);
+    assert.equal(existsSync(freshLog), true);
 
+    const victimLog = join(victim, 'secret.log');
+    writeFileSync(victimLog, 'keep');
+    utimesSync(victimLog, oldDate, oldDate);
+    mkdirSync(join(symRepo, '.booster'), { recursive: true });
+    symlinkSync(victim, join(symRepo, '.booster', 'logs'));
+    assert.deepEqual(cleanOldLogs(symRepo), []);
+    assert.equal(existsSync(victimLog), true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(victim, { recursive: true, force: true });
+    rmSync(symRepo, { recursive: true, force: true });
+  }
+});
