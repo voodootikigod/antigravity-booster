@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-22T21:54:45.373Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "d5718e1aa9878959f77b133cb775d39b603cdee052ea1a6bfd85d1773fac8be3",
+    "ticketHash": "e179d634bdc607abb28d320ee4683520909272732546670e8b80a905cdf63339",
+    "version": 1
+  },
   "body": "Synchronize documentation and compiled bundles with Gemini Helium:\n1. Update `website/content/docs/concepts/pools-and-tiers.mdx`, `website/content/docs/concepts/prosecution.mdx`, and `website/content/docs/reference/agy-integration.mdx` to document Gemini Helium (`gemini-helium-{low,medium,high,xhigh}`) as the primary `gemini-flash` fast/efficiency model with Hydrogen as fallback.\n2. Run `npm run build` and `npm --prefix website run check && npm --prefix website test` to confirm zero bundle or reference drift.",
   "completed": true,
   "edges": [],

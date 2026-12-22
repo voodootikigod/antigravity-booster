@@ -1,0 +1,21 @@
+{
+  "body": "1. Remove sidecars/ and deleted modules from scripts/stage-marketplace-plugin.mjs, scripts/run-tests.mjs, and scripts/release-audit-collect.mjs.\n2. Guard optional sidecars scans in website/scripts/gen-reference.mjs, update website/env-docs.json, website/scripts/ia.json, removed.mdx (claims [C3, C11]), delete retired MDX pages, fix internal links, and run npm --prefix website run gen.\n3. Rebuild dist/ bundles with npm run build and verify digests.",
+  "edges": [],
+  "id": "t-v3-w1c-build-docs-ci-sync",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "scripts/**",
+    "website/**",
+    "dist/**",
+    "vendor/adlc/dist/**",
+    "test/**"
+  ],
+  "title": "Sync scripts, website IA/reference docs, and compiled bundles"
+}
