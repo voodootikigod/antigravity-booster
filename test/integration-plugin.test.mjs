@@ -26,8 +26,7 @@ test('commands: slash command md files exist and are well-formed', () => {
     'agb-review.md',
     'agb-bootstrap.md',
     'agb-doctor.md',
-    'agb-migrate.md',
-    'agb-sidecar.md'
+    'agb-migrate.md'
   ];
 
   for (const file of commandFiles) {

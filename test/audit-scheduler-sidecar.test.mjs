@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { request, createServer } from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
   mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, realpathSync,
 } from 'node:fs';
@@ -9,35 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { serveSidecar } from '../sidecars/server.mjs';
 import { runPlan, wrapConsensusGateCommand } from '../lib/scheduler.mjs';
 
 process.env.AGB_QUOTA_STATE = join(tmpdir(), `agb_pools_audit_sched_sidecar_${process.pid}.json`);
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
 const FAKE_ADLC = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
-const JETSKI_LAUNCHER = fileURLToPath(new URL('../sidecars/jetski-launcher.mjs', import.meta.url));
-
-function fetchP(url, headers = {}) {
-  return new Promise((resolve, reject) => {
-    request(url, { agent: false, headers }, (res) => {
-      let data = '';
-      res.on('data', (c) => { data += c; });
-      res.on('end', () => resolve({ statusCode: res.statusCode, data, headers: res.headers }));
-    }).on('error', reject).end();
-  });
-}
-
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-    srv.on('error', reject);
-  });
-}
 
 function makeTestRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'agb-audit-ht-'));
@@ -108,77 +84,6 @@ exec "$@"
 }
 
 const quiet = { log: () => {} };
-
-// --- Sidecar token enforcement tests ---
-
-test('sidecar: explicit token is enforced on / and /events even when ANTIGRAVITY_SIDECAR_WEB_PORT is set', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'agb-audit-sidecar-'));
-  try {
-    await withEnv({ ANTIGRAVITY_SIDECAR_WEB_PORT: '4321' }, async () => {
-      const srv = await serveSidecar(repo, 0, 'secret');
-      try {
-        const port = srv.address().port;
-
-        // Missing or wrong token must return 403 on /, /index.html, and /events
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/`)).statusCode, 403);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/index.html`)).statusCode, 403);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/?token=wrong`)).statusCode, 403);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/events`)).statusCode, 403);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/events?token=wrong`)).statusCode, 403);
-        assert.equal(
-          (await fetchP(`http://127.0.0.1:${port}/events`, { Authorization: 'Bearer wrong' })).statusCode,
-          403
-        );
-
-        // Valid token must return 200
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/?token=secret`)).statusCode, 200);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/index.html?token=secret`)).statusCode, 200);
-        assert.equal((await fetchP(`http://127.0.0.1:${port}/events?token=secret`)).statusCode, 200);
-        assert.equal(
-          (await fetchP(`http://127.0.0.1:${port}/events`, { Authorization: 'Bearer secret' })).statusCode,
-          200
-        );
-      } finally {
-        srv.close();
-      }
-    });
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('jetski-launcher: skips token generation and passes null token when ANTIGRAVITY_SIDECAR_WEB_PORT is set', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'agb-audit-jetski-'));
-  const port = await getFreePort();
-  const child = spawn(process.execPath, [JETSKI_LAUNCHER, repo], {
-    env: { ...process.env, ANTIGRAVITY_SIDECAR_WEB_PORT: String(port) },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  try {
-    await new Promise((resolve, reject) => {
-      let out = '';
-      const timer = setTimeout(() => reject(new Error(`jetski-launcher timed out; output=${out}`)), 5000);
-      child.stdout.on('data', (chunk) => {
-        out += chunk.toString();
-        if (out.includes(`http://127.0.0.1:${port}`)) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      child.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`jetski-launcher exited early with code ${code}; output=${out}`));
-      });
-    });
-
-    assert.equal(existsSync(join(repo, '.booster', 'token')), false, 'must not write .booster/token in Jetski mode');
-    assert.equal((await fetchP(`http://127.0.0.1:${port}/`)).statusCode, 200);
-    assert.equal((await fetchP(`http://127.0.0.1:${port}/events`)).statusCode, 200);
-  } finally {
-    child.kill('SIGTERM');
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
 
 // --- Scheduler Pass 2 hollow-test sandboxing tests ---
 

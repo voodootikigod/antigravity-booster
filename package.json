@@ -1,6 +1,6 @@
 {
   "name": "antigravity-booster",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Orchestrates Google Antigravity for large parallel build-outs",
   "type": "module",
   "keywords": [
@@ -30,7 +30,6 @@
     "mcp/",
     "dist/",
     "vendor/",
-    "sidecars/",
     "docs/calibration/",
     "templates/",
     "hooks.json",

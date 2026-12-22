@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,8 +12,6 @@ import {
   saveAcceptVerdicts,
   writeAcceptDossierFile,
 } from '../lib/accept.mjs';
-import { renderAcceptTuiFrame, runInteractiveAcceptTui } from '../lib/accept-tui.mjs';
-import { stripOscAndAnsi } from '../lib/terminal-osc.mjs';
 
 function makeAcceptRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'agb-accept-test-'));
@@ -76,15 +73,6 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
     assert.equal(trickyHunks[0].lines.includes('+++ b/spoofed.js'), true);
     assert.equal(trickyHunks[0].lines.at(-1), ' export default x;');
 
-    // 1c. renderAcceptTuiFrame strips raw ESC/OSC injection sequences inside diff lines
-    const oscFrame = renderAcceptTuiFrame({
-      base: 'main\x1b]9;BAD\x07',
-      counts: { filesChanged: 1, totalHunks: 1, acceptedHunks: 0, flaggedHunks: 0, pendingHunks: 1 },
-      hunks: [{ id: 'H-001', file: 'src/a.js', newStart: 1, addedCount: 1, removedCount: 0, header: '@@ -1 +1 @@', lines: ['+safe\x1b]9;PWNED\x07line'] }],
-    }).join('\n');
-    assert.doesNotMatch(oscFrame, /PWNED|BAD/);
-    assert.match(stripOscAndAnsi(oscFrame), /\+safeline/);
-
     // 2. Build initial dossier: 1 pending hunk, detects external caller in src/caller.mjs, reads manifest.jsonl
     const d1 = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
     assert.equal(d1.ok, true);
@@ -120,74 +108,37 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
       rmSync(rceMarker, { force: true });
     }
 
-    // 3. Interactive TUI multi-hunk navigation ('j'/'k'), flagging ('f' blocks sign-off), and accepting ('a' + 'd' + 'q')
+    // 3. Flagged hunk blocks P6 sign-off; accepting all hunks unlocks readyForSignOff without mutating git HEAD
     writeFileSync(join(fx.dir, 'src', 'extra.mjs'), 'export const extra = 99;\n');
-    const dMulti = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
-    // Note: git diff against committed baseSha sees tracked src/math.mjs; add a second tracked file edit so we have 2 hunks!
     fx.g('add', 'src/extra.mjs');
     const dTwo = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
     assert.equal(dTwo.counts.totalHunks, 2);
 
-    let rendered = '';
-    const fakeStdout = {
-      isTTY: true,
-      columns: 100,
-      write: (s) => {
-        rendered += s;
-      },
-    };
-    const fakeStdin1 = Object.assign(new EventEmitter(), {
-      isTTY: true,
-      setRawMode: () => {},
-      resume: () => {},
-      pause: () => {},
+    saveAcceptVerdicts(fx.dir, {
+      [dTwo.hunks[0].fingerprint]: 'accepted',
+      [dTwo.hunks[1].fingerprint]: 'flagged',
     });
+    const dFlagged = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
+    assert.equal(dFlagged.readyForSignOff, false, 'flagged hunk must block P6 sign-off');
+    assert.equal(dFlagged.counts.acceptedHunks, 1);
+    assert.equal(dFlagged.counts.flaggedHunks, 1);
 
-    // Session A: accept hunk 1 ('a' auto-advances to hunk 2), flag hunk 2 ('f'), quit ('q') -> readyForSignOff MUST be false!
-    const flagPromise = runInteractiveAcceptTui(dTwo, {
-      repo: fx.dir,
-      stdin: fakeStdin1,
-      stdout: fakeStdout,
-      osc8: true,
+    saveAcceptVerdicts(fx.dir, {
+      [dTwo.hunks[0].fingerprint]: 'accepted',
+      [dTwo.hunks[1].fingerprint]: 'accepted',
     });
-    setTimeout(() => {
-      fakeStdin1.emit('data', 'afq');
-    }, 15);
-    const flagRes = await flagPromise;
-    assert.equal(flagRes.readyForSignOff, false, 'flagged hunk must block P6 sign-off');
-    assert.equal(flagRes.counts.acceptedHunks, 1);
-    assert.equal(flagRes.counts.flaggedHunks, 1);
-
-    // Session B: Left-Arrow ('\x1b[D') and End ('\x1b[F') must NOT export dossier or toggle flag; 'j' -> 'a' -> 'd' -> 'q' completes sign-off
     const dReloaded = buildAcceptanceDossier({ repo: fx.dir, base: fx.baseSha });
-    const fakeStdin2 = Object.assign(new EventEmitter(), {
-      isTTY: true,
-      setRawMode: () => {},
-      resume: () => {},
-      pause: () => {},
-    });
-    const tuiPromise = runInteractiveAcceptTui(dReloaded, {
-      repo: fx.dir,
-      stdin: fakeStdin2,
-      stdout: fakeStdout,
-      osc8: true,
-    });
-    setTimeout(() => {
-      fakeStdin2.emit('data', '\x1b[D\x1b[Fjkjadq');
-    }, 15);
-    const tuiRes = await tuiPromise;
-    assert.equal(tuiRes.ok, true);
-    assert.equal(tuiRes.readyForSignOff, true);
-    assert.equal(tuiRes.counts.acceptedHunks, 2);
-    assert.equal(tuiRes.counts.flaggedHunks, 0);
-    assert.ok(tuiRes.dossierPath && existsSync(tuiRes.dossierPath));
-    assert.match(rendered, /\x1b\]8;;file:\/\//, 'expected OSC 8 clickable file link in TTY frame');
-    assert.match(stripOscAndAnsi(rendered), /P6 SIGN-OFF READY/);
+    assert.equal(dReloaded.ok, true);
+    assert.equal(dReloaded.readyForSignOff, true);
+    assert.equal(dReloaded.counts.acceptedHunks, 2);
+    assert.equal(dReloaded.counts.flaggedHunks, 0);
+    const md = formatAcceptanceDossierMarkdown(dReloaded);
+    const dossierPath = writeAcceptDossierFile(fx.dir, md);
+    assert.ok(existsSync(dossierPath));
     assert.equal(fx.g('rev-parse', 'HEAD'), fx.candSha, 'git HEAD must never be mutated by agb accept');
     fx.g('reset', '-q', 'HEAD', '--', 'src/extra.mjs');
     rmSync(join(fx.dir, 'src', 'extra.mjs'), { force: true });
 
-    const md = formatAcceptanceDossierMarkdown(dReloaded);
     assert.match(md, /READY FOR P6 MERGE SIGN-OFF/);
     assert.match(md, /src\/caller\.mjs/);
 
@@ -304,52 +255,11 @@ test('buildAcceptanceDossier, SHA-256 fingerprint invalidation, external callers
   }
 });
 
-test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/OSC sequences and write Brain artifacts safely', async () => {
-  const { formatAcceptanceDossierHtml, writeAcceptHtmlFile } = await import('../lib/accept.mjs');
+test('buildAcceptanceDossier and formatAcceptanceDossierMarkdown enforce browser evidence path confinement and controlRepo isolation', async () => {
   const fx = makeAcceptRepo();
   const brainOut = mkdtempSync(join(tmpdir(), 'agb-accept-brain-'));
   try {
-    const html = formatAcceptanceDossierHtml({
-      base: 'main"><script>alert(1)</script>',
-      readyForSignOff: true,
-      counts: { filesChanged: 1, totalHunks: 1, acceptedHunks: 1, flaggedHunks: 0, pendingHunks: 0 },
-      gateManifest: { totalEntries: 2, gatesByType: { tests: 1, 'hollow-test': 1 } },
-      externalCallers: { callers: [{ file: 'src/caller.mjs', line: 2, symbol: 'add', snippet: '<img src=x onerror=alert(2)>' }] },
-      hunks: [
-        {
-          id: 'H-001',
-          file: 'src/math.mjs',
-          newStart: 1,
-          addedCount: 1,
-          removedCount: 0,
-          fingerprint: 'abcdef1234567890',
-          verdict: 'accepted',
-          lines: ['+const evil = "\x1b[0m<script>pwn()</script>\x1b]9;BAD\x07";'],
-        },
-      ],
-    });
-    assert.match(html, /READY FOR P6 MERGE SIGN-OFF/);
-    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>|<script>pwn\(\)<\/script>|<img src=x|\x1b|\[0m/);
-    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-    assert.match(html, /data-filter="accepted"/);
-
-    // Default .booster/accept-dossier.html write + external Brain artifact dir write
-    const defaultHtmlPath = writeAcceptHtmlFile(fx.dir, html);
-    assert.equal(existsSync(defaultHtmlPath), true);
-
-    const extHtmlPath = writeAcceptHtmlFile(fx.dir, html, join(brainOut, 'nested', 'accept-cockpit.html'));
-    assert.equal(existsSync(extHtmlPath), true);
-    assert.match(readFileSync(extHtmlPath, 'utf8'), /ADLC P6 Sign-Off Evidence Dossier/);
-
-    // Rejects symlinked target file in external Brain dir
-    const secretTarget = join(brainOut, 'secret.txt');
-    writeFileSync(secretTarget, 'secret');
-    const symHtmlTarget = join(brainOut, 'sym.html');
-    symlinkSync(secretTarget, symHtmlTarget);
-    assert.throws(() => writeAcceptHtmlFile(fx.dir, html, symHtmlTarget), /symbolic link not allowed/i);
-
-    // 7. Browser Prosecutor evidence + inline PNG data-URI preview in buildAcceptanceDossier, Markdown, and HTML
-    const { buildAcceptanceDossier, formatAcceptanceDossierMarkdown } = await import('../lib/accept.mjs');
+    // Browser Prosecutor evidence + inline PNG data-URI preview in buildAcceptanceDossier and Markdown
     const onePxPng = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       'base64'
@@ -376,11 +286,8 @@ test('formatAcceptanceDossierHtml and writeAcceptHtmlFile escape untrusted XSS/O
     assert.equal(dWithBrowser.browserEvidence.enforced, true);
     assert.match(dWithBrowser.browserEvidence.screenshots[0].dataUri, /^data:image\/png;base64,/);
     assert.match(formatAcceptanceDossierMarkdown(dWithBrowser), /Browser Prosecutor \(enforced\):.*PASS/);
-    const htmlWithShot = formatAcceptanceDossierHtml(dWithBrowser);
-    assert.match(htmlWithShot, /Browser Prosecutor \(Enforced\)/);
-    assert.match(htmlWithShot, /<img src="data:image\/png;base64,/);
 
-    // 8. SEC-R42-02: readBrowserEvidenceSummary blocks non-.booster/logs paths (even valid .png), traversal segments, symlinked parent directories, and extension mismatch; controlRepo isolates verdicts/evidence from untrusted worktree
+    // SEC-R42-02: readBrowserEvidenceSummary blocks non-.booster/logs paths (even valid .png), traversal segments, symlinked parent directories, and extension mismatch; controlRepo isolates verdicts/evidence from untrusted worktree
     writeFileSync(join(fx.dir, '.env'), 'TOP_SECRET_KEY=12345\n');
     writeFileSync(join(fx.dir, 'src', 'outside.png'), onePxPng);
     mkdirSync(join(fx.dir, '.booster', 'logs'), { recursive: true });

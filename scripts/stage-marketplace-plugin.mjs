@@ -31,7 +31,6 @@ export const MARKETPLACE_RUNTIME_PATHS = [
   // and `agy plugin validate --strict` warns on a top-level `commands/` directory.
   'hooks',
   'mcp',
-  'sidecars',
   'dist',
   'bin',
   'lib',

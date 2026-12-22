@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { RunStatus, watchStatus } from '../lib/status.mjs';
+import { RunStatus } from '../lib/status.mjs';
 import { checkHookLogDir } from '../lib/doctor.mjs';
 import { isBoosterRepoCheckout, syncModels } from '../scripts/sync-models.mjs';
 
@@ -38,43 +38,6 @@ test('RunStatus constructor removes stale .booster/report.json and report() stam
     const written = JSON.parse(readFileSync(reportPath, 'utf8'));
     assert.equal(written.runId, 'new-run-1');
     assert.deepEqual(written.merged, ['T1']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('watchStatus ignores stale report.json with mismatched or missing runId, completes on matching runId', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-audit2-watch-'));
-  try {
-    const boosterDir = join(dir, '.booster');
-    const reportPath = join(boosterDir, 'report.json');
-    const s = new RunStatus(dir, 'active-run-42');
-    s.flush();
-
-    // Plant a stale report from an older run with failure status (exit code 2 if erroneously accepted)
-    writeFileSync(reportPath, JSON.stringify({ runId: 'stale-run-1', merged: [], failed: { T0: 'old failure' } }));
-
-    let settled = false;
-    const silentStream = { write: () => {} };
-    const watchP = watchStatus(dir, { intervalMs: 25, interactive: false, stream: silentStream }).then((code) => {
-      settled = true;
-      return code;
-    });
-
-    // Give watchStatus several ticks; it must NOT terminate on mismatched runId
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(settled, false, 'watchStatus must not terminate on mismatched report.json runId');
-
-    // Also test a legacy report with no runId at all
-    writeFileSync(reportPath, JSON.stringify({ merged: [], failed: { T0: 'missing runId' } }));
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(settled, false, 'watchStatus must not terminate on report.json without runId');
-
-    // Now write a report with the matching runId (clean completion -> exit 0)
-    writeFileSync(reportPath, JSON.stringify({ runId: 'active-run-42', merged: ['T1'], failed: {} }));
-    const code = await watchP;
-    assert.equal(settled, true);
-    assert.equal(code, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

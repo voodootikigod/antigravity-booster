@@ -31,23 +31,10 @@ import { ROLE_MODELS } from '../lib/models.mjs';
 import { runShapeCli } from '../lib/shape.mjs';
 import { extractPositionalArgs, sanitizeRemoteUrl } from '../lib/plan-integrity.mjs';
 import {
-  parseAgyStatusPayload,
-  renderCliStatusLine,
-  renderCliWindowTitle,
-  installCliStatusLineSettings,
-  uninstallCliStatusLineSettings,
-} from '../lib/cli-statusline.mjs';
-import {
   buildAcceptanceDossier,
   formatAcceptanceDossierMarkdown,
-  formatAcceptanceDossierHtml,
-  formatAcceptanceDossierMobile,
   writeAcceptDossierFile,
-  writeAcceptHtmlFile,
 } from '../lib/accept.mjs';
-import { runInteractiveAcceptTui } from '../lib/accept-tui.mjs';
-import { normalizeMuxName } from '../lib/mux.mjs';
-import { launchRemoteControl, isRemoteControlEnv } from '../lib/remote-control.mjs';
 
 const rawArgs = process.argv.slice(2);
 let project;
@@ -86,7 +73,7 @@ const COMMANDS = {
   handoff: {
     args: '<ticket-id> [repo]',
     desc: 'run interactive single-ticket ADLC P5+P6 verification, cross-model prosecution, and handoff dossier',
-    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--html <file> (write HTML P6 cockpit)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-prosecute (skip cross-model prosecutor)] [--prompt-only (emit prosecutor prompt without agy)] [--require-prosecutor (fail closed if agy unavailable)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
+    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-prosecute (skip cross-model prosecutor)] [--prompt-only (emit prosecutor prompt without agy)] [--require-prosecutor (fail closed if agy unavailable)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
   },
   rescue: {
     args: '<ticket-id> [repo]',
@@ -95,14 +82,10 @@ const COMMANDS = {
   },
   accept: {
     args: '[repo]',
-    desc: 'inspect candidate hunks, external-caller blast radius, and gate evidence for ADLC P6 sign-off',
-    flags: '[--base <ref> (git base ref)] [--json (emit JSON)] [--markdown <file> (write PR dossier)] [--html <file> (write interactive HTML P6 cockpit)] [--mobile (compact vertical Remote Control sign-off card)]'
+    desc: 'emit candidate hunks, external-caller blast radius, and gate evidence for ADLC P6 sign-off',
+    flags: '[--base <ref> (git base ref)] [--json (emit JSON)] [--markdown <file> (write PR dossier)]'
   },
-  statusline: {
-    args: '[render|title|install|uninstall]',
-    desc: 'render or configure the ambient agy CLI statusLine and terminal title HUD',
-    flags: '[--force (overwrite custom statusLine/title commands)]'
-  },
+  statusline: { args: '', desc: 'Removed. Use native agy Usage Indicators in /config instead.' },
   sweep: { args: '<sweep.json>', desc: 'same operation × many targets, then run' },
   review: {
     args: '[repo] [ref]',
@@ -140,14 +123,10 @@ const COMMANDS = {
   'import-brain': { args: '<id> <repo>', desc: 'DEPRECATED: raw one-shot conversion (use agb plan)' },
   status: {
     args: '[repo]',
-    desc: "render the live dashboard for a repo's current run",
-    flags: '[--watch (watch mode)] [-w (watch mode)] [--interval <ms> (poll interval)] [--tui (render TUI snapshot)] [--follow (keep watching after run completion)] [--compact (compact rows)] [--mobile (compact vertical Remote Control card)]'
+    desc: "render a one-shot summary of a repo's current run",
+    flags: '[--json (emit JSON)] [--compact (compact summary)]'
   },
-  watch: {
-    args: '[repo]',
-    desc: 'launch the interactive live terminal TUI dashboard',
-    flags: '[--interval <ms> (refresh interval)] [--follow (keep watching after run completion)] [--compact (compact rows)] [--mux (open split pane in tmux/cmux/herdr)] [--mux=<tmux|cmux|herdr> (explicit mux)] [--no-alerts (disable OSC 9 attention alerts)]'
-  },
+  watch: { args: '', desc: 'Removed. Use agy agentview or /swarm board instead.' },
   init: {
     args: '[repo]',
     desc: 'initialize a target repository for ADLC and agb (.adlc/config.json, specs/feature-template.md, .gitignore)',
@@ -158,22 +137,18 @@ const COMMANDS = {
     desc: 'audit live agy models output against lib/models.mjs',
     flags: '[--check (exit 1 on drift)] [--offline (skip live CLI probe)] [--json (emit JSON)] [--write (update references/models.json)]'
   },
-  sidecar: { args: '[repo]', desc: 'launch the HTTP server for the Antigravity Sidecar UI', flags: '[--port <port>] [--cloud (allow token-authenticated proxy Host headers)]' },
-  'remote-control': {
-    args: '[repo]',
-    desc: 'launch an agy --remote-control fleet supervisor session for antigravity.google.com mobile/web steering',
-    flags: '[--dry-run (print resolved launch arguments without spawning agy)] [--json (emit JSON)]'
-  },
+  sidecar: { args: '', desc: 'Removed. Use agy agentview or /swarm board instead.' },
+  'remote-control': { args: '', desc: 'Removed. Use agy --remote-control directly instead.' },
   probe: { args: '[widths] [model]', desc: 'measure pool concurrency/latency, print JSON lines; appends results to $AGB_CALIBRATION_DIR or ./docs/calibration/probes-<day>.md' },
   validate: { args: '<plan>', desc: 'validate a plan file without running anything' },
-  bootstrap: { args: '[--force] [--force-reinstall]', desc: 'install adlc-antigravity, ~/.local/bin/agb shim, booster skills, and CLI statusLine/title settings (aliases: setup, install)' },
+  bootstrap: { args: '[--force] [--force-reinstall]', desc: 'install adlc-antigravity, ~/.local/bin/agb shim, and booster skills (aliases: setup, install)' },
   migrate: {
     args: '[--rollback]',
     desc: 'move an npm-global/checkout install onto the native agy plugin, or roll it back',
     flags: '--force (re-run after MIGRATED) --rollback --force-rollback --break-lock [--force]'
   },
   pool: { args: 'drain [repo]', desc: 'safely drain active leases and reset coordinator' },
-  tui: { args: '', desc: 'Removed. Use agb sidecar or agb watch instead.' }
+  tui: { args: '', desc: 'Removed. Use agy agentview or agb status instead.' }
 };
 
 function printUsage() {
@@ -276,26 +251,6 @@ function rejectUnknownFlags(cmdName, tokens, allowedBoolFlags, allowedValueFlags
   }
 }
 
-function parseIntervalFlag(tokens, defaultMs) {
-  let intervalMs = defaultMs;
-  for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i] === '--interval') {
-      const val = tokens[i + 1];
-      if (val === undefined || val.startsWith('--')) {
-        console.error('agb: missing value for --interval');
-        process.exit(1);
-      }
-      if (!/^\d+$/.test(val) || Number(val) < 1) {
-        console.error(`agb: invalid --interval '${val}' (expected positive integer milliseconds >= 1)`);
-        process.exit(1);
-      }
-      intervalMs = Number(val);
-      i += 1;
-    }
-  }
-  return intervalMs;
-}
-
 try {
   if (cmd === 'run') {
     let concurrency;
@@ -380,7 +335,7 @@ try {
     }
     process.exit(res.ok ? 0 : 2);
   } else if (cmd === 'handoff') {
-    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd', '--html']);
+    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd']);
     rejectUnknownFlags(
       'handoff',
       rest,
@@ -399,13 +354,11 @@ try {
     let worktree = null;
     let testCmd = 'npm test';
     let buildCmd = null;
-    let htmlOut = null;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--base') base = rest[++i];
       else if (rest[i] === '--worktree') worktree = rest[++i];
       else if (rest[i] === '--test-cmd') testCmd = rest[++i];
       else if (rest[i] === '--build-cmd') buildCmd = rest[++i];
-      else if (rest[i] === '--html') htmlOut = rest[++i];
     }
     const skipHollow = rest.includes('--skip-hollow');
     const autocommit = rest.includes('--autocommit') || Boolean(worktree);
@@ -418,7 +371,7 @@ try {
     const ticketId = positional[0];
     const targetRepo = resolve(positional[1] ?? '.');
     if (!ticketId) {
-      console.error('usage: agb handoff <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--html <file>] [--skip-hollow] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]');
+      console.error('usage: agb handoff <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]');
       process.exit(1);
     }
     const res = await runTicketHandoff(targetRepo, ticketId, {
@@ -426,7 +379,6 @@ try {
       worktree: worktree ? resolve(targetRepo, worktree) : null,
       testCmd,
       buildCmd,
-      htmlOut,
       skipHollow,
       autocommit,
       prosecute: !noProsecute,
@@ -480,41 +432,8 @@ try {
     }
     process.exit(0);
   } else if (cmd === 'statusline') {
-    rejectUnknownFlags('statusline', rest, new Set(['--force']));
-    const positional = extractPositionalArgs(rest);
-    const sub = positional[0] ?? 'render';
-    if (!['render', 'title', 'install', 'uninstall'].includes(sub)) {
-      console.error(`agb: unknown statusline action '${sub}'. Expected render, title, install, or uninstall.`);
-      process.exit(1);
-    }
-    if (sub === 'render' || sub === 'title') {
-      let raw = '';
-      if (!process.stdin.isTTY) {
-        try {
-          raw = readFileSync(0, 'utf8');
-        } catch {}
-      }
-      const payload = parseAgyStatusPayload(raw);
-      const out = sub === 'render' ? renderCliStatusLine(payload) : renderCliWindowTitle(payload);
-      if (out) process.stdout.write(`${out}\n`);
-      process.exit(0);
-    }
-    if (sub === 'install') {
-      const res = installCliStatusLineSettings({ force: rest.includes('--force') });
-      if (!res.ok) {
-        console.error(`agb statusline: ${res.warning || 'failed to update settings.json'}`);
-        process.exit(1);
-      }
-      console.log(`configured statusLine and title in ${res.settingsPath}${res.skipped ? ' (preserved custom command; pass --force to overwrite)' : ''}`);
-      process.exit(0);
-    }
-    const res = uninstallCliStatusLineSettings({});
-    if (!res.ok && res.warning) {
-      console.error(`agb statusline: ${res.warning}`);
-      process.exit(1);
-    }
-    console.log(`uninstalled statusLine and title from ${res.settingsPath}`);
-    process.exit(0);
+    console.error('agb statusline has been removed in v3.0.0. Use native agy Usage Indicators in /config instead.');
+    process.exit(1);
   } else if (cmd === 'sweep') {
     rejectUnknownFlags('sweep', rest, new Set());
     const spec = JSON.parse(readFileSync(rest[0] ?? 'sweep.json', 'utf8'));
@@ -1058,90 +977,27 @@ try {
     console.error(`${plan.tickets.length} tickets — review, then: agb preflight && agb run`);
   } else if (cmd === 'status') {
     if (rest.includes('--ui')) {
-      console.error('The --ui TUI flag has been removed. Use agb sidecar or agb watch instead.');
+      console.error('The --ui TUI flag has been removed. Use agy agentview or agb status instead.');
       process.exit(1);
     }
-    rejectUnknownFlags(
-      'status',
-      rest,
-      new Set(['--watch', '-w', '--tui', '--follow', '--compact', '--mobile']),
-      new Set(['--interval'])
-    );
-    const isWatch = rest.includes('--watch') || rest.includes('-w');
-    const wantsTui = rest.includes('--tui');
-    const follow = rest.includes('--follow');
+    rejectUnknownFlags('status', rest, new Set(['--json', '--compact']));
+    const jsonOut = rest.includes('--json');
     const compact = rest.includes('--compact');
-    const mobile = rest.includes('--mobile');
-    const intervalMs = parseIntervalFlag(rest, isWatch ? 200 : 1000);
-    const positional = extractPositionalArgs(rest, new Set(['--interval']));
+    const positional = extractPositionalArgs(rest);
     const targetRepo = resolve(positional[0] ?? '.');
-
-    if (isWatch) {
-      const { watchStatus } = await import('../lib/status.mjs');
-      const { runInteractiveRescue } = await import('../lib/rescue.mjs');
-      const code = await watchStatus(targetRepo, {
-        intervalMs,
-        interactive: Boolean(process.stdout.isTTY && !process.env.CI),
-        follow,
-        compact,
-        onRescue: (ticketId, repoDir) => runInteractiveRescue(repoDir, ticketId, { continueExisting: true }),
-      });
-      process.exitCode = code;
-    } else {
-      console.log(renderStatus(targetRepo, { tui: wantsTui, compact, mobile }));
-    }
+    console.log(renderStatus(targetRepo, { json: jsonOut, compact }));
   } else if (cmd === 'watch') {
-    let mux = null;
-    const watchRest = [];
-    for (let i = 0; i < rest.length; i++) {
-      const tok = rest[i];
-      if (tok.startsWith('--mux=')) {
-        const rawVal = tok.slice('--mux='.length);
-        if (!rawVal) {
-          console.error('agb: missing value for --mux=');
-          process.exit(1);
-        }
-        mux = normalizeMuxName(rawVal);
-      } else if (tok === '--mux') {
-        mux = 'auto';
-      } else {
-        watchRest.push(tok);
-      }
-    }
-    rejectUnknownFlags(
-      'watch',
-      watchRest,
-      new Set(['--follow', '--compact', '--no-alerts']),
-      new Set(['--interval'])
-    );
-    const follow = watchRest.includes('--follow');
-    const compact = watchRest.includes('--compact');
-    const noAlerts = watchRest.includes('--no-alerts');
-    const intervalMs = parseIntervalFlag(watchRest, 200);
-    const positional = extractPositionalArgs(watchRest, new Set(['--interval']));
-    const targetRepo = resolve(positional[0] ?? '.');
-    const { watchStatus } = await import('../lib/status.mjs');
-    const { runInteractiveRescue } = await import('../lib/rescue.mjs');
-    const code = await watchStatus(targetRepo, {
-      intervalMs,
-      interactive: Boolean(process.stdout.isTTY && !process.env.CI),
-      follow,
-      compact,
-      ...(mux ? { mux } : {}),
-      alerts: !noAlerts,
-      onRescue: (ticketId, repoDir) => runInteractiveRescue(repoDir, ticketId, { continueExisting: true }),
-    });
-    process.exitCode = code;
+    console.error('agb watch has been removed in v3.0.0. Use agy agentview or /swarm board instead.');
+    process.exit(1);
   } else if (cmd === 'accept') {
     rejectUnknownFlags(
       'accept',
       rest,
-      new Set(['--json', '--mobile']),
-      new Set(['--base', '--markdown', '--html'])
+      new Set(['--json']),
+      new Set(['--base', '--markdown'])
     );
     let base = 'HEAD';
     let markdownOut = null;
-    let htmlOut = null;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--base') {
         if (i + 1 >= rest.length || rest[i + 1].startsWith('-')) {
@@ -1155,17 +1011,10 @@ try {
           process.exit(1);
         }
         markdownOut = rest[++i];
-      } else if (rest[i] === '--html') {
-        if (i + 1 >= rest.length || rest[i + 1].startsWith('-')) {
-          console.error('agb: missing value for --html');
-          process.exit(1);
-        }
-        htmlOut = rest[++i];
       }
     }
     const jsonOut = rest.includes('--json');
-    const mobile = isRemoteControlEnv(process.env, rest.includes('--mobile'));
-    const positional = extractPositionalArgs(rest, new Set(['--base', '--markdown', '--html']));
+    const positional = extractPositionalArgs(rest, new Set(['--base', '--markdown']));
     const targetRepo = resolve(positional[0] ?? '.');
     const dossier = buildAcceptanceDossier({ repo: targetRepo, base });
     if (markdownOut) {
@@ -1175,29 +1024,14 @@ try {
         console.error(`accept: wrote P6 sign-off dossier → ${writtenPath}`);
       }
     }
-    if (htmlOut) {
-      const htmlText = formatAcceptanceDossierHtml(dossier);
-      const writtenHtmlPath = writeAcceptHtmlFile(targetRepo, htmlText, htmlOut);
-      if (!jsonOut) {
-        console.error(`accept: wrote P6 HTML cockpit → ${writtenHtmlPath}`);
-      }
-    }
     if (jsonOut) {
       console.log(JSON.stringify(dossier, null, 2));
       process.exit(0);
     }
-    if (mobile) {
-      await new Promise((r) => process.stdout.write(`${formatAcceptanceDossierMobile(dossier)}\n`, r));
-      process.exit(0);
+    if (!markdownOut) {
+      process.stdout.write(formatAcceptanceDossierMarkdown(dossier));
     }
-    if (markdownOut || htmlOut || !process.stdout.isTTY || !process.stdin.isTTY || process.env.CI) {
-      if (!markdownOut && !htmlOut) {
-        process.stdout.write(formatAcceptanceDossierMarkdown(dossier));
-      }
-      process.exit(0);
-    }
-    const tuiRes = await runInteractiveAcceptTui(dossier, { repo: targetRepo });
-    process.exit(tuiRes.ok ? 0 : 1);
+    process.exit(0);
   } else if (cmd === 'init') {
     const INIT_BOOL_FLAGS = new Set(['--cloud', '--automations', '--force', '--with-codegraph']);
     const INIT_VALUE_FLAGS = new Set(['--decision-provider']);
@@ -1265,7 +1099,7 @@ try {
     }
     process.exit(res.exitCode);
   } else if (cmd === 'tui') {
-    console.error('The TUI has been removed. Use agb sidecar or agb watch instead.');
+    console.error('The TUI has been removed. Use agy agentview or agb status instead.');
     process.exit(1);
   } else if (cmd === 'doctor') {
     rejectUnknownFlags('doctor', rest, new Set(['--fix']));
@@ -1378,50 +1212,11 @@ try {
       console.error('probe: all requests failed — not recording garbage latencies as calibration data');
     }
   } else if (cmd === 'sidecar') {
-    rejectUnknownFlags('sidecar', rest, new Set(['--cloud']), new Set(['--port']));
-    let portStr = process.env.AGB_SIDECAR_PORT;
-    const pIdx = rest.indexOf('--port');
-    if (pIdx !== -1) {
-      portStr = rest[pIdx + 1];
-    }
-    const cloud = rest.includes('--cloud');
-    const positional = extractPositionalArgs(rest, new Set(['--port']));
-    const { serveSidecar } = await import('../sidecars/server.mjs');
-    const { randomBytes } = await import('node:crypto');
-    const port = portStr ? Number(portStr) : 3333;
-    if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      console.error(`agb: invalid port '${portStr}'`);
-      process.exit(1);
-    }
-    const token = randomBytes(16).toString('hex');
-    const server = await serveSidecar(resolve(positional[0] ?? '.'), port, token, { allowProxyHost: cloud });
-    const actualPort = server.address().port;
-    console.log(`AGB Sidecar Dashboard URL: http://127.0.0.1:${actualPort}/?token=${token}`);
-
-    let cleaned = false;
-    const cleanup = (code) => {
-      if (cleaned) return;
-      cleaned = true;
-      server.close(() => process.exit(code));
-      setTimeout(() => process.exit(code), 250).unref();
-    };
-    process.on('SIGINT', () => cleanup(130));
-    process.on('SIGTERM', () => cleanup(143));
+    console.error('agb sidecar has been removed in v3.0.0. Use agy agentview or /swarm board instead.');
+    process.exit(1);
   } else if (cmd === 'remote-control') {
-    rejectUnknownFlags('remote-control', rest, new Set(['--dry-run', '--json']));
-    const dryRun = rest.includes('--dry-run');
-    const jsonOut = rest.includes('--json');
-    const positional = extractPositionalArgs(rest);
-    const targetRepo = resolve(positional[0] ?? '.');
-    const res = await launchRemoteControl({ repo: targetRepo, project, dryRun });
-    if (jsonOut) {
-      await new Promise((r) => process.stdout.write(`${JSON.stringify(res, null, 2)}\n`, r));
-    } else if (!res.ok) {
-      console.error(`remote-control: ${res.error || 'failed'}`);
-    } else if (dryRun) {
-      console.log(`remote-control: ${res.agyBin} ${res.args.join(' ')} (cwd=${res.repo})`);
-    }
-    process.exit(res.ok ? 0 : (res.exitCode || 1));
+    console.error('agb remote-control has been removed in v3.0.0. Use agy --remote-control directly instead.');
+    process.exit(1);
   } else if (cmd === 'pool') {
     rejectUnknownFlags('pool', rest, new Set());
     const sub = rest[0];

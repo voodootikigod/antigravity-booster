@@ -3,61 +3,31 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { watchStatus, RunStatus } from '../lib/status.mjs';
+import { renderStatus, RunStatus } from '../lib/status.mjs';
 
-test('watchStatus: exits with 0 on clean completion', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-watch-'));
-  const s = new RunStatus(dir, 'test-run-123');
-  s.flush(); // ensure run.json exists
-  
-  // Start watcher
-  const watchP = watchStatus(dir, 100);
-  
-  // Write a done state
-  s.report({ failed: {}, merged: ['T1'], requests: {} });
-  await s.writePromise;
-  
+test('renderStatus: renders default text, compact, and json views for completed and empty runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agb-render-status-'));
   try {
-    const code = await watchP;
-    assert.equal(code, 0);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+    const emptyOut = renderStatus(dir);
+    assert.match(emptyOut, /no run found/i);
+    const emptyJson = JSON.parse(renderStatus(dir, { json: true }));
+    assert.equal(emptyJson.ok, false);
 
-test('watchStatus: exits with 2 on failure completion', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-watch-'));
-  const s = new RunStatus(dir, 'test-run-456');
-  s.flush(); // ensure run.json exists
-  
-  // Start watcher
-  const watchP = watchStatus(dir, 100);
-  
-  // Write a failed state
-  s.report({ failed: { T1: 'reason' }, merged: [], requests: {} });
-  await s.writePromise;
-  
-  try {
-    const code = await watchP;
-    assert.equal(code, 2);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+    const s = new RunStatus(dir, 'test-run-render');
+    s.ticket('T1', { phase: 'merged', model: 'gemini-4-neon-high' });
+    s.report({ failed: {}, merged: ['T1'], requests: {} });
 
-test('watchStatus: exits with 2 when report.compromised is truthy even if failed is empty', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-watch-'));
-  const s = new RunStatus(dir, 'test-run-789');
-  s.flush();
+    const text = renderStatus(dir);
+    assert.match(text, /test-run-render/);
+    assert.match(text, /T1/);
 
-  const watchP = watchStatus(dir, 100);
+    const compact = renderStatus(dir, { compact: true });
+    assert.match(compact, /test-run-render/);
+    assert.match(compact, /merged|1\/1|DONE/i);
 
-  s.report({ failed: {}, merged: ['T1'], requests: {}, compromised: 'integrity violation' });
-  await s.writePromise;
-
-  try {
-    const code = await watchP;
-    assert.equal(code, 2);
+    const parsed = JSON.parse(renderStatus(dir, { json: true }));
+    assert.equal(parsed.runId, 'test-run-render');
+    assert.equal(parsed.tickets.T1.phase, 'merged');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -153,63 +123,6 @@ test('RunStatus.runway: persists runway forecast and runwayWarning boolean into 
     s.runway({ ok: true, willExhaust: false, totals: { gemini: 0, claude_gpt: 0 } });
     const cleared = JSON.parse(readFileSync(join(repo, '.booster', 'run.json'), 'utf8'));
     assert.equal(cleared.runwayWarning, false);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('watchStatus Wave 3: emits deduplicated OSC 9 attention alerts, delegates opts.mux, and rejects zellij', async () => {
-  const { EventEmitter } = await import('node:events');
-  const repo = mkdtempSync(join(tmpdir(), 'agb-watch-w3-'));
-  try {
-    await assert.rejects(() => watchStatus(repo, { mux: 'zellij' }), /Unsupported multiplexer/i);
-
-    const s = new RunStatus(repo, 'run-w3-alerts');
-    s.ticket('T1', { phase: 'failed', error: 'gate failed' });
-    s.flush();
-
-    let out = '';
-    const muxCalls = [];
-    const fakeStdout = {
-      isTTY: true,
-      columns: 100,
-      write: (chunk) => {
-        out += chunk;
-      },
-    };
-    const fakeStdin = Object.assign(new EventEmitter(), {
-      isTTY: true,
-      setRawMode: () => {},
-      resume: () => {},
-      pause: () => {},
-    });
-
-    const p = watchStatus(repo, {
-      intervalMs: 25,
-      interactive: true,
-      stdout: fakeStdout,
-      stdin: fakeStdin,
-      mux: 'tmux',
-      env: { TMUX: '/tmp/tmux-1000/default,1,0' },
-      spawnSyncFn: (bin, args) => {
-        muxCalls.push({ bin, args });
-        return { status: 0, stdout: '', stderr: '' };
-      },
-    });
-
-    // Wait across multiple poll ticks so deduplication is tested, then quit
-    await new Promise((r) => setTimeout(r, 90));
-    fakeStdin.emit('data', 'q');
-    const code = await p;
-    assert.equal(code, 0);
-    assert.equal(muxCalls.length, 2, 'expected split-window on startup + display-message on alert');
-    assert.equal(muxCalls[0].bin, 'tmux');
-    assert.ok(muxCalls[0].args.includes('split-window'));
-    assert.equal(muxCalls[1].bin, 'tmux');
-    assert.equal(muxCalls[1].args[0], 'display-message');
-
-    const rescueAlerts = out.match(/\x1b\]9;AGB Needs Rescue: Ticket T1 failed verification/g) || [];
-    assert.equal(rescueAlerts.length, 1, 'OSC 9 alert must fire strictly once across repeated ticks');
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

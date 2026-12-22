@@ -8,7 +8,6 @@ import {
   computeTopologicalWaves,
   compilePlanToWorkflow,
 } from '../lib/workflow-emit.mjs';
-import { syncOverviewPaneState } from '../lib/overview-pane.mjs';
 
 test('compilePlanToWorkflow generates async /run-workflow waves, defaults to workspace="inherit", resists injection, and executes under python3', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agb-wf-'));
@@ -195,31 +194,5 @@ test('compilePlanToWorkflow manage_worktrees provisions git worktree and invokes
     assert.match(outcome.gate.stdout, /gate-ticket T-WT1 --worktree/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('syncOverviewPaneState writes overview_pane.json and overview_pane.md atomically', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agb-ov-'));
-  try {
-    const res = syncOverviewPaneState(
-      {
-        runId: 'run-v14-test',
-        base: 'main',
-        tickets: {
-          'T-1': { phase: 'merged', model: 'gemini-4-neon-high', strikes: 0, verdict: 'ship' },
-          'T-2': { phase: 'building', model: 'claude-sonnet-5-5-medium', strikes: 1 },
-        },
-      },
-      { repo: dir }
-    );
-    assert.equal(res.ok, true);
-    assert.ok(existsSync(res.jsonPath));
-    assert.ok(existsSync(res.markdownPath));
-    assert.equal(res.payload.mergedCount, 1);
-    assert.equal(res.payload.totalTickets, 2);
-    assert.match(readFileSync(res.markdownPath, 'utf8'), /T-1/);
-    assert.match(readFileSync(res.markdownPath, 'utf8'), /gemini-4-neon-high/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });

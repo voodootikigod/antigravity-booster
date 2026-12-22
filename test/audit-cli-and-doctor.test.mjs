@@ -30,49 +30,15 @@ function makeFakeHome(name) {
   return home;
 }
 
-// --- (a) --interval validation on status and watch ---
+// --- (a) retired v3.0.0 commands exit 1 with migration message ---
 
-for (const subcmd of ['status', 'watch']) {
-  test(`agb ${subcmd}: rejects missing --interval value with exit code 1`, () => {
-    const resEnd = runAgb([subcmd, '--interval']);
-    assert.equal(resEnd.status, 1);
-    assert.match(resEnd.stderr, /missing value for --interval/i);
-
-    const resNextFlag = runAgb([subcmd, '--interval', '--json']);
-    assert.equal(resNextFlag.status, 1);
-    assert.match(resNextFlag.stderr, /missing value for --interval/i);
-
-    const resValidNextFlag = runAgb([subcmd, '--interval', '--compact']);
-    assert.equal(resValidNextFlag.status, 1);
-    assert.match(resValidNextFlag.stderr, /missing value for --interval/i);
+for (const retired of ['watch', 'statusline', 'sidecar', 'remote-control']) {
+  test(`agb ${retired}: exits 1 with v3.0.0 removal message`, () => {
+    const res = runAgb([retired]);
+    assert.equal(res.status, 1, `expected exit 1 for agb ${retired}, got ${res.status}`);
+    assert.match(res.stderr, /removed in v3\.0\.0/i);
   });
-
-  for (const badVal of ['0', '-5', 'abc', '10.5', '-w', '1e3']) {
-    test(`agb ${subcmd}: rejects invalid --interval '${badVal}' with exit code 1`, () => {
-      const res = runAgb([subcmd, '--interval', badVal]);
-      assert.equal(res.status, 1);
-      assert.match(res.stderr, /invalid --interval/i);
-    });
-  }
 }
-
-test('agb status and watch accept valid positive integer --interval', () => {
-  const repo = join(TMP, 'interval-ok-repo');
-  mkdirSync(join(repo, '.booster'), { recursive: true });
-  writeFileSync(join(repo, '.booster', 'run.json'), JSON.stringify({ runId: 'r-ok', startedAt: new Date().toISOString() }));
-  writeFileSync(join(repo, '.booster', 'report.json'), JSON.stringify({ runId: 'r-ok', merged: ['T1'], failed: {} }));
-
-  const statusRes = runAgb(['status', repo, '--interval', '25', '--compact'], {
-    env: { ...process.env, CI: '1' },
-  });
-  assert.equal(statusRes.status, 0, statusRes.stderr);
-
-  const watchRes = runAgb(['watch', repo, '--interval', '25', '--compact'], {
-    env: { ...process.env, CI: '1' },
-  });
-  assert.equal(watchRes.status, 0, watchRes.stderr);
-  assert.match(watchRes.stdout, /\[AGB Watch\] run r-ok/);
-});
 
 // --- (b) unknown --* flag rejection across subcommands ---
 
@@ -81,7 +47,6 @@ const UNKNOWN_FLAG_CASES = [
   { cmd: 'review', args: ['review', '.', '--bogus-flag'], label: 'review' },
   { cmd: 'preflight', args: ['preflight', 'plan.json', '--bogus-flag'], label: 'preflight' },
   { cmd: 'status', args: ['status', '.', '--bogus-flag'], label: 'status' },
-  { cmd: 'watch', args: ['watch', '.', '--bogus-flag'], label: 'watch' },
   { cmd: 'bootstrap', args: ['bootstrap', '--bogus-flag'], label: 'bootstrap' },
   { cmd: 'setup', args: ['setup', '--bogus-flag'], label: 'bootstrap' },
   { cmd: 'install', args: ['install', '--bogus-flag'], label: 'bootstrap' },
@@ -91,9 +56,7 @@ const UNKNOWN_FLAG_CASES = [
   { cmd: 'validate', args: ['validate', 'plan.json', '--bogus-flag'], label: 'validate' },
   { cmd: 'validate (flag first)', args: ['validate', '--bogus-flag'], label: 'validate' },
   { cmd: 'run', args: ['run', 'plan.json', '--bogus-flag'], label: 'run' },
-  { cmd: 'statusline', args: ['statusline', 'render', '--bogus-flag'], label: 'statusline' },
   { cmd: 'rescue', args: ['rescue', 'T-1', '--bogus-flag'], label: 'rescue' },
-  { cmd: 'sidecar', args: ['sidecar', '--bogus-flag'], label: 'sidecar' },
 ];
 
 for (const { cmd, args, label } of UNKNOWN_FLAG_CASES) {
@@ -104,7 +67,7 @@ for (const { cmd, args, label } of UNKNOWN_FLAG_CASES) {
   });
 }
 
-for (const sub of ['run', 'statusline', 'rescue', 'sidecar']) {
+for (const sub of ['run', 'rescue']) {
   test(`agb ${sub}: rejects unknown single-dash flag -z with exit code 1`, () => {
     const res = runAgb([sub, '-z']);
     assert.equal(res.status, 1, `expected exit 1 for agb ${sub} -z, got ${res.status} (stderr: ${res.stderr})`);
@@ -115,7 +78,7 @@ for (const sub of ['run', 'statusline', 'rescue', 'sidecar']) {
 test('agb status --ui still prints removed TUI migration message', () => {
   const res = runAgb(['status', TMP, '--ui']);
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /TUI flag has been removed.*agb sidecar/);
+  assert.match(res.stderr, /TUI flag has been removed.*agy agentview or agb status/);
 });
 
 // --- (c) applyDoctorFixes repository guard ---

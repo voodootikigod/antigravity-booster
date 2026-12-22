@@ -37,13 +37,13 @@ test('agb status --ui exits non-zero with migration message', () => {
   const repo = mkdtempSync(join(tmpdir(), 'agb-test-'));
   const res = spawnSync(process.execPath, [AGB_BIN, 'status', repo, '--ui']);
   assert.notEqual(res.status, 0);
-  assert.match(res.stderr.toString(), /TUI flag has been removed.*agb sidecar/);
+  assert.match(res.stderr.toString(), /TUI flag has been removed.*agy agentview or agb status/);
 });
 
 test('agb tui exits non-zero with migration message', () => {
   const res = spawnSync(process.execPath, [AGB_BIN, 'tui']);
   assert.notEqual(res.status, 0);
-  assert.match(res.stderr.toString(), /TUI has been removed.*agb sidecar/);
+  assert.match(res.stderr.toString(), /TUI has been removed.*agy agentview or agb status/);
 });
 
 
@@ -194,12 +194,13 @@ test('mcp resolveAgbEntry fails closed to bundled agb.mjs when bundled=true', as
   assert.deepStrictEqual(bundledEntry.args, [join(nonExistentDir, 'agb.mjs')]);
 });
 
-test('T-RA-4B: --follow help text describes keep-watching behavior, not log tailing', () => {
-  for (const args of [['--help'], ['help', 'status'], ['help', 'watch']]) {
-    const out = execFileSync(process.execPath, [AGB_BIN, ...args], { encoding: 'utf8' });
-    assert.match(out, /--follow \(keep watching after run completion\)/);
-    assert.doesNotMatch(out, /follow logs/i);
-  }
+test('v3.0.0: agb status help drops --follow and agb watch help reports removed', () => {
+  const statusHelp = execFileSync(process.execPath, [AGB_BIN, 'help', 'status'], { encoding: 'utf8' });
+  assert.match(statusHelp, /--json/);
+  assert.match(statusHelp, /--compact/);
+  assert.doesNotMatch(statusHelp, /--follow|--watch|--tui/);
+  const watchHelp = execFileSync(process.execPath, [AGB_BIN, 'help', 'watch'], { encoding: 'utf8' });
+  assert.match(watchHelp, /Removed\. Use agy agentview or \/swarm board instead\./);
 });
 
 test('T-RA-4B: agb plan --emit-workflow refuses to overwrite existing file without --force before compilePlan()', () => {
