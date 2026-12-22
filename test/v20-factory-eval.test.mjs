@@ -182,8 +182,6 @@ test('runLiveV20FactoryBenchmark passes all 4 pillars with exact schemas and inv
   // Pillar 4: Fleet Resilience & Economics
   assert.equal(fleetResilienceAndEconomics.ok, true);
   assert.equal(fleetResilienceAndEconomics.sameFamilyProsecutorDistinctVariant, true);
-  assert.equal(fleetResilienceAndEconomics.warmAcpReusedSingleProcess, true);
-  assert.equal(fleetResilienceAndEconomics.acpDisabledFallbackClean, true);
   assert.equal(fleetResilienceAndEconomics.runwayDetectsExhaustion, true);
   assert.equal(fleetResilienceAndEconomics.ledgerSplitEconomicsExact, true);
 });

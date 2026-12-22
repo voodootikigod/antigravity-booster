@@ -40,7 +40,6 @@ import {
 import { evaluatePayload } from '../hooks/policy/evaluate.mjs';
 import { PoolSet, estimatePlanQuotaRunway } from '../lib/pools.mjs';
 import { ORCHESTRATOR_MODELS, familyOf, sameFamilyProsecutorsFor } from '../lib/models.mjs';
-import { AcpReviewPool } from '../lib/acp-pool.mjs';
 import { FactoryLedger, computeRunEconomics } from '../lib/factory-ledger.mjs';
 
 const CANONICAL_MULTI_FILE_DIFF = [
@@ -566,56 +565,7 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
           })
         );
 
-        // (b) Warm AcpReviewPool single-PID reuse across 5 prompts + AGB_ACP_POOL='0' fallback
-        const responderPath = fileURLToPath(new URL('../test/fixtures/fake-agy-acp', import.meta.url));
-
-        const pool = new AcpReviewPool({
-          agyBin: process.execPath,
-          args: [responderPath, 'acp'],
-          cwd: tmpDir,
-          env: { ...process.env, AGB_ACP_POOL: '1' },
-        });
-
-        let warmReusedBeforeShutdown = false;
-        try {
-          const promptConfigs = [
-            { prompt: 'lens-1', model: 'gemini-4-neon-high', effort: 'high' },
-            { prompt: 'lens-2', model: 'claude-sonnet-5-5-high', effort: 'high' },
-            { prompt: 'lens-3', model: 'gemini-4-hydrogen-medium', effort: 'medium' },
-            { prompt: 'lens-4', model: 'gemini-4-neon-high', effort: 'xhigh' },
-            { prompt: 'lens-5', model: 'claude-opus-5-5-high', effort: 'high' },
-          ];
-          const responses = [];
-          for (const cfg of promptConfigs) responses.push(await pool.prompt(cfg));
-          const parsedOutputs = responses.filter((r) => r.ok).map((r) => JSON.parse(r.output));
-          const pids = parsedOutputs.map((p) => p.pid);
-          const counts = parsedOutputs.map((p) => p.count);
-          warmReusedBeforeShutdown = Boolean(
-            parsedOutputs.length === 5 &&
-            new Set(pids).size === 1 &&
-            counts.every((c, idx) => c === idx + 1) &&
-            pool.stats().activeWorkers === 1
-          );
-        } finally {
-          await pool.shutdown();
-        }
-        const warmAcpReusedSingleProcess = warmReusedBeforeShutdown && pool.stats().activeWorkers === 0;
-
-        const disabledPool = new AcpReviewPool({
-          agyBin: process.execPath,
-          args: [responderPath, 'acp'],
-          cwd: tmpDir,
-          env: { ...process.env, AGB_ACP_POOL: '0' },
-        });
-        let acpDisabledFallbackClean = false;
-        try {
-          const disRes = await disabledPool.prompt({ prompt: 'lens-disabled' });
-          acpDisabledFallbackClean = Boolean(disRes.ok === false && disRes.fallback === true && disabledPool.stats().activeWorkers === 0);
-        } finally {
-          await disabledPool.shutdown();
-        }
-
-        // (c) estimatePlanQuotaRunway + FactoryLedger / computeRunEconomics split economics
+        // (b) estimatePlanQuotaRunway + FactoryLedger / computeRunEconomics split economics
         const plan = {
           tickets: [
             { id: 'T1', tier: 'mid', pool_hint: 'gemini', edges: [{ to: 'T3' }] },
@@ -663,8 +613,8 @@ export async function runLiveFleetResilienceAndEconomicsBenchmark() {
           summary.avgStrike0YieldPct === 100 && summary.avgCacheHitPct === 45.7
         );
 
-        const ok = Boolean(sameFamilyProsecutorDistinctVariant && warmAcpReusedSingleProcess && acpDisabledFallbackClean && runwayDetectsExhaustion && ledgerSplitEconomicsExact);
-        return { ok, sameFamilyProsecutorDistinctVariant, warmAcpReusedSingleProcess, acpDisabledFallbackClean, runwayDetectsExhaustion, ledgerSplitEconomicsExact };
+        const ok = Boolean(sameFamilyProsecutorDistinctVariant && runwayDetectsExhaustion && ledgerSplitEconomicsExact);
+        return { ok, sameFamilyProsecutorDistinctVariant, runwayDetectsExhaustion, ledgerSplitEconomicsExact };
       }
     );
   } finally {

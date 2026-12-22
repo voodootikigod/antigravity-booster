@@ -6,7 +6,6 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { runPlan } from '../lib/scheduler.mjs';
-import { runRemoteSdkPlan } from '../lib/remote-sdk-worker.mjs';
 import { renderStatus } from '../lib/status.mjs';
 import { runAgy } from '../lib/agy.mjs';
 import { sweepToPlan } from '../lib/sweep.mjs';
@@ -77,17 +76,17 @@ const COMMANDS = {
   run: {
     args: '<plan.json>',
     desc: 'execute a ticket DAG (build → gate → prosecute → merge)',
-    flags: '[-c <n> (cap concurrent workers)] [--resume (skip already-merged tickets)] [--reset-rescue (clear rescue locks)] [--interactive (pause flailing Strike-2 ticket for /grill-me rescue without aborting siblings)] [--driver <local|remote-sdk> (execution driver)] [--dry-run (preview remote-sdk waves without spawning)] [--merge (verify and merge remote-sdk branches locally)]'
+    flags: '[-c <n> (cap concurrent workers)] [--resume (skip already-merged tickets)] [--reset-rescue (clear rescue locks)]'
   },
   'gate-ticket': {
     args: '<ticket-id> [repo]',
-    desc: 'execute deterministic zero-agy ADLC P5 verification (scope, rails-guard, sandboxed tests, learned checks, browserGate, hollow-test, gate-manifest)',
-    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)] [--browser-url <url> (loopback preview URL)] [--skip-browser (skip browser prosecutor)]'
+    desc: 'execute deterministic zero-agy ADLC P5 verification (scope, rails-guard, sandboxed tests, learned checks, hollow-test, gate-manifest)',
+    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
   },
   handoff: {
     args: '<ticket-id> [repo]',
     desc: 'run interactive single-ticket ADLC P5+P6 verification, cross-model prosecution, and handoff dossier',
-    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--browser-url <url> (loopback preview URL)] [--html <file> (write HTML P6 cockpit)] [--skip-hollow (skip hollow-test)] [--skip-browser (skip browser prosecutor)] [--autocommit (stage and commit dirty worktree)] [--no-prosecute (skip cross-model prosecutor)] [--prompt-only (emit prosecutor prompt without agy)] [--require-prosecutor (fail closed if agy unavailable)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
+    flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--html <file> (write HTML P6 cockpit)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-prosecute (skip cross-model prosecutor)] [--prompt-only (emit prosecutor prompt without agy)] [--require-prosecutor (fail closed if agy unavailable)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
   },
   rescue: {
     args: '<ticket-id> [repo]',
@@ -303,10 +302,6 @@ try {
     let planPath = 'plan.json';
     let resume = false;
     let resetRescue = false;
-    let driver = 'local';
-    let dryRun = false;
-    let interactive = false;
-    let merge = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '-c') {
         if (i + 1 >= rest.length || rest[i + 1].startsWith('-')) {
@@ -318,22 +313,6 @@ try {
           console.error(`agb: invalid concurrency '${rest[i]}'`);
           process.exit(1);
         }
-      } else if (rest[i] === '--driver') {
-        if (i + 1 >= rest.length || rest[i + 1].startsWith('-')) {
-          console.error('agb: missing value for --driver');
-          process.exit(1);
-        }
-        driver = rest[++i];
-        if (driver !== 'local' && driver !== 'remote-sdk') {
-          console.error(`agb: invalid --driver '${driver}' (expected 'local' or 'remote-sdk')`);
-          process.exit(1);
-        }
-      } else if (rest[i] === '--dry-run') {
-        dryRun = true;
-      } else if (rest[i] === '--merge') {
-        merge = true;
-      } else if (rest[i] === '--interactive') {
-        interactive = true;
       } else if (rest[i] === '--resume') {
         resume = true;
       } else if (rest[i] === '--reset-rescue') {
@@ -350,36 +329,28 @@ try {
       console.error('plan invalid:\n  ' + errors.join('\n  '));
       process.exit(1);
     }
-    if (driver === 'remote-sdk') {
-      const report = await runRemoteSdkPlan(plan, { concurrency, dryRun, merge, log: (m) => console.error(m) });
-      await new Promise((r) => process.stdout.write(`${JSON.stringify(report, null, 2)}\n`, r));
-      process.exit(report.ok ? 0 : 2);
-    }
-    const report = await runPlan(plan, { project, concurrency, resume, resetRescue, interactive });
+    const report = await runPlan(plan, { project, concurrency, resume, resetRescue });
     console.log(JSON.stringify(report, null, 2));
     process.exit((Object.keys(report.failed).length > 0 || Boolean(report.compromised)) ? 2 : 0);
   } else if (cmd === 'gate-ticket') {
-    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd', '--browser-url']);
+    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd']);
     rejectUnknownFlags(
       'gate-ticket',
       rest,
-      new Set(['--skip-hollow', '--skip-browser', '--autocommit', '--no-manifest', '--json']),
+      new Set(['--skip-hollow', '--autocommit', '--no-manifest', '--json']),
       valueFlags
     );
     let base = 'HEAD~1';
     let worktree = null;
     let testCmd = 'npm test';
     let buildCmd = null;
-    let browserUrl = null;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--base') base = rest[++i];
       else if (rest[i] === '--worktree') worktree = rest[++i];
       else if (rest[i] === '--test-cmd') testCmd = rest[++i];
       else if (rest[i] === '--build-cmd') buildCmd = rest[++i];
-      else if (rest[i] === '--browser-url') browserUrl = rest[++i];
     }
     const skipHollow = rest.includes('--skip-hollow');
-    const skipBrowser = rest.includes('--skip-browser');
     const autocommit = rest.includes('--autocommit') || Boolean(worktree);
     const noManifest = rest.includes('--no-manifest');
     const jsonOut = rest.includes('--json');
@@ -387,7 +358,7 @@ try {
     const ticketId = positional[0];
     const targetRepo = resolve(positional[1] ?? '.');
     if (!ticketId) {
-      console.error('usage: agb gate-ticket <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--browser-url <url>] [--skip-hollow] [--skip-browser] [--autocommit] [--no-manifest] [--json]');
+      console.error('usage: agb gate-ticket <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-manifest] [--json]');
       process.exit(1);
     }
     const res = await runGateTicket(targetRepo, ticketId, {
@@ -395,9 +366,7 @@ try {
       worktree: worktree ? resolve(targetRepo, worktree) : null,
       testCmd,
       buildCmd,
-      browserUrl,
       skipHollow,
-      skipBrowser,
       autocommit,
       recordManifest: !noManifest,
     });
@@ -411,13 +380,12 @@ try {
     }
     process.exit(res.ok ? 0 : 2);
   } else if (cmd === 'handoff') {
-    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd', '--browser-url', '--html']);
+    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd', '--html']);
     rejectUnknownFlags(
       'handoff',
       rest,
       new Set([
         '--skip-hollow',
-        '--skip-browser',
         '--autocommit',
         '--no-prosecute',
         '--prompt-only',
@@ -431,18 +399,15 @@ try {
     let worktree = null;
     let testCmd = 'npm test';
     let buildCmd = null;
-    let browserUrl = null;
     let htmlOut = null;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--base') base = rest[++i];
       else if (rest[i] === '--worktree') worktree = rest[++i];
       else if (rest[i] === '--test-cmd') testCmd = rest[++i];
       else if (rest[i] === '--build-cmd') buildCmd = rest[++i];
-      else if (rest[i] === '--browser-url') browserUrl = rest[++i];
       else if (rest[i] === '--html') htmlOut = rest[++i];
     }
     const skipHollow = rest.includes('--skip-hollow');
-    const skipBrowser = rest.includes('--skip-browser');
     const autocommit = rest.includes('--autocommit') || Boolean(worktree);
     const noProsecute = rest.includes('--no-prosecute');
     const promptOnly = rest.includes('--prompt-only');
@@ -453,7 +418,7 @@ try {
     const ticketId = positional[0];
     const targetRepo = resolve(positional[1] ?? '.');
     if (!ticketId) {
-      console.error('usage: agb handoff <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--browser-url <url>] [--html <file>] [--skip-hollow] [--skip-browser] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]');
+      console.error('usage: agb handoff <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--html <file>] [--skip-hollow] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]');
       process.exit(1);
     }
     const res = await runTicketHandoff(targetRepo, ticketId, {
@@ -461,10 +426,8 @@ try {
       worktree: worktree ? resolve(targetRepo, worktree) : null,
       testCmd,
       buildCmd,
-      browserUrl,
       htmlOut,
       skipHollow,
-      skipBrowser,
       autocommit,
       prosecute: !noProsecute,
       promptOnly,
