@@ -1,0 +1,17 @@
+{
+  "body": "1. Update .github/workflows/ci.yml so test (macos-latest, node 22.x) runs the targeted Seatbelt/Darwin test slice on pull_request and full npm test on push to main, while ubuntu-latest continues running full npm test on all triggers.\n2. Update docs/specs/v3-subtract-and-invert.md active wave status to Wave 2.",
+  "edges": [],
+  "id": "t-v3-w2b-ci-macos-slice",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh"
+  ],
+  "scope": [
+    ".github/workflows/ci.yml",
+    "docs/specs/v3-subtract-and-invert.md"
+  ],
+  "title": "Run fast Seatbelt/Darwin test slice on macos-latest PRs and full suite on main"
+}

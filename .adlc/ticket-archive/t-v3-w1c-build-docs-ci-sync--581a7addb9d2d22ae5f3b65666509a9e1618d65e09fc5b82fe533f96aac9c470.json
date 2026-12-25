@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-25T23:52:06.729Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "da3ad3af73f82582efadc3de78d7eb032a1c0b75348a55912419203678aefe1e",
+    "ticketHash": "326c270ba69e8d903ecbc2578bc8fb4f727bc08ac2e8b528a3264f2984ba235d",
+    "version": 1
+  },
   "body": "1. Remove sidecars/ and deleted modules from scripts/stage-marketplace-plugin.mjs, scripts/run-tests.mjs, and scripts/release-audit-collect.mjs.\n2. Guard optional sidecars scans in website/scripts/gen-reference.mjs, update website/env-docs.json, website/scripts/ia.json, removed.mdx (claims [C3, C11]), delete retired MDX pages, fix internal links, and run npm --prefix website run gen.\n3. Rebuild dist/ bundles with npm run build and verify digests.",
   "completed": true,
   "edges": [],
