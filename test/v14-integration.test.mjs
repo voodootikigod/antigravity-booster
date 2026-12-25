@@ -17,9 +17,7 @@ import { execFileSync } from 'node:child_process';
 import {
   runAgy,
   prepareBuilderContainment,
-  NdjsonWorkerDaemon,
   buildRoleSettingsProfile,
-  StreamWatchdog,
   resolveDynamicEffort,
 } from '../lib/agy.mjs';
 import {
@@ -28,7 +26,6 @@ import {
   resolveTicketGateConfig,
   executeSpeculativeMergeBatch,
   BanditModelRouter,
-  syncOverviewPaneState,
 } from '../lib/scheduler.mjs';
 import { compilePlanToWorkflow } from '../lib/plan.mjs';
 import { evaluatePayload } from '../hooks/policy/evaluate.mjs';
@@ -38,10 +35,8 @@ import { arbiterPrompt } from '../lib/review.mjs';
 const FAKE_AGY = join(process.cwd(), 'test', 'fixtures', 'fake-agy');
 const AGB_BIN = join(process.cwd(), 'bin', 'agb.mjs');
 
-test('v1.4 integration: runAgy supports --settings and --effort and re-exports NdjsonWorkerDaemon & StreamWatchdog', async () => {
-  assert.equal(typeof NdjsonWorkerDaemon, 'function');
+test('v1.4 integration: runAgy supports --settings and --effort and exports buildRoleSettingsProfile & resolveDynamicEffort', async () => {
   assert.equal(typeof buildRoleSettingsProfile, 'function');
-  assert.equal(typeof StreamWatchdog, 'function');
   assert.equal(typeof resolveDynamicEffort, 'function');
 
   const dir = mkdtempSync(join(tmpdir(), 'agb-v14-agy-'));
@@ -147,12 +142,6 @@ test('v1.4 integration: scheduler-verify delegation wrappers orchestrate context
     assert.deepEqual(batchRes.merged.sort(), ['T-OK1', 'T-OK2']);
     assert.equal(batchRes.failed.length, 1);
     assert.equal(batchRes.failed[0].id, 'T-BAD');
-
-    const ov = syncOverviewPaneState(
-      { runId: 'run-1', tickets: { 'T-OK1': { phase: 'merged' } } },
-      { repo: dir }
-    );
-    assert.equal(ov.ok, true);
 
     const router = new BanditModelRouter({ statsFile: join(dir, 'stats.jsonl') });
     router.recordOutcome({ model: 'gemini-4-neon-high', strike0Pass: true });

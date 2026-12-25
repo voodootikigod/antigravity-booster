@@ -50,8 +50,8 @@ import { evaluatePayload } from '../hooks/policy/evaluate.mjs';
 import { writeAdlcTickets } from '../lib/adlc-bridge.mjs';
 import { parseValidateOutput } from '../lib/migrate.mjs';
 import { stageMarketplacePlugin, validateStagedPluginStrict } from '../scripts/stage-marketplace-plugin.mjs';
-import { buildRoleSettingsProfile } from '../lib/ndjson-worker.mjs';
-import { StreamWatchdog, resolveDynamicEffort } from '../lib/stream-watchdog.mjs';
+import { buildRoleSettingsProfile } from '../lib/role-settings.mjs';
+import { resolveDynamicEffort } from '../lib/models.mjs';
 import { verifySymbolScopeDiff } from '../lib/context-slice.mjs';
 import { shouldRunTddSplit } from '../lib/tdd-split.mjs';
 import { BanditModelRouter } from '../lib/bandit-router.mjs';
@@ -213,9 +213,6 @@ export function loadBaseline(baselinePath = join(ROOT, 'evals', 'baseline.json')
  */
 export function runLiveV14HyperHarnessBenchmark() {
   const prof = buildRoleSettingsProfile('prosecutor');
-  const wd = new StreamWatchdog({ maxIdenticalFailures: 2 });
-  wd.observeStep({ step_type: 'tool', state: 'ERROR', tool_name: 'run_command', error: 'Command failed' });
-  const wdStatus = wd.observeStep({ step_type: 'tool', state: 'ERROR', tool_name: 'run_command', error: 'Command failed' });
   const effort = resolveDynamicEffort({ tier: 'mid' }, { strike: 1 });
   const symOk = verifySymbolScopeDiff(
     '--- a/lib/a.mjs\n+++ b/lib/a.mjs\n@@ -2,1 +2,1 @@\n-  return 1;\n+  return 2;\n',
@@ -242,7 +239,7 @@ export function runLiveV14HyperHarnessBenchmark() {
       prof?.permissions?.deny?.includes('mcp(*)'),
       Object.keys(prof ?? {}).sort().join(',') === 'allowNonWorkspaceAccess,permissions',
     ].every(Boolean),
-    watchdogDetectsErrorCycle: wdStatus.action === 'abort' && /in-turn flail detected/.test(wdStatus.reason),
+    roleSettingsProfileOk: Boolean(prof),
     dynamicEffortEscalatesOnStrike: effort.effort === 'xhigh' && effort.escalated === true,
     symbolRailsEnforced: symOk.ok === true,
     crossPoolTddTriggersOnFrontier: tdd === true,
@@ -1107,7 +1104,7 @@ ${dgRecipeRows}
 | **1. KV-Cache Prefix Alignment & \`CodeGraph\` Impacted-Test Slicing** | **${fmt(v20.pillars.kvCacheAndSlicing.fiveLensSharedPrefixPct, 1)}%** byte-identical shared prefix across 5 review lenses (vs. \`${fmt(v20.pillars.kvCacheAndSlicing.unalignedNonceSharedPrefixPct, 1)}%\` with unaligned header nonce); impacted-test slice runs **${v20.pillars.kvCacheAndSlicing.impactedTestFilesCount} / ${v20.pillars.kvCacheAndSlicing.fullSuiteFilesCount}** test files | **${v20.pillars.kvCacheAndSlicing.ok ? 'PASS' : 'FAIL'}** |
 | **2. Zero-Token \`gate.autofix\` Blueprints & Scope/Hash Containment** | Strike-0 formatting/lint drift repaired in **${v20.pillars.autofixBlueprint.autofixLlmTokens} LLM tokens**; out-of-scope autofix rolled back cleanly; SHA-256 tampered script rejected pre-execution | **${v20.pillars.autofixBlueprint.ok ? 'PASS' : 'FAIL'}** |
 | **3. Sealed Holdout (\`agb holdout\`) Anti-Reward-Hacking** | \`PreToolUse\` denies builder reads of \`.adlc/holdouts/\`; hardcoded reward-hacker blocked with **0** leaked file paths in sanitized symptoms; genuine implementation passes | **${v20.pillars.sealedHoldoutAntiGaming.ok ? 'PASS' : 'FAIL'}** |
-| **4. Warm \`AcpReviewPool\`, Zero-Claude Fallback, Quota Runway & \`FactoryLedger\`** | Single \`agy acp\` daemon reused across 5 prompts; distinct same-family prosecutor variant selected when Claude pool is \`0%\`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **${v20.pillars.fleetResilienceAndEconomics.ok ? 'PASS' : 'FAIL'}** |
+| **4. Zero-Claude Fallback, Quota Runway & \`FactoryLedger\`** | Distinct same-family prosecutor variant selected when Claude pool is \`0%\`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **${v20.pillars.fleetResilienceAndEconomics.ok ? 'PASS' : 'FAIL'}** |
 
 ### 6o. Committed Baseline Regression Ratchet (\`evals/baseline.json\`, Recorded \`${results.baselineRatchet.recordedAt}\`)
 

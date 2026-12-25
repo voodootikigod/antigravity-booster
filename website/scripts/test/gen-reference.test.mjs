@@ -16,7 +16,6 @@ const gen = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encodi
 
 // The §7.2 required list; each must be in env-docs.json vars and rendered (unless test-only).
 const REQUIRED = [
-  'ANTIGRAVITY_SIDECAR_WEB_PORT',
   'ANTIGRAVITY_CONVERSATION_ID',
   'ADLC_ADMIN_KEY',
   'ADLC_MANIFEST_KEY',
@@ -39,7 +38,6 @@ const REQUIRED = [
   'AGB_WORKER_MODE',
   'AGB_WORKER_TICKET',
   'AGB_STRICT_GATES',
-  'AGB_SIDECAR_PORT',
   'AGB_BUILD_MAX_TIMEOUT',
   'AGB_EVENT_PROGRESS_TIMEOUT',
   'AGB_KILL_GRACE_MS',
@@ -217,7 +215,7 @@ test('--extra-token makes the real env check fail and names the token (AC12)', (
   assert.match(r.stderr, /AGB_FAKE_TWO/);
 });
 
-test('env-docs.json carries every §7.2 required entry, rendered, with the sidecar security text', () => {
+test('env-docs.json carries every §7.2 required entry, rendered', () => {
   const docs = JSON.parse(readFileSync(path.join(WEBSITE, 'env-docs.json'), 'utf8'));
   const byName = new Map(docs.vars.map((v) => [v.name, v]));
   const rendered = readFileSync(path.join(WEBSITE, 'generated/environment.mdx'), 'utf8');
@@ -226,7 +224,6 @@ test('env-docs.json carries every §7.2 required entry, rendered, with the sidec
     assert.notEqual(byName.get(name).group, 'internal/test-only', `${name} must be rendered`);
     assert.match(rendered, new RegExp(`^\\| ${name} \\|`, 'm'), `${name} not rendered`);
   }
-  assert.match(byName.get('ANTIGRAVITY_SIDECAR_WEB_PORT').security, /disables token auth/);
   for (const v of docs.vars.filter((x) => x.group === 'internal/test-only'))
     assert.doesNotMatch(rendered, new RegExp(`\\b${v.name}\\b`));
   for (const name of ['ADLC_ANTIGRAVITY_PLUGIN_PATH', 'AGB_DEV_ALLOW_UNVERIFIED_PLUGIN'])

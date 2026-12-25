@@ -1,0 +1,47 @@
+{
+  "body": "1. Bump package.json and plugin.json to 3.0.0 and remove sidecars/ from package.json files.\n2. Add cleanupLegacyStatusLineSettings() in lib/bootstrap.mjs and lib/migrate.mjs before deleting lib/cli-statusline.mjs.\n3. Delete sidecars/, mcp/ui-views.mjs, skills/agb-sidecar/, skills/agb-watch/, commands/agb-sidecar.md, commands/agb-watch.md, and lib/{tui,hud,mux,terminal-osc,overview-pane,control-ipc,accept-tui,cli-statusline,remote-control}.mjs plus coupled tests.\n4. Slim lib/status.mjs, lib/accept.mjs, lib/handoff.mjs, lib/scheduler.mjs, lib/scheduler-verify.mjs, and restore mcp/server.mjs to zero lib/ imports with 11 CLI-backed tools.\n5. Convert sidecar, watch, statusline, and remote-control in bin/agb.mjs to Removed. exit-1 handlers; sync skills.",
+  "completed": true,
+  "edges": [
+    {
+      "to": "t-v3-w1c-build-docs-ci-sync"
+    }
+  ],
+  "id": "t-v3-w1b-retire-uis",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "package.json",
+    "plugin.json",
+    "lib/bootstrap.mjs",
+    "lib/migrate.mjs",
+    "lib/status.mjs",
+    "lib/accept.mjs",
+    "lib/handoff.mjs",
+    "lib/scheduler.mjs",
+    "lib/scheduler-verify.mjs",
+    "mcp/**",
+    "bin/agb.mjs",
+    "sidecars/**",
+    "skills/**",
+    "commands/**",
+    ".agents/skills/**",
+    ".claude/skills/**",
+    "lib/tui.mjs",
+    "lib/hud.mjs",
+    "lib/mux.mjs",
+    "lib/terminal-osc.mjs",
+    "lib/overview-pane.mjs",
+    "lib/control-ipc.mjs",
+    "lib/accept-tui.mjs",
+    "lib/cli-statusline.mjs",
+    "lib/remote-control.mjs",
+    "test/**"
+  ],
+  "title": "Bump to 3.0.0, delete sidecars and 10 UI/wrapper modules, slim survivors"
+}

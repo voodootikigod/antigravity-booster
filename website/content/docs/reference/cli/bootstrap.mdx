@@ -13,4 +13,4 @@ description: "Install or refresh the ADLC companion plugin, skills and the agb t
 
 - `--force` (or `-f`) and `--force-reinstall` are passed to the bootstrap routine ([bootstrap dispatch](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L293-L296)). `--force-reinstall` replaces an existing companion plugin or a modified shim.
 
-The aliases `agb setup`, `agb install` and `agb skills install|setup|bootstrap` run the same command. Bootstrap does not install the sidecar; that is opt-in with [`agb sidecar`](/docs/reference/cli/sidecar). The full walkthrough is in [Bootstrap](/docs/getting-started/bootstrap).
+The aliases `agb setup`, `agb install` and `agb skills install|setup|bootstrap` run the same command. Bootstrap does not install any sidecar dashboard (removed in v3.0.0; see [Removed and deprecated](/docs/reference/cli/removed)), and cleans up legacy v2.0 `agb statusline` entries from `~/.gemini/antigravity-cli/settings.json`. The full walkthrough is in [Bootstrap](/docs/getting-started/bootstrap).

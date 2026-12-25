@@ -44,7 +44,7 @@ function makeHandoffRepo() {
   return repo;
 }
 
-test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, requireProsecutor fail-closed, live fake-agy ship/block, and HTML dossier output', async () => {
+test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, requireProsecutor fail-closed, and live fake-agy ship', async () => {
   const repo = makeHandoffRepo();
   const htmlDir = mkdtempSync(join(tmpdir(), 'agb-handoff-html-'));
   const isolatedPoolsDir = join(htmlDir, 'isolated-pools');
@@ -116,20 +116,17 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
     assert.equal(reqFail.ok, false);
     assert.equal(reqFail.stage, 'prosecute_unavailable');
 
-    // 4. Live prosecution with fake-agy (ship) + HTML dossier output
-    const htmlOut = join(htmlDir, 'handoff.html');
+    // 4. Live prosecution with fake-agy (ship)
     const shipRes = await runTicketHandoff(repo, 'T-HO-1', {
       base: 'HEAD',
       testCmd: 'node -e "process.exit(0)"',
       sandbox: false,
       skipHollow: true,
       agyBin: FAKE_AGY,
-      htmlOut,
       recordManifest: false,
     });
     assert.equal(shipRes.ok, true, JSON.stringify(shipRes));
     assert.equal(shipRes.prosecution.verdict, 'ship');
-    assert.equal(existsSync(htmlOut), true);
     const md = formatHandoffMarkdown(shipRes);
     assert.match(md, /READY FOR P6 HANDOFF/);
     assert.match(md, /src\/widget\.mjs/);
@@ -287,7 +284,6 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
           testCmd: 'true',
           sandbox: false,
           skipHollow: true,
-          skipBrowser: true,
           requireProsecutor: true,
           agyBin: '/nonexistent/agb-r44-custom-bin',
           recordManifest: false,
@@ -410,7 +406,6 @@ test('runTicketHandoff: covers gate failure, prompt-only, zero-agy fallback, req
           testCmd: 'true',
           sandbox: false,
           skipHollow: true,
-          skipBrowser: true,
           promptOnly: true,
           recordManifest: false,
         });
@@ -596,7 +591,7 @@ test('extractInlinePlanComments and compilePlanDelta preserve untouched tickets,
   }
 });
 
-test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, and init --automations', () => {
+test('bin/agb.mjs CLI: wires handoff, gate-ticket, plan --delta, and init --automations, and rejects removed browser/html flags', () => {
   const repo = makeHandoffRepo();
   const initRepo = mkdtempSync(join(tmpdir(), 'agb-cli-init-auto-'));
   try {
@@ -604,17 +599,24 @@ test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, 
     const handoffHelp = execFileSync(process.execPath, [AGB_BIN, 'handoff', '--help'], { encoding: 'utf8' });
     assert.match(handoffHelp, /agb handoff <ticket-id> \[repo\]/);
     assert.match(handoffHelp, /--require-prosecutor/);
-    assert.match(handoffHelp, /--browser-url <url>/);
+    assert.doesNotMatch(handoffHelp, /--browser-url|--html/);
 
     const gateHelp = execFileSync(process.execPath, [AGB_BIN, 'gate-ticket', '--help'], { encoding: 'utf8' });
-    assert.match(gateHelp, /--skip-browser/);
-    assert.match(gateHelp, /--browser-url <url>/);
+    assert.doesNotMatch(gateHelp, /--skip-browser|--browser-url/);
 
     const planHelp = execFileSync(process.execPath, [AGB_BIN, 'plan', '--help'], { encoding: 'utf8' });
     assert.match(planHelp, /--delta <prev-plan\.json>/);
 
     const initHelp = execFileSync(process.execPath, [AGB_BIN, 'init', '--help'], { encoding: 'utf8' });
     assert.match(initHelp, /--automations/);
+
+    // Removed flags fail closed as unknown flags
+    const badHtml = spawnSync(process.execPath, [AGB_BIN, 'handoff', 'T-HO-1', repo, '--html', 'out.html'], { encoding: 'utf8' });
+    assert.equal(badHtml.status, 1);
+    assert.match(badHtml.stderr, /unknown flag '--html'/);
+    const badSkipBrowser = spawnSync(process.execPath, [AGB_BIN, 'gate-ticket', 'T-HO-1', repo, '--skip-browser'], { encoding: 'utf8' });
+    assert.equal(badSkipBrowser.status, 1);
+    assert.match(badSkipBrowser.stderr, /unknown flag '--skip-browser'/);
 
     // 2. Missing ticketId exits 1; empty diff exits 2
     const missingId = spawnSync(process.execPath, [AGB_BIN, 'handoff'], { encoding: 'utf8' });
@@ -623,7 +625,7 @@ test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, 
 
     const emptyHandoff = spawnSync(
       process.execPath,
-      [AGB_BIN, 'handoff', 'T-HO-1', repo, '--test-cmd', 'true', '--skip-hollow', '--skip-browser', '--no-manifest'],
+      [AGB_BIN, 'handoff', 'T-HO-1', repo, '--test-cmd', 'true', '--skip-hollow', '--no-manifest'],
       { encoding: 'utf8', env: { ...process.env, AGB_SANDBOX_GATES: '0' } }
     );
     assert.equal(emptyHandoff.status, 2);
@@ -642,7 +644,6 @@ test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, 
         '--test-cmd',
         'true',
         '--skip-hollow',
-        '--skip-browser',
         '--no-manifest',
         '--prompt-only',
       ],
@@ -662,7 +663,6 @@ test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, 
         '--test-cmd',
         'true',
         '--skip-hollow',
-        '--skip-browser',
         '--no-prosecute',
         '--no-manifest',
         '--json',
@@ -674,14 +674,14 @@ test('bin/agb.mjs CLI: wires handoff, gate-ticket --skip-browser, plan --delta, 
     assert.equal(parsedHandoff.ok, true);
     assert.equal(parsedHandoff.prosecution.mode, 'skipped');
 
-    // 4. gate-ticket CLI --skip-browser
+    // 4. gate-ticket CLI
     const gtCli = spawnSync(
       process.execPath,
-      [AGB_BIN, 'gate-ticket', 'T-HO-1', repo, '--base', 'HEAD', '--test-cmd', 'true', '--skip-hollow', '--skip-browser', '--no-manifest', '--json'],
+      [AGB_BIN, 'gate-ticket', 'T-HO-1', repo, '--base', 'HEAD', '--test-cmd', 'true', '--skip-hollow', '--no-manifest', '--json'],
       { encoding: 'utf8', env: { ...process.env, AGB_SANDBOX_GATES: '0' } }
     );
     assert.equal(gtCli.status, 0, gtCli.stderr);
-    assert.equal(JSON.parse(gtCli.stdout).stages.browserGate.skipped, true);
+    assert.equal(JSON.parse(gtCli.stdout).ok, true);
 
     // 5. plan --delta CLI missing value exits 1, valid --delta --prompt-only --json exits 0
     const badDelta = spawnSync(process.execPath, [AGB_BIN, 'plan', 'spec.md', '--delta'], { encoding: 'utf8' });

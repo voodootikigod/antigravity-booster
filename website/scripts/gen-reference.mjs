@@ -33,7 +33,7 @@ const GROUP_TITLES = {
   paths: 'Paths',
   adlc: 'ADLC toolkit',
 };
-const ENV_SCAN_DIRS = ['lib', 'bin', 'mcp', 'hooks', 'sidecars', 'scripts'];
+const ENV_SCAN_DIRS = ['lib', 'bin', 'mcp', 'hooks', 'scripts'];
 const ENV_TOKEN = /\b(?:(?:AGB|ADLC|ANTIGRAVITY)_[A-Z0-9_]+|PLUGIN_ROOT|AGY_BIN|TYPESAFE_API_KEY|GEMINI_API_KEY)\b/g;
 
 class GenError extends Error {
@@ -356,7 +356,6 @@ function genLayout(repo) {
   const listings = [];
   for (const [dir, depth] of [
     ['templates', 1],
-    ['sidecars', 1],
     ['dist', 2],
     ['vendor', 2],
   ]) {
@@ -463,7 +462,6 @@ function genModules(repo) {
   };
   add('lib', (r) => /^[^/]+\.mjs$/.test(r));
   add('hooks', (r) => r.endsWith('.mjs'));
-  add('sidecars', (r) => /^[^/]+\.mjs$/.test(r));
   add('mcp', (r) => /^[^/]+\.mjs$/.test(r));
   add('bin', (r) => /^[^/]+\.mjs$/.test(r));
   files.sort();

@@ -1,10 +1,10 @@
 ---
 title: "agb status"
-description: "Render the dashboard for a repository's current run, once or continuously."
+description: "Render a one-shot summary of a repository's current run."
 claims: [C11]
 ---
 
-`agb status` renders the current run's dashboard for a repository.
+`agb status` renders a one-shot summary of the current run for a repository.
 
 ## Synopsis
 
@@ -13,9 +13,7 @@ claims: [C11]
 ## Arguments and flags
 
 - `repo` is optional and defaults to the current directory ([C11](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L274-L280)).
-- `--watch` / `-w` re-renders continuously until the run ends; `--interval <ms>` sets the refresh period (default `200` ms in watch mode, `1000` ms otherwise).
-- `--tui` renders a one-shot TUI snapshot.
-- `--follow` keeps watching and polling after the run completes instead of exiting on completion.
-- `--compact` renders compact ticket rows.
+- `--json` emits machine-readable JSON output.
+- `--compact` renders compact phase-count ticket rows.
 
-The old `--ui` flag was removed; passing it exits 1 with a pointer to `agb sidecar` or `agb watch` (see [Removed and deprecated](/docs/reference/cli/removed)). For an interactive terminal dashboard use `agb watch`, or for a browser dashboard use [`agb sidecar`](/docs/reference/cli/sidecar).
+The old `--ui`, `--tui`, `--watch`, and `--follow` flags were removed in v3.0.0; passing `--ui` or `--tui` exits `1` with a pointer to `agy agentview` or `agb status` (see [Removed and deprecated](/docs/reference/cli/removed)). Use `agy agentview` or the `/swarm` board for live monitoring.

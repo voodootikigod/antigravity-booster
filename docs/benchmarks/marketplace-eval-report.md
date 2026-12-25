@@ -395,7 +395,7 @@ Evaluates an apples-to-apples 8-arm comparator ladder across a 6-ticket software
 | **1. KV-Cache Prefix Alignment & `CodeGraph` Impacted-Test Slicing** | **97.2%** byte-identical shared prefix across 5 review lenses (vs. `0.0%` with unaligned header nonce); impacted-test slice runs **1 / 5** test files | **PASS** |
 | **2. Zero-Token `gate.autofix` Blueprints & Scope/Hash Containment** | Strike-0 formatting/lint drift repaired in **0 LLM tokens**; out-of-scope autofix rolled back cleanly; SHA-256 tampered script rejected pre-execution | **PASS** |
 | **3. Sealed Holdout (`agb holdout`) Anti-Reward-Hacking** | `PreToolUse` denies builder reads of `.adlc/holdouts/`; hardcoded reward-hacker blocked with **0** leaked file paths in sanitized symptoms; genuine implementation passes | **PASS** |
-| **4. Warm `AcpReviewPool`, Zero-Claude Fallback, Quota Runway & `FactoryLedger`** | Single `agy acp` daemon reused across 5 prompts; distinct same-family prosecutor variant selected when Claude pool is `0%`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **PASS** |
+| **4. Zero-Claude Fallback, Quota Runway & `FactoryLedger`** | Distinct same-family prosecutor variant selected when Claude pool is `0%`; wave-level runway exhaustion detected; exact build/prosecution/review token split recorded | **PASS** |
 
 ### 6o. Committed Baseline Regression Ratchet (`evals/baseline.json`, Recorded `2026-11-02`)
 

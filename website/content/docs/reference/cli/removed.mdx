@@ -1,6 +1,7 @@
 ---
 title: "Removed and deprecated"
 description: "Commands and flags that were removed or deprecated, and what to use instead."
+claims: [C3, C11]
 ---
 
 These commands and flags still exist in the code only to print a pointer to their replacement. The table is generated from the `COMMANDS` table and the removal messages in `bin/agb.mjs`.
@@ -11,11 +12,20 @@ These commands and flags still exist in the code only to print a pointer to thei
 
 <include>../../../../generated/cli-tui.mdx</include>
 
-`agb tui` remains removed and exits `1` with a pointer to [`agb sidecar`](/docs/reference/cli/sidecar) (web sidecar) and [`agb watch`](/docs/reference/cli/watch) (interactive terminal TUI dashboard; see the v1.0.0 [tui handler](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L281-L283)).
+`agb tui` was removed and exits `1` with a pointer to `agy agentview` or [`agb status`](/docs/reference/cli/status) (see the v1.0.0 [tui handler](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L281-L283)).
 
 ## The status UI flag
 
-Passing `--ui` to `agb status` exits `1` with a pointer to `agb sidecar` and `agb watch` (use `agb status --tui` for a one-shot TUI snapshot or `agb watch` for the live dashboard; see [flag removal](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L269-L272)).
+Passing `--ui` to `agb status` exits `1` with a pointer to `agy agentview` or `agb status` (see the v1.0.0 [flag removal](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L269-L272)).
+
+## Removed in v3.0.0
+
+The following duplicate UI, HUD, and wrapper commands were removed in v3.0.0 in favor of native Antigravity surfaces:
+
+- **`agb sidecar`**: exits `1` and points to `agy agentview` or `/swarm` board. Historically it launched a local `127.0.0.1` HTTP server bound to a free port ([C3](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L386-L387), [C11](https://github.com/voodootikigod/antigravity-booster/blob/v1.0.0/bin/agb.mjs#L386-L387)).
+- **`agb watch`**: exits `1` and points to `agy agentview` or `/swarm` board.
+- **`agb statusline`**: exits `1` and points to native `agy` Usage Indicators in `/config`. (`agb bootstrap` automatically removes legacy `agb statusline` entries from `~/.gemini/antigravity-cli/settings.json` without touching custom commands.)
+- **`agb remote-control`**: exits `1` and points to `agy --remote-control` directly.
 
 ## agb import-brain
 

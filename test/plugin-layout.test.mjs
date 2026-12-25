@@ -22,10 +22,8 @@ const EXPECTED_COMMANDS = [
   'agb-review.md',
   'agb-run.md',
   'agb-shape.md',
-  'agb-sidecar.md',
   'agb-status.md',
   'agb-sync-models.md',
-  'agb-watch.md',
   'agb.md',
   'code-review.md',
   'implement-and-review.md',
@@ -139,7 +137,7 @@ test('layout: mcp_config.json launches the bundled MCP server via node with time
   const manifest = readJson('plugin.json');
   const mcpServerSrc = readFileSync(join(ROOT, 'mcp', 'server.mjs'), 'utf8');
   const registeredTools = [...mcpServerSrc.matchAll(/name:\s*['"](agb_[a-z0-9_]+)['"]/g)].map((m) => m[1]);
-  assert.ok(registeredTools.length >= 15, 'must extract MCP tools from mcp/server.mjs');
+  assert.equal(registeredTools.length, 11, 'must extract all 11 CLI-backed MCP tools from mcp/server.mjs');
   for (const [srv, srvCfg] of Object.entries(mcpCfg.mcpServers)) {
     const allTools = new Set([...Object.keys(srvCfg.tools || {}), ...registeredTools]);
     for (const tool of allTools) {
@@ -213,7 +211,7 @@ test('layout: MCP server source lives at mcp/server.mjs', () => {
   assert.ok(existsSync(join(ROOT, 'mcp', 'server.mjs')));
 });
 
-test('layout: the legacy .agents/ tree is gone (Appendix A D9, amended); .agents/ may hold only the generated skills mirror; top-level sidecars/ is the dashboard source', () => {
+test('layout: the legacy .agents/ tree is gone (Appendix A D9, amended); .agents/ may hold only the generated skills mirror; sidecars/ is removed in v3.0.0', () => {
   // Codex and agy discover repo skills at .agents/skills/, so that one generated
   // mirror (scripts/sync-skills.mjs) is allowed. Nothing else: no second editable
   // copy of sidecars, agents or skills sources.
@@ -222,7 +220,7 @@ test('layout: the legacy .agents/ tree is gone (Appendix A D9, amended); .agents
   for (const legacy of ['sidecars', 'agents', 'commands', 'hooks']) {
     assert.equal(existsSync(join(agentsDir, legacy)), false, `.agents/${legacy} is a legacy D9 tree`);
   }
-  assert.ok(statSync(join(ROOT, 'sidecars')).isDirectory());
+  assert.equal(existsSync(join(ROOT, 'sidecars')), false, 'sidecars/ removed in v3.0.0');
 });
 
 function agyAvailable() {
@@ -252,7 +250,7 @@ test('layout: agy plugin validate processes skills, agents, commands, mcpServers
   assert.match(out, /Validation passed/i, `Validation did not pass:\n${out}`);
 });
 
-test('layout: plugin.json has Marketplace discovery metadata, assets/logo.svg, rules/AGENTS.md, and 7 agb-* skills', () => {
+test('layout: plugin.json has Marketplace discovery metadata, assets/logo.svg, rules/AGENTS.md, and 16 user-facing skills', () => {
   const manifest = readJson('plugin.json');
   assert.equal(manifest.displayName, 'Booster');
   assert.equal(manifest.license, 'MIT');
@@ -285,10 +283,8 @@ test('layout: plugin.json has Marketplace discovery metadata, assets/logo.svg, r
     'agb-review',
     'agb-run',
     'agb-shape',
-    'agb-sidecar',
     'agb-status',
     'agb-sync-models',
-    'agb-watch',
     'code-review',
     'implement-and-review',
     'plan-review',
@@ -296,7 +292,7 @@ test('layout: plugin.json has Marketplace discovery metadata, assets/logo.svg, r
   assert.deepEqual(
     readdirSync(join(ROOT, 'skills')).sort(),
     expectedPluginSkills,
-    'root skills/ must hold strictly the 18 user-facing plugin skills (no internal maintainer skills)',
+    'root skills/ must hold strictly the 16 user-facing plugin skills (no internal maintainer skills)',
   );
   for (const skill of expectedPluginSkills) {
     const skillPath = join(ROOT, 'skills', skill, 'SKILL.md');

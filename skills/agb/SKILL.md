@@ -8,8 +8,8 @@ description: End-to-end autonomous software development orchestrator and umbrell
 Executes the complete Agentic Development Lifecycle (ADLC) 5-phase Factory
 workflow end-to-end for a requested feature, refactor, or architectural concept,
 or routes any specific subcommand (`shape`, `plan`, `preflight`, `run`, `gate-ticket`,
-`handoff`, `rescue`, `accept`, `holdout`, `statusline`, `review`, `distill`, `status`, `watch`,
-`sidecar`, `doctor`, `sync-models`, `init`, `bootstrap`, `migrate`, `pool`,
+`handoff`, `rescue`, `accept`, `holdout`, `review`, `distill`, `status`,
+`doctor`, `sync-models`, `init`, `bootstrap`, `migrate`, `pool`,
 `brains`, `sweep`).
 
 ## 5-Phase End-to-End Factory Pipeline
@@ -122,19 +122,15 @@ PRE_RUN_BASE_SHA=$(git rev-parse HEAD)
 ~/.local/bin/agb shape <spec.md | id> [repo-path] [--analyze] [--strict] [--sync-brain] [--max-ticket-scope <n>] [--json]
 ~/.local/bin/agb plan <id | spec.md> [repo-path] [--delta <prev-plan.json>] [--out <file>] [--emit-workflow <file.py>] [--estimate] [--prompt-only] [--json] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]
 ~/.local/bin/agb preflight [plan.json] [--no-coldstart] [--force-coldstart]
-~/.local/bin/agb run <plan.json> [-c <n>] [--resume] [--reset-rescue] [--interactive] [--driver <local|remote-sdk>] [--dry-run] [--merge]
-~/.local/bin/agb gate-ticket <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--browser-url <url>] [--skip-hollow] [--skip-browser] [--autocommit] [--no-manifest] [--json]
-~/.local/bin/agb handoff <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--browser-url <url>] [--html <file>] [--skip-hollow] [--skip-browser] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]
+~/.local/bin/agb run <plan.json> [-c <n>] [--resume] [--reset-rescue]
+~/.local/bin/agb gate-ticket <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-manifest] [--json]
+~/.local/bin/agb handoff <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]
 ~/.local/bin/agb rescue <ticket-id> [repo-path] [--continue] [--plan <plan.json>]
-~/.local/bin/agb accept [repo-path] [--base <ref>] [--json] [--markdown <file>] [--html <file>] [--mobile]
+~/.local/bin/agb accept [repo-path] [--base <ref>] [--json] [--markdown <file>]
 ~/.local/bin/agb holdout <list | run | clean> [repo-path] [--ticket <id>] [--run-id <id>] [--json]
-~/.local/bin/agb statusline <render | title | install | uninstall> [--force]
 ~/.local/bin/agb review [repo-path] [ref] [--plan <spec.md>] [--loop] [--five-lens] [--no-arbiter] [--prompt-only] [--thorough] [--dry-rounds <n>] [--seams-only] [--plan-file <plan.json>] [--delta <base-ref>] [--prior-findings <path>] [--no-codegraph] [--no-decision-engine]
 ~/.local/bin/agb distill [repo-path] [--apply] [--compile-checks] [--json]
-~/.local/bin/agb status [repo-path] [--watch] [-w] [--interval <ms>] [--tui] [--follow] [--compact] [--mobile]
-~/.local/bin/agb watch [repo-path] [--interval <ms>] [--follow] [--compact] [--mux] [--no-alerts]
-~/.local/bin/agb sidecar [repo-path] [--port <port>] [--cloud]
-~/.local/bin/agb remote-control [repo-path] [--dry-run] [--json]
+~/.local/bin/agb status [repo-path] [--json] [--compact]
 ~/.local/bin/agb doctor [repo-path] [--fix]
 ~/.local/bin/agb sync-models [--check] [--write] [--offline] [--json]
 ~/.local/bin/agb init [repo-path] [--cloud] [--automations] [--force] [--with-codegraph] [--decision-provider <jev|gemini-decisions|kev>]
@@ -142,7 +138,7 @@ PRE_RUN_BASE_SHA=$(git rev-parse HEAD)
 ~/.local/bin/agb migrate [--rollback] [--force-rollback] [--force] [--break-lock]
 ```
 
-If the `antigravity-booster_agb` MCP server is connected, you may instead invoke eager tools (`mcp_antigravity-booster_agb_status`, `mcp_antigravity-booster_agb_doctor`) or `call_mcp_tool(ServerName="antigravity-booster_agb", ToolName=...)` for `agb_shape`, `agb_plan`, `agb_preflight`, `agb_run`, `agb_review`, `agb_distill`, `agb_accept`, `agb_holdout`, `agb_flight_deck`, `agb_mission_control`, `agb_plan_viewer`, `agb_ticket_viewer`, `agb_manifest_viewer`, or `agb_init`.
+If the `antigravity-booster_agb` MCP server is connected, you may instead invoke eager tools (`mcp_antigravity-booster_agb_status`, `mcp_antigravity-booster_agb_doctor`) or `call_mcp_tool(ServerName="antigravity-booster_agb", ToolName=...)` for `agb_shape`, `agb_plan`, `agb_preflight`, `agb_run`, `agb_review`, `agb_distill`, `agb_accept`, `agb_holdout`, or `agb_init`.
 
 ## If the shim is missing
 

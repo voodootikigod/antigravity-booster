@@ -119,7 +119,6 @@ const COVERAGE_FILTERS = [
   '--test-coverage-include=bin/**',
   '--test-coverage-include=hooks/**',
   '--test-coverage-include=mcp/**',
-  '--test-coverage-include=sidecars/**',
   '--test-coverage-include=scripts/**',
   '--test-coverage-exclude=test/**',
   '--test-coverage-exclude=skills/**',

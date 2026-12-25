@@ -341,7 +341,7 @@ test('agb shape, watch, init, sync-models, and tui commands work as expected', (
 
   const tuiHelp = spawnSync(process.execPath, [AGB_BIN, 'help', 'tui'], { encoding: 'utf8' });
   assert.equal(tuiHelp.status, 0);
-  assert.match(tuiHelp.stdout, /Removed\. Use agb sidecar or agb watch instead\./);
+  assert.match(tuiHelp.stdout, /Removed\. Use agy agentview or agb status instead\./);
 });
 
 test('MCP server exposes agb_shape, agb_init, and extended agb_plan/agb_review/agb_doctor flags', async () => {
@@ -403,21 +403,24 @@ if (/agb\\.mjs$/.test(process.argv[1] ?? '')) appendFileSync(${JSON.stringify(lo
   assert.ok(recorded.some((a) => a[0] === 'review' && a.includes('--plan') && a.includes('--loop') && a.includes('--no-arbiter')));
 });
 
-test('CLI subprocess: agb run -c validation, agb watch, agb review --plan, agb plan --decompose, and run-tests --coverage', () => {
+test('CLI subprocess: agb run -c validation, agb status, agb watch removal, agb review --plan, agb plan --decompose, and run-tests --coverage', () => {
   const badC = spawnSync(process.execPath, [AGB_BIN, 'run', '-c', '0'], { encoding: 'utf8' });
   assert.equal(badC.status, 1);
   assert.match(badC.stderr, /invalid concurrency/);
 
-  const watchRepo = makeRepo('watch-cli-repo');
-  mkdirSync(join(watchRepo, '.booster'), { recursive: true });
-  writeFileSync(join(watchRepo, '.booster', 'run.json'), JSON.stringify({ runId: 'r1', startedAt: new Date().toISOString() }));
-  writeFileSync(join(watchRepo, '.booster', 'report.json'), JSON.stringify({ runId: 'r1', merged: ['T1'], failed: {} }));
-  const watchRes = spawnSync(process.execPath, [AGB_BIN, 'watch', watchRepo, '--interval', '20', '--compact'], {
-    encoding: 'utf8',
-    env: { ...process.env, CI: '1' },
-  });
-  assert.equal(watchRes.status, 0, watchRes.stderr);
-  assert.match(watchRes.stdout, /\[AGB Watch\] run r1/);
+  const statusRepo = makeRepo('status-cli-repo');
+  mkdirSync(join(statusRepo, '.booster'), { recursive: true });
+  writeFileSync(join(statusRepo, '.booster', 'run.json'), JSON.stringify({ runId: 'r1', startedAt: new Date().toISOString() }));
+  writeFileSync(join(statusRepo, '.booster', 'report.json'), JSON.stringify({ runId: 'r1', merged: ['T1'], failed: {} }));
+  const statusCompact = spawnSync(process.execPath, [AGB_BIN, 'status', statusRepo, '--compact'], { encoding: 'utf8' });
+  assert.equal(statusCompact.status, 0, statusCompact.stderr);
+  const statusJson = spawnSync(process.execPath, [AGB_BIN, 'status', statusRepo, '--json'], { encoding: 'utf8' });
+  assert.equal(statusJson.status, 0, statusJson.stderr);
+  assert.equal(JSON.parse(statusJson.stdout).runId, 'r1');
+
+  const watchRes = spawnSync(process.execPath, [AGB_BIN, 'watch', statusRepo], { encoding: 'utf8' });
+  assert.equal(watchRes.status, 1);
+  assert.match(watchRes.stderr, /removed in v3\.0\.0/i);
 
   const planRepo = makeRepo('plan-cli-repo');
   mkdirSync(join(planRepo, 'lib'), { recursive: true });

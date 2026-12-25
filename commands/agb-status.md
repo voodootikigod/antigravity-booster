@@ -3,16 +3,16 @@ name: agb-status
 description: View real-time build progress, quota pool meters, and ticket state for an Antigravity Booster run
 ---
 
-# /agb-status [repo-path] [--watch] [-w] [--tui] [--interval <ms>] [--follow] [--compact]
+# /agb-status [repo-path] [--compact] [--json]
 
-Renders the live execution status, ticket states, strikes, and quota pool metrics for a repository.
+Renders the one-shot execution status, ticket states, strikes, and quota pool metrics for a repository.
 
 ## How to run it
 
 Use your shell tool (`run_command`) to run the antigravity-booster terminal shim, passing the user's arguments through unchanged (quote each argument; never interpolate untrusted text into a larger shell string):
 
 ```sh
-~/.local/bin/agb status [repo-path] [--watch] [-w] [--tui] [--interval <ms>] [--follow] [--compact]
+~/.local/bin/agb status [repo-path] [--compact] [--json]
 ```
 
 Run it from the user's workspace, wait for it to finish, then report its output and exit code to the user.

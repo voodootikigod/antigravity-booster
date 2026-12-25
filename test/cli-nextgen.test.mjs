@@ -7,13 +7,14 @@
 //  - agb run --resume and --reset-rescue CLI flag forwarding
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync as execBin, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
 import { bootstrap } from '../lib/bootstrap.mjs';
+import { cleanupLegacyStatusLineSettings } from '../lib/migrate.mjs';
 
 const AGB_BIN = fileURLToPath(new URL('../bin/agb.mjs', import.meta.url));
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
@@ -56,97 +57,106 @@ function makeGitRepo(name) {
   return repo;
 }
 
-test('agb --version reports 2.0.0', () => {
+test('agb --version reports 3.0.0', () => {
   const res = runAgb(['--version']);
   assert.equal(res.status, 0, res.stderr);
-  assert.equal(res.stdout.trim(), '2.0.0');
+  assert.equal(res.stdout.trim(), '3.0.0');
 });
 
-test('agb statusline render, title, install, --force, uninstall, and bad action', () => {
-  const home = join(TMP, 'home-statusline');
-  const repo = makeGitRepo('repo-statusline');
-  writeFileSync(
-    join(repo, '.adlc', 'tickets', ticketFilename('T-42')),
-    JSON.stringify({ id: 'T-42', title: 'Widget', body: 'b', scope: ['src/**'], rails: ['lib/lock.mjs', 'lib/gates.mjs'], edges: [] })
-  );
+test('agb statusline exits 1 as removed in v3.0.0 and cleanupLegacyStatusLineSettings strips only legacy agb entries safely', () => {
+  const removedRes = runAgb(['statusline', 'render'], { input: '' });
+  assert.equal(removedRes.status, 1);
+  assert.match(removedRes.stderr, /removed in v3\.0\.0/i);
 
-  const env = { ...process.env, HOME: home, AGB_HOME_DIR: home, AGB_POOLS_DIR: join(home, 'pools') };
-  const future = new Date(Date.now() + 3600_000).toISOString();
-  const stdinPayload = JSON.stringify({
-    cwd: repo,
-    context_window: { used_percentage: 84, exceeds_200k_tokens: true },
-    quota: {
-      buckets: [
-        { id: 'gemini-5h', remaining_percentage: 72, reset_time: future },
-        { id: 'gemini-weekly', remaining_percentage: 88, reset_time: future },
-        { id: '3p-5h', remaining_percentage: 41, reset_time: future },
-        { id: '3p-weekly', remaining_percentage: 65, reset_time: future },
-      ],
-    },
-  });
+  // 1. Missing settings.json (ENOENT) -> { ok: true, changed: false }
+  const homeMissing = join(TMP, 'cleanup-missing');
+  mkdirSync(homeMissing, { recursive: true });
+  const rMissing = cleanupLegacyStatusLineSettings({ home: homeMissing });
+  assert.equal(rMissing.ok, true);
+  assert.equal(rMissing.changed, false);
 
-  const renderRes = runAgb(['statusline', 'render'], { env, input: stdinPayload });
-  assert.equal(renderRes.status, 0, renderRes.stderr);
-  assert.match(renderRes.stdout, /\[AGB\]/);
-  assert.match(renderRes.stdout, /T-42/);
-  assert.match(renderRes.stdout, /🔒2 rails/);
-  assert.match(renderRes.stdout, /G:72%/);
-  assert.match(renderRes.stdout, /C:41%/);
-  assert.match(renderRes.stdout, /!ROT/);
-  assert.equal(existsSync(join(home, 'pools', 'agb_statusline_quota.json')), true, 'Should write lock-free quota cache');
+  // 2. Symlinked .gemini, antigravity-cli, or settings.json -> fail closed with warning
+  const outsideDir = join(TMP, 'cleanup-outside');
+  mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = join(outsideDir, 'settings.json');
+  writeFileSync(outsideFile, JSON.stringify({ statusLine: { command: 'agb statusline render' } }));
 
-  const titleRes = runAgb(['statusline', 'title'], { env, input: stdinPayload });
-  assert.equal(titleRes.status, 0, titleRes.stderr);
-  assert.equal(titleRes.stdout.trim(), 'AGB · repo-statusline · T-42');
+  const homeSymGemini = join(TMP, 'cleanup-sym-gemini');
+  mkdirSync(homeSymGemini, { recursive: true });
+  symlinkSync(outsideDir, join(homeSymGemini, '.gemini'));
+  const rSymGemini = cleanupLegacyStatusLineSettings({ home: homeSymGemini });
+  assert.equal(rSymGemini.ok, false);
+  assert.equal(rSymGemini.changed, false);
+  assert.match(rSymGemini.warning, /symlink/i);
 
-  // Install into empty home
-  const instRes = runAgb(['statusline', 'install'], { env, input: '' });
-  assert.equal(instRes.status, 0, instRes.stderr);
-  const settingsPath = join(home, '.gemini', 'antigravity-cli', 'settings.json');
-  const settings1 = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  assert.equal(settings1.statusLine.stack_with_default, true);
-  assert.match(settings1.statusLine.command, /statusline render$/);
-  assert.match(settings1.title.command, /statusline title$/);
+  const homeSymFile = join(TMP, 'cleanup-sym-file');
+  mkdirSync(join(homeSymFile, '.gemini', 'antigravity-cli'), { recursive: true });
+  symlinkSync(outsideFile, join(homeSymFile, '.gemini', 'antigravity-cli', 'settings.json'));
+  const rSymFile = cleanupLegacyStatusLineSettings({ home: homeSymFile });
+  assert.equal(rSymFile.ok, false);
+  assert.equal(rSymFile.changed, false);
+  assert.match(rSymFile.warning, /symlink/i);
 
-  // Preserve custom user statusLine unless --force is passed
-  writeFileSync(
-    settingsPath,
-    JSON.stringify({
-      theme: 'solarized',
-      statusLine: { type: 'command', command: '/usr/local/bin/custom-bar' },
-      title: { type: 'command', command: '/usr/local/bin/custom-title' },
-    }, null, 2)
-  );
-  const preserveRes = runAgb(['statusline', 'install'], { env, input: '' });
-  assert.equal(preserveRes.status, 0, preserveRes.stderr);
-  const settingsPreserved = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  assert.equal(settingsPreserved.statusLine.command, '/usr/local/bin/custom-bar');
-  assert.equal(settingsPreserved.theme, 'solarized');
+  // 3. Invalid JSON / JSON array / primitive -> { ok: false, changed: false }
+  const homeBad = join(TMP, 'cleanup-bad-json');
+  const badCliDir = join(homeBad, '.gemini', 'antigravity-cli');
+  mkdirSync(badCliDir, { recursive: true });
+  const badPath = join(badCliDir, 'settings.json');
+  for (const raw of ['{invalid', '[]', '"hello"', 'null', '42']) {
+    writeFileSync(badPath, raw);
+    const rBad = cleanupLegacyStatusLineSettings({ home: homeBad });
+    assert.equal(rBad.ok, false, `expected ok:false for ${raw}`);
+    assert.equal(rBad.changed, false);
+  }
 
-  const forceRes = runAgb(['statusline', 'install', '--force'], { env, input: '' });
-  assert.equal(forceRes.status, 0, forceRes.stderr);
-  const settingsForced = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  assert.match(settingsForced.statusLine.command, /statusline render$/);
-  assert.equal(settingsForced.theme, 'solarized');
+  // 4. Custom user statusLine / title commands untouched
+  const homeCustom = join(TMP, 'cleanup-custom');
+  const customCliDir = join(homeCustom, '.gemini', 'antigravity-cli');
+  mkdirSync(customCliDir, { recursive: true });
+  const customPath = join(customCliDir, 'settings.json');
+  const customPayload = {
+    theme: 'solarized',
+    statusLine: { type: 'command', command: '/usr/local/bin/custom-bar' },
+    title: { type: 'command', command: 'echo statusline' },
+  };
+  writeFileSync(customPath, JSON.stringify(customPayload, null, 2));
+  const rCustom = cleanupLegacyStatusLineSettings({ home: homeCustom });
+  assert.equal(rCustom.ok, true);
+  assert.equal(rCustom.changed, false);
+  assert.deepEqual(JSON.parse(readFileSync(customPath, 'utf8')), customPayload);
 
-  // Uninstall removes only statusline entries and preserves unrelated settings
-  const uninstRes = runAgb(['statusline', 'uninstall'], { env, input: '' });
-  assert.equal(uninstRes.status, 0, uninstRes.stderr);
-  const settingsAfter = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  assert.equal(settingsAfter.statusLine, undefined);
-  assert.equal(settingsAfter.title, undefined);
-  assert.equal(settingsAfter.theme, 'solarized');
-
-  // Invalid subaction exits 1
-  const badRes = runAgb(['statusline', 'bogus'], { env, input: '' });
-  assert.equal(badRes.status, 1);
-  assert.match(badRes.stderr, /unknown statusline action 'bogus'/);
+  // 5. Legacy agb statusline render & title entries removed atomically (0600) while preserving custom keys
+  const homeLegacy = join(TMP, 'cleanup-legacy');
+  const legacyCliDir = join(homeLegacy, '.gemini', 'antigravity-cli');
+  mkdirSync(legacyCliDir, { recursive: true });
+  const legacyPath = join(legacyCliDir, 'settings.json');
+  writeFileSync(legacyPath, JSON.stringify({
+    theme: 'dark',
+    statusLine: { type: 'command', command: '/bin/sh -c "~/.local/bin/agb statusline render"' },
+    title: { type: 'command', command: '~/.local/bin/agb statusline title' },
+  }, null, 2));
+  const rLegacy = cleanupLegacyStatusLineSettings({ home: homeLegacy });
+  assert.equal(rLegacy.ok, true);
+  assert.equal(rLegacy.changed, true);
+  assert.deepEqual(JSON.parse(readFileSync(legacyPath, 'utf8')), { theme: 'dark' });
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(legacyPath).mode & 0o777, 0o600);
+  }
 });
 
-test('bootstrap() configures statusLine/title non-destructively and never fails on malformed settings.json', () => {
+test('bootstrap() cleans legacy agb statusLine/title entries and never fails on malformed settings.json', () => {
   const homeOk = join(TMP, 'home-bootstrap-ok');
   const fakeState = join(TMP, 'bootstrap-fake-state');
   mkdirSync(fakeState, { recursive: true });
+  mkdirSync(join(homeOk, '.gemini', 'antigravity-cli'), { recursive: true });
+  writeFileSync(
+    join(homeOk, '.gemini', 'antigravity-cli', 'settings.json'),
+    JSON.stringify({
+      theme: 'nord',
+      statusLine: { type: 'command', command: '~/.local/bin/agb statusline render' },
+      title: { type: 'command', command: '~/.local/bin/agb statusline title' },
+    })
+  );
 
   // Pre-seed a compatible higher-version companion plugin so bootstrap preserves it offline
   const companionDir = join(homeOk, '.gemini', 'config', 'plugins', 'adlc-antigravity');
@@ -177,8 +187,9 @@ exit 0
     bootstrap({ home: homeOk, agyBin: stubAgy });
     assert.notEqual(process.exitCode, 1, 'bootstrap should succeed cleanly');
     const settings = JSON.parse(readFileSync(join(homeOk, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
-    assert.equal(settings.statusLine.stack_with_default, true);
-    assert.match(settings.title.command, /statusline title$/);
+    assert.equal(settings.statusLine, undefined);
+    assert.equal(settings.title, undefined);
+    assert.equal(settings.theme, 'nord');
 
     // Malformed settings.json emits warning and does NOT fail bootstrap
     const homeBad = join(TMP, 'home-bootstrap-bad');
@@ -554,7 +565,7 @@ test('agb plan --estimate [--json] forecasts wave-by-wave quota burn offline wit
   assert.equal(existsSync(join(poolsDir, 'agb_pools_v2.json')), false);
 });
 
-test('agb accept [--base --json --markdown] and agb watch [--mux / --mux=zellij] operate offline without mutating git refs', () => {
+test('agb accept [--base --json --markdown] operates offline without mutating git refs and agb watch exits 1', () => {
   const repo = makeGitRepo('repo-cli-accept-mux');
   const baseSha = execBin('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(join(repo, 'src', 'caller.js'), 'import { base } from "./base.js";\nexport const v = base + 1;\n');
@@ -581,21 +592,9 @@ test('agb accept [--base --json --markdown] and agb watch [--mux / --mux=zellij]
   assert.equal(runAgb(['accept', repo, '--base']).status, 1);
   assert.equal(runAgb(['accept', repo, '--bogus-flag']).status, 1);
 
-  // Unsupported mux (zellij) must exit 1 cleanly
-  const zellijRes = runAgb(['watch', repo, '--mux=zellij']);
-  assert.equal(zellijRes.status, 1);
-  assert.match(zellijRes.stderr, /Unsupported multiplexer 'zellij'/);
-
-  // Bare --mux before [repo] must NOT consume [repo] as mux mode and must exit 0 on completed run.json
-  mkdirSync(join(repo, '.booster'), { recursive: true });
-  writeFileSync(
-    join(repo, '.booster', 'run.json'),
-    JSON.stringify({ runId: 'run-mux-done', startedAt: new Date().toISOString(), done: true, report: { merged: ['T1'], failed: {} } })
-  );
-  const muxAutoRes = runAgb(['watch', '--mux', repo, '--no-alerts'], {
-    env: { ...process.env, TMUX: '', HERDR_ENV: '', HERDR_PANE_ID: '', CMUX_WORKSPACE_ID: '', CMUX_SOCKET_PATH: '' },
-  });
-  assert.equal(muxAutoRes.status, 0, muxAutoRes.stderr);
+  const watchRes = runAgb(['watch', repo]);
+  assert.equal(watchRes.status, 1);
+  assert.match(watchRes.stderr, /removed in v3\.0\.0/i);
 });
 
 test('agb distill --compile-checks and agb holdout <list|run|clean> operate offline with sanitized outputs', async () => {
