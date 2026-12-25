@@ -55,8 +55,13 @@ jobs:
         # package.json rather than silently resolving something else.
         run: npm ci
 
-      - name: Run tests
+      - name: Run tests (full suite)
+        if: runner.os != 'macOS' || github.event_name != 'pull_request'
         run: npm test
+
+      - name: Run tests (macOS Seatbelt & Darwin PR slice)
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        run: node scripts/run-tests.mjs test/holdout.test.mjs test/hook-runner.test.mjs test/scheduler-consensus-fix.test.mjs test/gate-ticket-and-prompt-only.test.mjs test/prosecute.test.mjs test/audit-scheduler-sidecar.test.mjs test/v14-integration.test.mjs test/worktrees-codegraph.test.mjs test/pools.test.mjs
 
   coverage:
     # Thresholds are a ratchet against regression, not a target: they sit just
