@@ -27,12 +27,13 @@ test('findExternalSpecifiers: catches static, side-effect, re-export, dynamic an
   assert.deepEqual(findExternalSpecifiers(src), ['@adlc/core', '@adlc/tickets', 'left-pad', 'minimatch', 'side-effect-pkg']);
 });
 
-test('DEFAULT_BUNDLES covers all six shipped bundles (incl. vendored adlc, syntax-check-typescript, and watchdog)', async () => {
+test('DEFAULT_BUNDLES covers all seven shipped bundles (incl. lifecycle.bundle.mjs, vendored adlc, syntax-check-typescript, and watchdog)', async () => {
   const { DEFAULT_BUNDLES, BUNDLE_ALLOWED_OPTIONAL_PROBES } = await import('../scripts/check-bundle-externals.mjs');
   assert.deepEqual(DEFAULT_BUNDLES, [
     'dist/agb.mjs',
     'dist/mcp-server.mjs',
     'dist/hooks/pre-tool-use.bundle.mjs',
+    'dist/hooks/lifecycle.bundle.mjs',
     'vendor/adlc/dist/adlc.bundle.mjs',
     'vendor/adlc/dist/syntax-check-typescript.mjs',
     'vendor/adlc/dist/watchdog.mjs',

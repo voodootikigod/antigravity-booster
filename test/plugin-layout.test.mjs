@@ -59,7 +59,7 @@ test('layout: root plugin.json is a minimal valid manifest named antigravity-boo
   }
 });
 
-test('layout: hooks.json registers the 6-event agb-policy-guard lifecycle suite (spec §4.1 + v2 Wave 4 D3)', () => {
+test('layout: hooks.json registers the 4-event agb-policy-guard zero-tax suite (v3.0.0 Wave 2)', () => {
   assert.deepEqual(readJson('hooks.json'), {
     'agb-policy-guard': {
       PreToolUse: [
@@ -76,11 +76,11 @@ test('layout: hooks.json registers the 6-event agb-policy-guard lifecycle suite 
       ],
       PostToolUse: [
         {
-          matcher: '*',
+          matcher: 'run_command|write_to_file|write_file|replace_file_content|multi_replace_file_content|edit_file|create_file|save_file|delete_file|delete_directory|move|sed_file|edit_notebook|notebook_edit|write_blob',
           hooks: [
             {
               type: 'command',
-              command: '/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostToolUse',
+              command: '/bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs PostToolUse',
               timeout: 10,
             },
           ],
@@ -93,24 +93,10 @@ test('layout: hooks.json registers the 6-event agb-policy-guard lifecycle suite 
           timeout: 10,
         },
       ],
-      PreInvocation: [
-        {
-          type: 'command',
-          command: '/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PreInvocation',
-          timeout: 10,
-        },
-      ],
-      PostInvocation: [
-        {
-          type: 'command',
-          command: '/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostInvocation',
-          timeout: 10,
-        },
-      ],
       Stop: [
         {
           type: 'command',
-          command: '/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs Stop',
+          command: '/bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs Stop',
           timeout: 10,
         },
       ],
