@@ -8365,7 +8365,7 @@ function resolveDynamicEffort(ticket = {}, {
     cliEffort
   };
 }
-var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, ORCHESTRATOR_MODELS, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, PROSECUTORS, PROSECUTOR_CANDIDATES, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, ROLE_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, DYNAMIC_EFFORT_BASE_MODELS, RISK_TIERED_PROSECUTOR_CANDIDATES;
+var MODELS, ALL_MODELS, MODEL_ALIASES, EFFORTS, ENTERPRISE_MODEL_ALIASES, RETIRED_FLASH_GENERATIONS, retiredEntries, RETIRED_MODEL_MAP, ORCHESTRATOR_MODELS, FRONTIER_NO_ORCHESTRATOR, TIER_CANDIDATES, PROSECUTORS, DIRECT_LLM_MODELS, PROSECUTOR_CANDIDATES, CODE_ARL_LENSES, PLAN_ARL_LENSES, ARL_LENS_MODELS, ROLE_MODELS, runtimeState, routingAls, VALID_EFFORTS, SLUG_EFFORT_LADDER, DYNAMIC_EFFORT_BASE_MODELS, RISK_TIERED_PROSECUTOR_CANDIDATES;
 var init_models = __esm({
   "lib/models.mjs"() {
     MODELS = {
@@ -8502,6 +8502,12 @@ var init_models = __esm({
       claude: "gemini-4-neon-high",
       "gpt-oss": "gemini-4-neon-high"
     };
+    DIRECT_LLM_MODELS = Object.freeze({
+      geminiFast: "gemini-2.5-flash",
+      geminiPro: "gemini-2.5-pro",
+      anthropicOpus: "claude-opus-4-20250514",
+      anthropicSonnet: "claude-sonnet-4-20250514"
+    });
     PROSECUTOR_CANDIDATES = {
       gemini: ["claude-sonnet-5-5-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-high"],
       claude: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-helium-high", "gemini-4-hydrogen-high"],
@@ -25998,12 +26004,12 @@ function nonEmptyEnv(env, key2) {
 function mapGeminiModel(model, env) {
   const override = nonEmptyEnv(env, "AGB_DIRECT_GEMINI_MODEL");
   if (override) return override;
-  return /gemini-helium|gemini-4-hydrogen|flash/i.test(String(model ?? "")) ? "gemini-2.5-flash" : "gemini-2.5-pro";
+  return /gemini-helium|gemini-4-hydrogen|flash/i.test(String(model ?? "")) ? DIRECT_LLM_MODELS.geminiFast : DIRECT_LLM_MODELS.geminiPro;
 }
 function mapAnthropicModel(model, env) {
   const override = nonEmptyEnv(env, "AGB_DIRECT_ANTHROPIC_MODEL");
   if (override) return override;
-  return /claude-opus/i.test(String(model ?? "")) ? "claude-opus-4-20250514" : "claude-sonnet-4-20250514";
+  return /claude-opus/i.test(String(model ?? "")) ? DIRECT_LLM_MODELS.anthropicOpus : DIRECT_LLM_MODELS.anthropicSonnet;
 }
 function resolveDirectProvider({ model, builderModel, env = process.env } = {}) {
   if (env?.AGB_DIRECT_LLM === "0") {
