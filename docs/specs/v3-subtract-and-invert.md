@@ -2,7 +2,7 @@
 
 - **Status:** Owner-approved (`2026-12-22`)
 - **Target:** `v3.0.0` (4 sequential PR waves atop `main@07d374b`)
-- **Active Wave:** Wave 2 (`feat/v3-w2-zero-tax-hooks`)
+- **Active Wave:** Wave 3 (`feat/v3-w3-invert-kernel`)
 
 ## Strategic Objective
 

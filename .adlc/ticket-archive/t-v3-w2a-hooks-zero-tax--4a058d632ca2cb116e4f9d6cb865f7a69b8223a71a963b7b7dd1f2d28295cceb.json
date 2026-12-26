@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-26T10:53:39.950Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "4ec9e1e93730723fe2662da49fe3c670035e74e8d91bb5187475dfd796ce3470",
+    "ticketHash": "5b0c94a661b2d2aa18a76df1dce6baae990a537296428c443ba7303be90cfce7",
+    "version": 1
+  },
   "body": "1. Remove PreInvocation and PostInvocation from hooks.json and hooks/lifecycle.mjs (retain PostToolUse dirty-tracking and single-shot Stop).\n2. Narrow PostToolUse matcher in hooks.json to mutating file tools + run_command.\n3. Bundle hooks/lifecycle.mjs to dist/hooks/lifecycle.bundle.mjs in package.json build:hooks, point hooks.json at dist/hooks/lifecycle.bundle.mjs, and add it to scripts/check-bundle-externals.mjs.\n4. Add <1ms interactive pure-read fast-path in hooks/pre-tool-use.mjs for non-worker calls not referencing holdouts/settings/traversal/symlinks, falling through to evaluatePayload() otherwise.\n5. Trim BOOSTER_MCP_TOOLS in hooks/policy/constants.mjs to the 11 active v3.0.0 tools and clean dead READONLY_BOOSTER_CONTROL_ACTIONS in hooks/policy/evaluate.mjs.\n6. Update affected tests, website docs/partials, and dist/ bundles.",
   "completed": true,
   "edges": [

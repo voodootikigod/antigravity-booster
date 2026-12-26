@@ -1,4 +1,12 @@
 {
+  "_adlcArchive": {
+    "archivedAt": "2026-12-26T10:53:40.729Z",
+    "reason": "completed",
+    "sourceRevision": null,
+    "sourceStoreHash": "a90f73ccbd5db8aee09690995a6855509cf4c6ccf451ae14834cd0baccac716c",
+    "ticketHash": "f7c3e980760bc220b128a52e63d7edf1c7adf7a01e6016e35184c7208fc15980",
+    "version": 1
+  },
   "body": "1. Update .github/workflows/ci.yml so test (macos-latest, node 22.x) runs the targeted Seatbelt/Darwin test slice on pull_request and full npm test on push to main, while ubuntu-latest continues running full npm test on all triggers.\n2. Update docs/specs/v3-subtract-and-invert.md active wave status to Wave 2.",
   "completed": true,
   "edges": [],
