@@ -6,6 +6,7 @@
     "run",
     "gate-ticket",
     "handoff",
+    "integrate",
     "rescue",
     "accept",
     "holdout",

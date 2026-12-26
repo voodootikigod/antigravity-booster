@@ -15,6 +15,7 @@ import { preflight } from '../lib/preflight.mjs';
 import { listBrains, brainToPlan } from '../lib/brain.mjs';
 import { validatePlan, compilePlan, compilePlanToWorkflow, buildPlanPrompts } from '../lib/plan.mjs';
 import { runGateTicket } from '../lib/gate-ticket.mjs';
+import { integrateTicket, formatIntegrateMarkdown } from '../lib/integrate.mjs';
 import { runTicketHandoff, formatHandoffMarkdown } from '../lib/handoff.mjs';
 import { distillRunDefenses } from '../lib/distill.mjs';
 import {
@@ -75,6 +76,11 @@ const COMMANDS = {
     desc: 'run interactive single-ticket ADLC P5+P6 verification, cross-model prosecution, and handoff dossier',
     flags: '[--base <ref> (git base ref)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--skip-hollow (skip hollow-test)] [--autocommit (stage and commit dirty worktree)] [--no-prosecute (skip cross-model prosecutor)] [--prompt-only (emit prosecutor prompt without agy)] [--require-prosecutor (fail closed if agy unavailable)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
   },
+  integrate: {
+    args: '<ticket-id> [repo]',
+    desc: 'zero-agy transactional merge engine (rebase, scope/rail/oracle checks, 4-phase journal, CAS advance, worktree cleanup)',
+    flags: '[--base <ref> (git base branch, default main)] [--worktree <dir> (candidate worktree)] [--test-cmd <cmd> (test command)] [--build-cmd <cmd> (build command)] [--skip-hollow (skip hollow-test)] [--allow-breaking-tests (skip Pass 1 baseline regression)] [--autocommit (stage and commit dirty worktree)] [--no-manifest (skip gate-manifest recording)] [--json (emit JSON)]'
+  },
   rescue: {
     args: '<ticket-id> [repo]',
     desc: 'launch an interactive clean-host agy rescue session for a failed ticket and verify/merge on exit',
@@ -101,7 +107,7 @@ const COMMANDS = {
     args: '<id | spec.md> [repo]',
     desc: 'compile an Antigravity brain plan or spec file into plan.json',
     extended: 'convert → validate → overlap/coldstart/parallax gates with feedback loop → advisory premortem',
-    flags: '[--delta <prev-plan.json> (incrementally recompile modified/commented tickets)] [--estimate (forecast quota burn without writing files)] [--prompt-only (emit conversion/premortem/parallax prompts without agy)] [--json (emit JSON)] [--out <file> (output plan path)] [--emit-workflow <file.py> (emit native run_workflow script)] [--force (overwrite existing)] [--decompose (split wide tickets)] [--max-ticket-scope <n> (max files per ticket)] [--no-fast-path (force LLM conversion)] [--no-coldstart (skip coldstart)] [--no-parallax (skip parallax)] [--no-premortem (skip premortem)]'
+    flags: '[--delta <prev-plan.json> (incrementally recompile modified/commented tickets)] [--estimate (forecast quota burn without writing files)] [--prompt-only (emit conversion/premortem/parallax prompts without agy)] [--json (emit JSON)] [--out <file> (output plan path)] [--emit-workflow <file.py> (emit native run_workflow script)] [--workflow-harness (emit top-level await script for /run-workflow)] [--force (overwrite existing)] [--decompose (split wide tickets)] [--max-ticket-scope <n> (max files per ticket)] [--no-fast-path (force LLM conversion)] [--no-coldstart (skip coldstart)] [--no-parallax (skip parallax)] [--no-premortem (skip premortem)]'
   },
   distill: {
     args: '[repo]',
@@ -402,6 +408,62 @@ try {
       console.error(`handoff ${ticketId}: FAIL [${res.stage}] — ${res.error}`);
     }
     process.exit(res.ok ? 0 : 2);
+  } else if (cmd === 'integrate') {
+    const valueFlags = new Set(['--base', '--worktree', '--test-cmd', '--build-cmd']);
+    rejectUnknownFlags(
+      'integrate',
+      rest,
+      new Set(['--skip-hollow', '--allow-breaking-tests', '--autocommit', '--no-manifest', '--json']),
+      valueFlags
+    );
+    let base = 'main';
+    let worktree = null;
+    let testCmd;
+    let buildCmd = null;
+    for (let i = 0; i < rest.length; i++) {
+      if (valueFlags.has(rest[i])) {
+        if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) {
+          console.error(`agb: missing value for ${rest[i]}`);
+          process.exit(1);
+        }
+        const val = rest[++i];
+        if (rest[i - 1] === '--base') base = val;
+        else if (rest[i - 1] === '--worktree') worktree = val;
+        else if (rest[i - 1] === '--test-cmd') testCmd = val;
+        else if (rest[i - 1] === '--build-cmd') buildCmd = val;
+      }
+    }
+    const skipHollow = rest.includes('--skip-hollow');
+    const allowBreakingTests = rest.includes('--allow-breaking-tests');
+    const autocommit = rest.includes('--autocommit');
+    const noManifest = rest.includes('--no-manifest');
+    const jsonOut = rest.includes('--json');
+    const positional = extractPositionalArgs(rest, valueFlags);
+    const ticketId = positional[0];
+    const targetRepo = resolve(positional[1] ?? '.');
+    if (!ticketId) {
+      console.error('usage: agb integrate <ticket-id> [repo] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--allow-breaking-tests] [--autocommit] [--no-manifest] [--json]');
+      process.exit(1);
+    }
+    const res = await integrateTicket(targetRepo, ticketId, {
+      base,
+      worktree: worktree ? resolve(targetRepo, worktree) : null,
+      ...(testCmd !== undefined ? { testCmd } : {}),
+      buildCmd,
+      skipHollow,
+      allowBreakingTests,
+      autocommit,
+      recordManifest: !noManifest,
+      log: (msg) => console.error(msg),
+    });
+    if (jsonOut) {
+      await new Promise((r) => process.stdout.write(`${JSON.stringify(res, null, 2)}\n`, r));
+    } else if (res.ok) {
+      await new Promise((r) => process.stdout.write(formatIntegrateMarkdown(res), r));
+    } else {
+      console.error(`integrate ${ticketId}: FAIL [${res.kind}] — ${res.error}`);
+    }
+    process.exit(res.ok ? 0 : res.kind === 'invalid_ticket_id' ? 1 : 2);
   } else if (cmd === 'rescue') {
     rejectUnknownFlags('rescue', rest, new Set(['--continue']), new Set(['--plan']));
     let planPath;
@@ -681,7 +743,7 @@ try {
     rejectUnknownFlags(
       'plan',
       rest,
-      new Set(['--estimate', '--prompt-only', '--json', '--force', '--decompose', '--no-fast-path', '--no-coldstart', '--no-parallax', '--no-premortem']),
+      new Set(['--estimate', '--prompt-only', '--json', '--force', '--decompose', '--workflow-harness', '--no-fast-path', '--no-coldstart', '--no-parallax', '--no-premortem']),
       planValueFlags
     );
     // The plan itself is authored in Antigravity (GUI plan mode or an agy
@@ -694,6 +756,7 @@ try {
     const promptOnly = rest.includes('--prompt-only');
     const jsonOut = rest.includes('--json');
     const decompose = rest.includes('--decompose');
+    const workflowHarness = rest.includes('--workflow-harness');
     const noFastPath = rest.includes('--no-fast-path');
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--out') {
@@ -731,7 +794,7 @@ try {
     const id = positional[0];
     const repo = positional[1] ?? '.';
     if (!id || !out) {
-      console.error('usage: agb plan <brain-id-or-prefix | spec.md> [repo-path] [--delta <prev-plan.json>] [--estimate] [--prompt-only] [--json] [--out plan.json] [--emit-workflow <file.py>] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]');
+      console.error('usage: agb plan <brain-id-or-prefix | spec.md> [repo-path] [--delta <prev-plan.json>] [--estimate] [--prompt-only] [--json] [--out plan.json] [--emit-workflow <file.py>] [--workflow-harness] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]');
       process.exit(1);
     }
     const force = rest.includes('--force');
@@ -845,7 +908,7 @@ try {
     }
     writeFileSync(out, JSON.stringify(result.plan, null, 2) + '\n');
     if (resolvedWorkflowPath) {
-      const wfRes = compilePlanToWorkflow(result.plan, { outPath: resolvedWorkflowPath });
+      const wfRes = compilePlanToWorkflow(result.plan, { outPath: resolvedWorkflowPath, topLevelAwait: workflowHarness });
       console.error(`plan: emitted workflow (${wfRes.waves.length} wave(s)) → ${wfRes.outPath}`);
     }
     if (result.brain.sourceType === 'local-spec') {

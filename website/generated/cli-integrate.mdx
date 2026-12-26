@@ -1,0 +1,18 @@
+```text
+agb integrate <ticket-id> [repo]
+```
+
+Zero-agy transactional merge engine (rebase, scope/rail/oracle checks, 4-phase journal, CAS advance, worktree cleanup).
+
+| Flag | Argument | Description |
+| --- | --- | --- |
+| --allow-breaking-tests | — | skip Pass 1 baseline regression |
+| --autocommit | — | stage and commit dirty worktree |
+| --base | &lt;ref&gt; | git base branch, default main |
+| --build-cmd | &lt;cmd&gt; | build command |
+| --json | — | emit JSON |
+| --no-manifest | — | skip gate-manifest recording |
+| --skip-hollow | — | skip hollow-test |
+| --test-cmd | &lt;cmd&gt; | test command |
+| --worktree | &lt;dir&gt; | candidate worktree |
+| -id | — | — |

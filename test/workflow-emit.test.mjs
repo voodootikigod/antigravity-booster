@@ -196,3 +196,135 @@ test('compilePlanToWorkflow manage_worktrees provisions git worktree and invokes
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('compilePlanToWorkflow supports topLevelAwait, guards active event loops, and runs auto_integrate', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'agb-wf-tla-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: repo });
+    writeFileSync(join(repo, 'a.txt'), 'init\n');
+    execFileSync('git', ['add', 'a.txt'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const fakeAgb = join(repo, 'fake-agb.sh');
+    writeFileSync(fakeAgb, '#!/bin/sh\nprintf \'{"ok":true,"args":"%s"}\\n\' "$*"\n', { mode: 0o755 });
+
+    const plan = {
+      repo,
+      base: 'main',
+      gate: { test: 'npm test' },
+      tickets: [
+        { id: 'T-AI-1', title: 'Auto integrate', body: 'Write a.txt', scope: ['a.txt'], rails: [], edges: [] },
+      ],
+    };
+
+    const tlaPath = join(repo, 'wf-harness.py');
+    const tlaRes = compilePlanToWorkflow(plan, { outPath: tlaPath, agbBin: fakeAgb, topLevelAwait: true });
+    assert.equal(tlaRes.ok, true);
+    assert.equal(tlaRes.topLevelAwait, true);
+    assert.equal(tlaRes.syntaxVerified, true);
+    assert.match(tlaRes.script, /WORKFLOW_SUMMARY = await execute_workflow_async\(manage_worktrees=True, auto_integrate=True\)/);
+    assert.doesNotMatch(tlaRes.script, /if __name__ == "__main__":/);
+
+    const stdPath = join(repo, 'wf-std.py');
+    compilePlanToWorkflow(plan, { outPath: stdPath, agbBin: fakeAgb, topLevelAwait: false });
+    const driver = join(repo, 'drive_guard_and_integrate.py');
+    writeFileSync(
+      driver,
+      [
+        'import asyncio, importlib.util, json',
+        `spec = importlib.util.spec_from_file_location("wf", ${JSON.stringify(stdPath)})`,
+        'wf = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(wf)',
+        'async def main():',
+        '    guard_err = None',
+        '    try:',
+        '        wf.execute_workflow()',
+        '    except RuntimeError as e:',
+        '        guard_err = str(e)',
+        '    async def fake_agent(**kwargs):',
+        '        return {"ticket_id": "T-AI-1", "status": "DONE", "summary": "ok"}',
+        '    res = await wf.execute_workflow_async(agent_fn=fake_agent, manage_worktrees=True, auto_integrate=True)',
+        '    outcome = res["results"][0]["outcomes"][0]',
+        '    wf.remove_ticket_worktree(outcome["worktree"])',
+        '    return {"guard_err": guard_err, "outcome": outcome}',
+        'print(json.dumps(asyncio.run(main())))',
+      ].join('\n'),
+      'utf8'
+    );
+    const parsed = JSON.parse(execFileSync('python3', [driver], { encoding: 'utf8' }).trim());
+    assert.match(parsed.guard_err, /active event loop/);
+    assert.equal(parsed.outcome.gate.ok, true);
+    assert.equal(parsed.outcome.integrate.ok, true);
+    assert.match(parsed.outcome.integrate.stdout, /integrate T-AI-1 --worktree/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('agb plan --workflow-harness is accepted by CLI and emits top-level await script', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'agb-wf-cli-'));
+  const agbBin = new URL('../bin/agb.mjs', import.meta.url).pathname;
+  try {
+    const help = execFileSync(process.execPath, [agbBin, '--help'], { encoding: 'utf8' });
+    assert.match(help, /--workflow-harness/);
+    assert.ok(help.includes('--delta <prev-plan.json>'));
+    assert.ok(help.includes('--out <file>'));
+    assert.ok(help.includes('--emit-workflow <file.py>'));
+
+    const specPath = join(repo, 'spec.md');
+    const outPlan = join(repo, 'plan.json');
+    const outPy = join(repo, 'workflow.py');
+    writeFileSync(
+      specPath,
+      [
+        '# Demo Feature',
+        '',
+        '### T-CLI-1: Update alpha',
+        '- **Scope**: `alpha.txt`',
+        '- **Rails**: `rail.txt`',
+        '- **Edges**: none',
+        '- **Tier**: mid',
+        '- **Pool Hint**: auto',
+        '- **Objectives**: Update alpha.txt.',
+        '- **Acceptance Criteria**: alpha.txt updated.',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const fakeAgy = new URL('./fixtures/fake-agy', import.meta.url).pathname;
+    execFileSync(
+      process.execPath,
+      [
+        agbBin,
+        'plan',
+        specPath,
+        repo,
+        '--out',
+        outPlan,
+        '--emit-workflow',
+        outPy,
+        '--workflow-harness',
+        '--no-coldstart',
+        '--no-parallax',
+        '--no-premortem',
+        '--force',
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, AGB_AGY_BIN: fakeAgy, AGB_POOLS_DIR: join(repo, '.pools'), AGB_DECISION_ENGINE: '0' },
+      }
+    );
+    assert.equal(existsSync(outPy), true);
+    assert.match(
+      readFileSync(outPy, 'utf8'),
+      /WORKFLOW_SUMMARY = await execute_workflow_async\(manage_worktrees=True, auto_integrate=True\)/
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+

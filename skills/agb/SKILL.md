@@ -1,130 +1,120 @@
 ---
 name: agb
-description: End-to-end autonomous software development orchestrator and umbrella router (/agb <description> [--yolo]). Shapes a feature concept into a formal spec (/agb-shape), compiles an executable ticket DAG with gates (agb plan), runs parallel worktrees with cross-model prosecution (agb run), audits the final build with the adversarial review loop, or routes any subcommand.
+description: End-to-end ADLC v3.0 inverted-kernel router (/agb <description> [--yolo]). Shapes specs (/agb-shape), compiles ticket DAGs and /run-workflow scripts (agb plan --emit-workflow --workflow-harness), verifies/merges native /swarm and Cloud VM worktrees via zero-agy agb gate-ticket and agb integrate, runs direct HTTPS fallback for prosecution/review, or dispatches headless agb run for CI.
 ---
 
 # /agb <description of feature or subcommand> [--yolo]
 
-Executes the complete Agentic Development Lifecycle (ADLC) 5-phase Factory
-workflow end-to-end for a requested feature, refactor, or architectural concept,
-or routes any specific subcommand (`shape`, `plan`, `preflight`, `run`, `gate-ticket`,
-`handoff`, `rescue`, `accept`, `holdout`, `review`, `distill`, `status`,
-`doctor`, `sync-models`, `init`, `bootstrap`, `migrate`, `pool`,
-`brains`, `sweep`).
+Orchestrates the v3.0.0 **Subtract & Invert** ADLC workflow: Antigravity's native
+`/swarm`, Cloud VMs, and `/run-workflow` handle interactive parallel building,
+while `antigravity-booster` (`agb`) supplies deterministic gates (`shape`, `plan`,
+`preflight`, `gate-ticket`, `integrate`, `handoff`, `accept`, `holdout`,
+`distill`), direct HTTPS prosecution/review fallback (`GEMINI_API_KEY` /
+`ANTHROPIC_API_KEY`), and optional headless `agb run` for unattended CI.
 
-## 5-Phase End-to-End Factory Pipeline
+Routed subcommands: `shape`, `plan`, `preflight`, `gate-ticket`, `integrate`,
+`handoff`, `run`, `rescue`, `accept`, `holdout`, `review`, `distill`, `status`,
+`doctor`, `sync-models`, `init`, `bootstrap`, `migrate`, `pool`, `brains`,
+`sweep`.
 
-When invoked with `/agb <feature description> [--yolo]`, execute the following 5
-phases sequentially:
+## Inverted Execution Paths (Pick the Right Runtime)
+
+1.  **Native `/swarm` or Cloud VMs (Default interactive parallel build)**:
+    -   Shape and compile the ticket DAG (`agb shape` -> `agb plan`).
+    -   Dispatch parallel builders with native `/swarm` or Cloud VMs inside
+        `.worktrees/agb-<ticket-id>` branches.
+    -   Verify and merge each candidate deterministically with zero `agy` spawns:
+        `~/.local/bin/agb gate-ticket <ticket-id> [repo-path] --worktree <dir> --base main --json`
+        then `~/.local/bin/agb integrate <ticket-id> [repo-path] --worktree <dir> --base main --json`
+        (or single-ticket `~/.local/bin/agb handoff <ticket-id>`).
+2.  **In-Harness `/run-workflow` (DAG wave orchestration)**:
+    -   Emit a top-level-`await` Python workflow script:
+        `~/.local/bin/agb plan specs/<slug>-spec.md . --out plan.json --emit-workflow workflow.py --workflow-harness --force`
+    -   Execute `workflow.py` in Antigravity `/run-workflow`; each wave calls
+        `agb gate-ticket` and `agb integrate` automatically when `auto_integrate=True`.
+3.  **Headless `agb run` (CI / multi-hour unattended orchestration)**:
+    -   Capture `PRE_RUN_BASE_SHA=$(git rev-parse HEAD)` and execute
+        `~/.local/bin/agb run plan.json [-c <n>] [--resume] [--reset-rescue]`.
+    -   `agb run` delegates transactional merges to the same `lib/integrate.mjs`
+        engine (`executeTransactionalMerge`) used by `agb integrate`.
+
+## 5-Phase ADLC Pipeline
 
 ### Phase 1: Spec Shaping, DAG Pre-Analysis & Plan ARL (`/agb-shape`)
 
-1.  **Reconnaissance & `/grill-me` Alignment**:
-    -   Search the repository for related files, models, utilities, existing
-        tests, and frozen rails (`lib/lock.mjs`, `lib/gates.mjs`, etc.).
-    -   In standard interactive mode (default), interview the user one decision
-        branch at a time via `/grill-me` (`ask_question` with `(Recommended)`
-        defaults) until all architectural, scope, and behavioral ambiguities are
-        resolved.
-2.  **Structured Spec Synthesis & Deterministic DAG Pre-Analysis (`agb shape`)**:
-    -   Write `specs/<feature-slug>-spec.md` with structured ticket sections
-        (`Scope`, `Rails`, `Edges`, `Tier`, `Pool Hint`, `Objectives`,
-        `Acceptance Criteria`) and a Mermaid `graph TD` block.
-    -   Run `~/.local/bin/agb shape specs/<feature-slug>-spec.md --analyze --json`
-        (or `call_mcp_tool` on `antigravity-booster_agb` with `ToolName="agb_shape"`) to verify `ok: true` (`0` structural errors,
-        `0` concurrent scope overlaps, valid rails, and clean static import
-        coupling).
-3.  **5-Lens Plan Adversarial Review Loop (`/plan-review --loop`)**:
-    -   Run the 5-lens Plan Gate (`devils_advocate`, `requirements_fidelity`,
-        `simplicity`, `evidence_strategy`, `dag_topology`) + `arbiter` (capped
-        at 3 rounds):
-        -   Auto-fix (`resolution_route: "auto-fix"`) structural, clarity,
-            completeness, and DAG-partitioning findings directly in
-            `specs/<feature-slug>-spec.md` and re-run `agb shape`.
-        -   Bounce back to `/grill-me` (`resolution_route: "grill-me"`) *only*
-            when a finding exposes a genuine product/design trade-off or
-            ambiguous user requirement.
-        -   Fail closed if 3 rounds complete without `gate_verdict: "SHIP"`.
-4.  **Human Sign-Off Gate vs. Full End-to-End YOLO (`--yolo`)**:
-    -   **Standard Interactive Mode (Default `/agb`)**: Upon receiving
-        `gate_verdict: "SHIP"`, sync the hardened spec to the Antigravity Brain
-        Artifact (`~/.local/bin/agb shape specs/<feature-slug>-spec.md --sync-brain`)
-        and **pause for explicit human sign-off** before Phase 2 (`agb plan`).
-    -   **Full End-to-End YOLO Mode (`/agb --yolo <idea>`)**: Passing `--yolo`
-        to `/agb` is the user's explicit authorization to run Autonomous
-        Shaping + `agb shape` DAG Pre-Analysis + 5-Lens Plan ARL until `SHIP` +
-        Phase 2 `agb plan` (fast-path) + Phase 3 `agb preflight` + Phase 4
-        `agb run` + Phase 5 Code ARL continuously without pausing at the Step 5
-        Human Sign-Off Gate (halting only if Plan ARL fails to achieve `SHIP`
-        within 3 rounds or a build/test gate fails).
+1.  **Reconnaissance & `/grill-me` Alignment**: Inspect related files, tests, and
+    frozen rails (`lib/lock.mjs`, `lib/gates.mjs`). Interview one decision
+    branch at a time via `/grill-me` (`ask_question`) until requirements are
+    unambiguous.
+2.  **Structured Spec & `agb shape`**: Author `specs/<feature-slug>-spec.md`
+    (`Scope`, `Rails`, `Edges`, `Tier`, `Pool Hint`, `Objectives`, `Acceptance
+    Criteria`, Mermaid `graph TD`) and run
+    `~/.local/bin/agb shape specs/<feature-slug>-spec.md --analyze --json` (or
+    `agb_shape` on `antigravity-booster_agb`) to verify `ok: true`.
+3.  **5-Lens Plan ARL (`/plan-review --loop`)**: Review with `devils_advocate`,
+    `requirements_fidelity`, `simplicity`, `evidence_strategy`, `dag_topology` +
+    `arbiter` (max 3 rounds). Direct HTTPS fallback activates automatically if
+    `agy` cannot spawn and `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` is set
+    (override with `AGB_DIRECT_LLM=1` / disable with `AGB_DIRECT_LLM=0`).
+4.  **Sign-Off Gate vs. `--yolo`**: Pause for explicit human approval after
+    `SHIP` unless `--yolo` authorizes continuing through Phases 2–5.
 
 ### Phase 2: Gated Plan Compilation (`agb plan`)
-
-Compile the hardened Markdown spec into an executable, dependency-ordered ticket
-DAG:
 
 ```sh
 ~/.local/bin/agb plan specs/<feature-slug>-spec.md . --out plan.json --force
 ```
 
--   When `preAnalyzeSpec()` passes (`preAnalysis.ok === true`), `agb plan` uses
-    the **Structured Spec Fast-Path** (0 Stage A LLM conversion calls) and
-    proceeds directly to Stage B (`coldstart`, `parallax`, `premortem`,
-    `model-router`, `merge-forecast`).
--   When revising an existing spec with inline review comments (`<!-- comment: ... -->`),
-    pass `--delta plan.json` to preserve untouched tickets and cached `coldstartHashes`
-    verbatim while incrementally recompiling only modified or commented tickets.
--   Pass `--emit-workflow <file.py>` (or `emitWorkflow` via `agb_plan` on `antigravity-booster_agb`)
-    to additionally compile the validated ticket DAG into a native
-    `run_workflow` Python script.
--   Confirm `plan.json` is generated and tickets are projected into `.adlc/tickets/`.
+-   Uses the **Structured Spec Fast-Path** (0 Stage A LLM conversion calls) when
+    `preAnalysis.ok === true`.
+-   Pass `--delta plan.json` to preserve untouched tickets and cached
+    `coldstartHashes` when revising inline review comments.
+-   Pass `--emit-workflow <file.py> [--workflow-harness]` (or `emitWorkflow` via `agb_plan` on `antigravity-booster_agb`) to emit an async
+    `/run-workflow` Python script (`--workflow-harness` emits top-level `await`
+    with `manage_worktrees=True, auto_integrate=True`, verified via Python's
+    `ast.PyCF_ALLOW_TOP_LEVEL_AWAIT`).
 
 ### Phase 3: Preflight Validation (`agb preflight`)
-
-Validate the compiled DAG before parallel execution:
 
 ```sh
 ~/.local/bin/agb preflight plan.json [--force-coldstart]
 ```
 
--   Preflight uses provenance-cached coldstart hashes (`plan.gateProvenance.coldstartHashes`) to skip duplicate coldstart LLM probes on unchanged tickets; pass `--force-coldstart` to re-probe every ticket.
+### Phase 4: Build, Verify & Transactional Merge
 
-### Phase 4: Parallel Execution & Prosecution (`agb run`)
-
-Before launching the fleet, capture the pre-run base commit SHA so Phase 5 can
-review the exact combined diff merged onto `main`:
-
-```sh
-PRE_RUN_BASE_SHA=$(git rev-parse HEAD)
-~/.local/bin/agb run plan.json
-```
-
--   Builder agents execute each ticket in isolated git worktrees (`.worktrees/agb-<ticketId>`).
--   Sandboxed gates run build and test suites (`bwrap` on Linux / `sandbox-exec` on macOS).
--   Cross-model prosecutors audit diffs against acceptance criteria and mutation tests (`adlc hollow-test`, short-circuiting before pool lease acquisition when mutants survive).
--   Passing tickets are rebased and merged sequentially onto `main`.
+-   **Native `/swarm` / Cloud VM path**: run parallel builders in
+    `.worktrees/agb-<ticket-id>`, verify each with `agb gate-ticket`, and land
+    via `~/.local/bin/agb integrate <ticket-id> . --worktree <dir> --base main --json`
+    (4-phase crash-recovery journal, Pass 1 + Pass 2, scope/rail/oracle checks,
+    atomic CAS advance, quarantine on conflict/failure, worktree cleanup).
+-   **Single-ticket interactive path**: `~/.local/bin/agb handoff <ticket-id>`
+    runs `gate-ticket`, cross-model prosecution (falling back to direct HTTPS when
+    `GEMINI_API_KEY`/`ANTHROPIC_API_KEY` is configured and `agy` is unavailable),
+    and emits the P6 sign-off dossier.
+-   **Headless CI path**: `PRE_RUN_BASE_SHA=$(git rev-parse HEAD)` then
+    `~/.local/bin/agb run plan.json`.
 
 ### Phase 5: Final Review & Delivery
 
-1.  **Verify Combined Test Suite**: Run the project's test gate (e.g. `npm test`) on `main` to confirm the merged tree passes cleanly.
-2.  **Post-Run Review (`--seams-only` or 5-Lens Single-Pass + `--delta`)**:
-    -   When every merged commit in `<pre-run-base-sha>..HEAD` passed per-ticket System-2 prosecution in Phase 4 (`fastShipped !== 'system1'`), run the targeted cross-ticket seam audit:
-        `~/.local/bin/agb review . <pre-run-base-sha> --seams-only --plan-file plan.json`
-        (automatically fails closed / refuses `--seams-only` if any commit was unprosecuted or System-1 fast-shipped).
-    -   Otherwise (or for a full 5-lens audit), run single-pass 5-lens review against `<pre-run-base-sha>` — not `main`, because after merging onto `main`, diffing against `main` produces an empty diff and false-greens:
-        `~/.local/bin/agb review . <pre-run-base-sha> --five-lens --loop` (single-pass per static diff by default; for fix rounds after edits, re-verify only the delta and prior findings via `--delta <fix-base-ref> --prior-findings .review/last-findings.json`, or pass `--thorough` / `--dry-rounds <n>` when stochastic multi-dry convergence is explicitly desired).
-3.  **Distill Learned Defenses (Optional)**: Run `~/.local/bin/agb distill . [--apply]` (or `agb_distill` on `antigravity-booster_agb`) to scan run/review findings for recurring patterns and stage or apply learned ADLC rules to `.agents/rules/adlc-learned.md`.
-4.  **Report to User**: Present a concise summary of the implemented components, test results, merged tickets, split token telemetry (`Build / Prosecute / Review / System-1`), and gate evidence.
+1.  Run the project's test gate (e.g. `npm test`) on `main`.
+2.  Run `~/.local/bin/agb review . <pre-run-base-sha> --seams-only --plan-file plan.json`
+    (when every merged commit passed per-ticket System-2 prosecution) or
+    `~/.local/bin/agb review . <pre-run-base-sha> --five-lens --loop` (pass
+    `--delta` + `--prior-findings` on fix rounds).
+3.  Optionally run `~/.local/bin/agb distill . [--apply]` to capture recurring
+    findings as learned ADLC rules in `.agents/rules/adlc-learned.md`.
+4.  Report merged tickets, test output, split telemetry, and gate evidence.
 
 ## Subcommand Routing Reference
 
 ```sh
 ~/.local/bin/agb shape <spec.md | id> [repo-path] [--analyze] [--strict] [--sync-brain] [--max-ticket-scope <n>] [--json]
-~/.local/bin/agb plan <id | spec.md> [repo-path] [--delta <prev-plan.json>] [--out <file>] [--emit-workflow <file.py>] [--estimate] [--prompt-only] [--json] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]
+~/.local/bin/agb plan <id | spec.md> [repo-path] [--delta <prev-plan.json>] [--out <file>] [--emit-workflow <file.py>] [--workflow-harness] [--estimate] [--prompt-only] [--json] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]
 ~/.local/bin/agb preflight [plan.json] [--no-coldstart] [--force-coldstart]
-~/.local/bin/agb run <plan.json> [-c <n>] [--resume] [--reset-rescue]
 ~/.local/bin/agb gate-ticket <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-manifest] [--json]
+~/.local/bin/agb integrate <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--allow-breaking-tests] [--autocommit] [--no-manifest] [--json]
 ~/.local/bin/agb handoff <ticket-id> [repo-path] [--base <ref>] [--worktree <dir>] [--test-cmd <cmd>] [--build-cmd <cmd>] [--skip-hollow] [--autocommit] [--no-prosecute] [--prompt-only] [--require-prosecutor] [--no-manifest] [--json]
+~/.local/bin/agb run <plan.json> [-c <n>] [--resume] [--reset-rescue]
 ~/.local/bin/agb rescue <ticket-id> [repo-path] [--continue] [--plan <plan.json>]
 ~/.local/bin/agb accept [repo-path] [--base <ref>] [--json] [--markdown <file>]
 ~/.local/bin/agb holdout <list | run | clean> [repo-path] [--ticket <id>] [--run-id <id>] [--json]

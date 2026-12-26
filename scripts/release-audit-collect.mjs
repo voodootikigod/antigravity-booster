@@ -80,7 +80,7 @@ export const UNITS = Object.freeze([
     id: 'surface:scheduler',
     kind: 'core',
     label: 'Run scheduler: lock, pools, worktrees, run integrity, sandbox gates, bandit router, holdouts, twins, distill',
-    paths: ['lib/scheduler.mjs', 'lib/lock.mjs', 'lib/pools.mjs', 'lib/worktrees.mjs', 'lib/run-integrity.mjs',
+    paths: ['lib/scheduler.mjs', 'lib/git-isolation.mjs', 'lib/integrate.mjs', 'lib/scheduler-runtime.mjs', 'lib/lock.mjs', 'lib/pools.mjs', 'lib/worktrees.mjs', 'lib/run-integrity.mjs',
       'lib/gates.mjs', 'lib/sandbox-probe-helper.mjs', 'lib/job-object-wrapper.ps1', 'lib/bandit-router.mjs',
       'lib/context-slice.mjs', 'lib/factory-ledger.mjs',
       'lib/rescue.mjs', 'lib/scheduler-verify.mjs', 'lib/test-impact.mjs',
@@ -90,10 +90,10 @@ export const UNITS = Object.freeze([
   {
     id: 'surface:adlc-gates',
     kind: 'core',
-    label: 'ADLC integrations: adlc bridge, rails, plan, shape, review, preflight, prosecute, gate-ticket, handoff',
+    label: 'ADLC integrations: adlc bridge, rails, plan, shape, review, preflight, prosecute, gate-ticket, handoff, direct-llm',
     paths: ['lib/adlc-bridge.mjs', 'lib/adlc-tool.mjs', 'lib/active-rails.mjs', 'lib/gate-ticket.mjs', 'lib/handoff.mjs', 'lib/prosecute.mjs', 'lib/review.mjs',
       'lib/plan.mjs', 'lib/plan-integrity.mjs', 'lib/preflight.mjs', 'lib/digest.mjs', 'lib/schemas.mjs',
-      'lib/shape.mjs', 'lib/tdd-split.mjs', 'lib/workflow-emit.mjs', 'lib/decision-engine.mjs'],
+      'lib/shape.mjs', 'lib/tdd-split.mjs', 'lib/workflow-emit.mjs', 'lib/decision-engine.mjs', 'lib/direct-llm.mjs'],
     rails: [],
   },
   {
@@ -142,6 +142,7 @@ export const UNITS = Object.freeze([
  */
 export const COMMAND_UNITS = Object.freeze({
   run: 'surface:scheduler',
+  integrate: 'surface:scheduler',
   'gate-ticket': 'surface:adlc-gates',
   handoff: 'surface:adlc-gates',
   plan: 'surface:adlc-gates',

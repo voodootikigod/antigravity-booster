@@ -1,0 +1,23 @@
+{
+  "body": "1. Update scripts/release-audit-collect.mjs to list lib/git-isolation.mjs, lib/integrate.mjs, lib/scheduler-runtime.mjs under surface:scheduler, lib/direct-llm.mjs under surface:adlc-gates, and integrate under COMMAND_UNITS.\n2. Document AGB_DIRECT_LLM, AGB_DIRECT_LLM_URL, AGB_DIRECT_GEMINI_MODEL, AGB_DIRECT_ANTHROPIC_MODEL in website/env-docs.json and update GEMINI_API_KEY description.\n3. Add website/content/docs/reference/cli/integrate.mdx and register integrate in website/scripts/ia.json and website/content/docs/reference/cli/meta.json.\n4. Run npm run skills:sync, npm --prefix website run gen, npm run build, and node scripts/update-adlc-digests.mjs --skip-registry; verify website check/test and release-audit tests.",
+  "completed": true,
+  "edges": [],
+  "id": "t-v3-w3c-docs-bundles-audit-sync",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "scripts/release-audit-collect.mjs",
+    "website/**",
+    "dist/**",
+    "vendor/adlc/dist/**",
+    "docs/specs/v3-subtract-and-invert.md",
+    "test/**"
+  ],
+  "title": "Sync release-audit, website docs, env-docs, and compiled bundles for Wave 3"
+}

@@ -2,7 +2,7 @@
 
 - **Status:** Owner-approved (`2026-12-22`)
 - **Target:** `v3.0.0` (4 sequential PR waves atop `main@07d374b`)
-- **Active Wave:** Wave 2 (`feat/v3-w2-zero-tax-hooks`)
+- **Active Wave:** Wave 3 (`feat/v3-w3-invert-kernel`)
 
 ## Strategic Objective
 
@@ -61,3 +61,28 @@ Cut ~45–50% of `antigravity-booster`'s surface area (dead daemons, broken SDK/
 - **Acceptance Criteria:**
   - [ ] `npm run build`, `node scripts/update-adlc-digests.mjs --skip-registry`, and `node website/scripts/gen-reference.mjs --check` all exit `0`.
   - [ ] `npm --prefix website run check` and `npm --prefix website test` pass cleanly.
+
+## Wave 3 Tickets (`feat/v3-w3-invert-kernel`)
+
+### `t-v3-w3a-integrate-and-slim-scheduler` — Extract merge/isolation/runtime modules, add `agb integrate`, slim scheduler `< 2,000` LOC
+
+- Extracted pure git/worktree isolation helpers and process-tree termination into `lib/git-isolation.mjs` (`1,904` lines).
+- Extracted `reconcileIntegrationJournal`, `runConfiguredGatesForRepo`, and `executeTransactionalMerge` into `lib/integrate.mjs` (`952` lines) with standalone zero-`agy` `integrateTicket()` and `formatIntegrateMarkdown()`, wired as `agb integrate <ticket-id> [repo]`.
+- Extracted `authorHoldoutForTicket`, `isTransientProsecutorError`, `prosecuteBranch`, `executePostGuardAutofix`, and `runConsensusFixPipeline` into `lib/scheduler-runtime.mjs` (`668` lines).
+- Slimmed `lib/scheduler.mjs` from `5,030` lines down to `1,965` lines while re-exporting all legacy symbols and keeping its single builder `runAgy({...})` call intact.
+- Preserved synchronous `mergedShas` registration via `onBaseRefAdvanced` before any post-advance `await`, and added `verifyWorktreeHooksPath` (`false` in standalone `integrateTicket`, `true` in `runPlan`).
+
+### `t-v3-w3b-direct-llm-and-workflow-invert` — Direct HTTPS LLM fallback, `workflow-emit` top-level `await`, inverted `/agb`
+
+- Added zero-dependency `lib/direct-llm.mjs` (Node 22 `fetch`) supporting Gemini (`GEMINI_API_KEY`) and Anthropic (`ANTHROPIC_API_KEY`) with `sanitizeGeminiSchema`, `validateJsonSchema`, token telemetry, secret scrubbing (`AIza*`, `sk-ant-*`), and `validateDecisionUrl` pinning.
+- Wired `lib/direct-llm.mjs` into `lib/prosecute.mjs` (1 `runAgy` site), `lib/review.mjs` (3 `runAgy` sites), and `lib/handoff.mjs` while keeping every `runAgy({...})` object literal intact for `test/agy-worker-env.test.mjs`.
+- Updated `lib/workflow-emit.mjs` with `topLevelAwait`, `auto_integrate` (calling `agb integrate`), active event-loop guard on `execute_workflow()`, and `ast.PyCF_ALLOW_TOP_LEVEL_AWAIT` syntax validation; added `--workflow-harness` to `agb plan`.
+- Inverted `commands/agb.md` and `skills/agb/SKILL.md` to center native `/swarm`, Cloud VMs, `/run-workflow`, `agb gate-ticket`, `agb integrate`, and direct HTTPS fallback alongside headless `agb run`.
+
+### `t-v3-w3c-docs-bundles-audit-sync` — Sync release-audit, CLI docs, env-docs, and compiled bundles
+
+- Updated `scripts/release-audit-collect.mjs` (`surface:scheduler`, `surface:adlc-gates`, `COMMAND_UNITS.integrate`).
+- Documented `AGB_DIRECT_LLM`, `AGB_DIRECT_LLM_URL`, `AGB_DIRECT_GEMINI_MODEL`, and `AGB_DIRECT_ANTHROPIC_MODEL` in `website/env-docs.json` and updated `GEMINI_API_KEY`.
+- Added `website/content/docs/reference/cli/integrate.mdx` and registered `integrate` in `website/scripts/ia.json` and `website/content/docs/reference/cli/meta.json`.
+- Regenerated website reference docs, skill mirrors, `dist/` bundles, and `vendor/adlc/dist/` digests.
+

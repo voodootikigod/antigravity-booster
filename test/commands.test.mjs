@@ -29,7 +29,7 @@ test('commands: every root command instructs running ~/.local/bin/agb <its subco
   for (const file of files) {
     if (file === 'agb.md') {
       const text = read(file);
-      for (const sub of ['shape', 'plan', 'run', 'handoff', 'review', 'distill', 'doctor', 'bootstrap', 'migrate', 'status', 'preflight', 'sync-models', 'init']) {
+      for (const sub of ['shape', 'plan', 'run', 'integrate', 'handoff', 'review', 'distill', 'doctor', 'bootstrap', 'migrate', 'status', 'preflight', 'sync-models', 'init']) {
         assert.ok(text.includes(`~/.local/bin/agb ${sub}`), `agb.md must route to ~/.local/bin/agb ${sub}`);
       }
       continue;

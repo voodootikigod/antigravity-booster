@@ -1,0 +1,32 @@
+{
+  "body": "1. Create lib/direct-llm.mjs (zero external deps, Node 22 fetch) supporting Gemini (GEMINI_API_KEY) and Anthropic (ANTHROPIC_API_KEY) with JSON schema validation, telemetry extraction, secret scrubbing, and validateDecisionUrl pinning.\n2. Wire lib/direct-llm.mjs into lib/prosecute.mjs, lib/review.mjs, and lib/handoff.mjs while keeping all existing runAgy({...}) object-literal call sites intact for test/agy-worker-env.test.mjs.\n3. Update lib/workflow-emit.mjs with topLevelAwait, auto_integrate (calling agb integrate), active event-loop guard, and PyCF_ALLOW_TOP_LEVEL_AWAIT syntax verification; add --workflow-harness flag to agb plan in bin/agb.mjs.\n4. Invert commands/agb.md and skills/agb/SKILL.md to center native /swarm, Cloud VMs, /run-workflow, and agb integrate alongside headless agb run; run npm run skills:sync.\n5. Add test/direct-llm.test.mjs and expand test/workflow-emit.test.mjs and test/commands.test.mjs.",
+  "completed": true,
+  "edges": [
+    {
+      "to": "t-v3-w3c-docs-bundles-audit-sync"
+    }
+  ],
+  "id": "t-v3-w3b-direct-llm-and-workflow-invert",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh",
+    "hooks/**"
+  ],
+  "scope": [
+    "lib/direct-llm.mjs",
+    "lib/prosecute.mjs",
+    "lib/review.mjs",
+    "lib/handoff.mjs",
+    "lib/workflow-emit.mjs",
+    "bin/agb.mjs",
+    "commands/agb.md",
+    "skills/agb/SKILL.md",
+    ".agents/skills/**",
+    ".claude/skills/**",
+    "test/**"
+  ],
+  "title": "Add direct HTTPS LLM fallback, fix workflow-emit top-level await, and invert /agb"
+}
