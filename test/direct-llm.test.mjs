@@ -12,7 +12,7 @@ import {
   callDirectLlm,
 } from '../lib/direct-llm.mjs';
 import { prosecute } from '../lib/prosecute.mjs';
-import { reviewFleet } from '../lib/review.mjs';
+import { reviewFleet, triageFindings } from '../lib/review.mjs';
 import { runTicketHandoff } from '../lib/handoff.mjs';
 import { PROSECUTION_VERDICT_SCHEMA } from '../lib/schemas.mjs';
 
@@ -185,9 +185,34 @@ test('callDirectLlm: Gemini and Anthropic happy paths, telemetry, schema check, 
   }
 });
 
-test('prosecute(), reviewDiff(), and runTicketHandoff() use direct HTTPS fallback when agy is unavailable or AGB_DIRECT_LLM=1', async () => {
+test('prosecute(), reviewFleet() arbiter/lens, and runTicketHandoff() use direct HTTPS fallback when agy is unavailable or AGB_DIRECT_LLM=1', async () => {
+  const seenPrompts = [];
   const { server, url } = await startMockServer(({ body }) => {
-    if (Array.isArray(body?.generationConfig?.responseSchema?.required) && body.generationConfig.responseSchema.required.includes('verdict')) {
+    const promptText = body?.contents?.[0]?.parts?.[0]?.text ?? '';
+    seenPrompts.push(promptText);
+    const props = body?.generationConfig?.responseSchema?.properties ?? {};
+    const required = Array.isArray(body?.generationConfig?.responseSchema?.required)
+      ? body.generationConfig.responseSchema.required
+      : [];
+    if (props.triaged) {
+      return {
+        body: {
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  gate_verdict: 'SHIP',
+                  summary: 'direct arbiter ok',
+                  triaged: [{ id: 'F-001', severity: 'low', claim: 'arbiter-check-token', verdict: 'drop', reason: 'minor style' }],
+                }),
+              }],
+            },
+          }],
+          usageMetadata: { promptTokenCount: 30, cachedContentTokenCount: 0, candidatesTokenCount: 10 },
+        },
+      };
+    }
+    if (required.includes('verdict')) {
       return {
         body: {
           candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'ship', findings: [] }) }] } }],
@@ -201,7 +226,7 @@ test('prosecute(), reviewDiff(), and runTicketHandoff() use direct HTTPS fallbac
           content: {
             parts: [{
               text: JSON.stringify({
-                findings: [{ severity: 'low', file: 'src/widget.mjs', claim: 'minor style note' }],
+                findings: [{ severity: 'high', file: 'src/widget.mjs', claim: 'missing edge check' }],
               }),
             }],
           },
@@ -262,7 +287,7 @@ test('prosecute(), reviewDiff(), and runTicketHandoff() use direct HTTPS fallbac
     });
     assert.equal(prosRes.verdict, 'ship', JSON.stringify(prosRes));
 
-    // 2. reviewFleet() with AGB_DIRECT_LLM=1 bypasses agy completely
+    // 2. reviewFleet() with AGB_DIRECT_LLM=1 and arbiter=true bypasses agy for both lens and arbiter
     const isolatedPools = join(sideDir, 'isolated-pools');
     const isolatedHome = join(sideDir, 'isolated-home');
     mkdirSync(isolatedPools, { recursive: true });
@@ -286,16 +311,45 @@ test('prosecute(), reviewDiff(), and runTicketHandoff() use direct HTTPS fallbac
       codegraph: false,
     });
     assert.equal(revRes.findings.length, 1, JSON.stringify(revRes));
-    assert.equal(revRes.findings[0].claim, 'minor style note');
+    assert.equal(revRes.findings[0].claim, 'missing edge check');
 
-    // 3. runTicketHandoff() with missing agy uses direct HTTPS instead of prompt-only-fallback
+    // 2b. triageFindings() with AGB_DIRECT_LLM=1 and forceLlmArbiter=true routes arbiter through direct HTTPS
+    const promptsBeforeArb = seenPrompts.length;
+    const triRes = await triageFindings({
+      findings: [{ id: 'F-001', severity: 'high', file: 'src/widget.mjs', claim: 'arbiter-check-token', blast_radius: true }],
+      model: 'gemini-4-neon-high',
+      repo: realRepo,
+      decisionEngine: false,
+      forceLlmArbiter: true,
+    });
+    assert.equal(triRes.triaged.length, 1, JSON.stringify(triRes));
+    assert.equal(triRes.arbiterMode, 'llm', JSON.stringify(triRes));
+    assert.equal(triRes.gateVerdict, 'ITERATE', JSON.stringify(triRes));
+    assert.equal(triRes.summary, 'direct arbiter ok');
+    assert.ok(seenPrompts.length === promptsBeforeArb + 1, 'expected arbiter direct HTTPS call');
+    assert.match(seenPrompts[promptsBeforeArb], /arbiter-check-token/);
+
+    // 3. runTicketHandoff() forces AGB_DIRECT_LLM=1 when quota fails even if agy binary exists and would return block
+    const blockAgy = join(sideDir, 'block-agy');
+    writeFileSync(
+      blockAgy,
+      [
+        '#!/bin/sh',
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "--quota" ]; then exit 1; fi',
+        'done',
+        'printf \'{"verdict":"block","findings":[{"severity":"critical","charge":"bug","claim":"block-agy-ran"}]}\\n\'',
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    );
     delete process.env.AGB_DIRECT_LLM;
     const hoRes = await runTicketHandoff(realRepo, 'T-DL-1', {
       base: 'HEAD~1',
       testCmd: 'npm test',
       skipHollow: true,
       recordManifest: false,
-      agyBin: '/nonexistent/agy-binary-missing',
+      agyBin: blockAgy,
       env: {
         ...process.env,
         GEMINI_API_KEY: 'AIzaHandoffKey12345',
@@ -307,6 +361,24 @@ test('prosecute(), reviewDiff(), and runTicketHandoff() use direct HTTPS fallbac
     assert.equal(hoRes.ok, true, JSON.stringify(hoRes));
     assert.equal(hoRes.prosecution.mode, 'direct-https');
     assert.equal(hoRes.prosecution.verdict, 'ship');
+
+    // 4. runTicketHandoff() without API key and missing agy falls through to prompt-only-fallback
+    const fallbackHo = await runTicketHandoff(realRepo, 'T-DL-1', {
+      base: 'HEAD~1',
+      testCmd: 'npm test',
+      skipHollow: true,
+      recordManifest: false,
+      agyBin: '/nonexistent/agy-binary-missing',
+      env: {
+        ...process.env,
+        GEMINI_API_KEY: '',
+        ANTHROPIC_API_KEY: '',
+        AGB_DECISION_ENGINE: '0',
+        AGB_SANDBOX_GATES: '0',
+      },
+    });
+    assert.equal(fallbackHo.ok, true, JSON.stringify(fallbackHo));
+    assert.equal(fallbackHo.prosecution.mode, 'prompt-only-fallback');
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];

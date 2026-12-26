@@ -270,6 +270,9 @@ test('agb plan --workflow-harness is accepted by CLI and emits top-level await s
   try {
     const help = execFileSync(process.execPath, [agbBin, '--help'], { encoding: 'utf8' });
     assert.match(help, /--workflow-harness/);
+    assert.ok(help.includes('--delta <prev-plan.json>'));
+    assert.ok(help.includes('--out <file>'));
+    assert.ok(help.includes('--emit-workflow <file.py>'));
 
     const specPath = join(repo, 'spec.md');
     const outPlan = join(repo, 'plan.json');
