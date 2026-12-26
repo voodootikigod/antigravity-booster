@@ -586,7 +586,35 @@
       "group": "core",
       "default": "unset",
       "bundledIgnored": false,
-      "description": "API key for the Google Gemini Decisions API System-1 provider (gemini-decision-1 at v1beta/decisions, zero output tokens). Auto-detected and prioritized by default unless AGB_DECISION_ENGINE=0 or another provider is explicitly configured. Treated as a secret and scrubbed from error output."
+      "description": "API key for the Google Gemini Decisions API System-1 provider (gemini-decision-1 at v1beta/decisions, zero output tokens) and the direct HTTPS prosecution/review fallback in lib/direct-llm.mjs. Auto-detected and prioritized by default unless AGB_DECISION_ENGINE=0, AGB_DIRECT_LLM=0, or another provider is explicitly configured. Treated as a secret and scrubbed from error output."
+    },
+    {
+      "name": "AGB_DIRECT_LLM",
+      "group": "core",
+      "default": "auto fallback on agy spawn failure",
+      "bundledIgnored": false,
+      "description": "Controls direct HTTPS LLM fallback (lib/direct-llm.mjs) for read-only prosecute, review, and handoff calls when GEMINI_API_KEY or ANTHROPIC_API_KEY is set. Set to 1 to call HTTPS directly without spawning agy; set to 0 to disable fallback."
+    },
+    {
+      "name": "AGB_DIRECT_LLM_URL",
+      "group": "core",
+      "default": "official provider HTTPS endpoint",
+      "bundledIgnored": false,
+      "description": "Optional endpoint override for lib/direct-llm.mjs (validated via validateDecisionUrl: HTTPS only, or HTTP on loopback for offline tests)."
+    },
+    {
+      "name": "AGB_DIRECT_GEMINI_MODEL",
+      "group": "core",
+      "default": "gemini-2.5-flash (fast) / gemini-2.5-pro",
+      "bundledIgnored": false,
+      "description": "Overrides the Gemini REST model ID used by lib/direct-llm.mjs when falling back over HTTPS."
+    },
+    {
+      "name": "AGB_DIRECT_ANTHROPIC_MODEL",
+      "group": "core",
+      "default": "claude-opus-4-20250514 / claude-sonnet-4-20250514",
+      "bundledIgnored": false,
+      "description": "Overrides the Anthropic Messages model ID used by lib/direct-llm.mjs when falling back over HTTPS."
     },
     {
       "name": "AGB_KEV_BASE_URL",

@@ -1,0 +1,32 @@
+---
+title: "agb integrate"
+description: "Run the standalone zero-agy transactional merge engine on a candidate worktree."
+---
+
+`agb integrate` runs the same 4-phase crash-recovery transactional merge engine (`lib/integrate.mjs`) used by `agb run`, exposed as a standalone zero-`agy` command for native `/swarm`, `/run-workflow`, and Cloud VM workflows: rebasing the candidate worktree onto `<base>`, verifying scope/rail containment and `package.json` gate script integrity, running Pass 1 (baseline regression) and Pass 2 (candidate) gates, optional `adlc hollow-test`, atomic CAS advancement of `<base>`, conflict/failure quarantine, advisory clean root-tree sync, and worktree removal.
+
+## Synopsis
+
+<include>../../../../generated/cli-integrate.mdx</include>
+
+## Arguments and flags
+
+- `<ticket-id>` specifies the ticket ID in `.adlc/tickets/` (for example, `T-W1-1`).
+- `[repo]` targets the repository directory (defaults to `.`).
+- `--base <ref>` specifies the base branch to rebase onto and advance via CAS (defaults to `main`).
+- `--worktree <dir>` specifies the candidate worktree directory (defaults to `.worktrees/agb-<ticket-id>`).
+- `--test-cmd <cmd>` overrides the test gate command (defaults to `npm test`).
+- `--build-cmd <cmd>` runs an optional build gate command before the test command.
+- `--skip-hollow` skips `adlc hollow-test` mutation testing.
+- `--allow-breaking-tests` skips Pass 1 baseline regression checking for intentional breaking test migrations.
+- `--autocommit` stages and commits dirty candidate changes inside the target worktree before rebasing.
+- `--no-manifest` skips recording advisory audit entries in `.adlc/manifest.jsonl`.
+- `--json` emits the structured integration result JSON to stdout.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Candidate passed all gates and `<base>` advanced transactionally. |
+| `2` | Gate failure, scope/rail violation, merge conflict (quarantined), empty diff, dirty repo, wrong branch, or missing ticket/worktree. |
+| `1` | Missing or invalid `<ticket-id>`, unknown flag, or missing flag value. |

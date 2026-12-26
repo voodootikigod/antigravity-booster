@@ -22,6 +22,7 @@
 | lib/context-slice.mjs | buildContextSlice, buildReviewContextPack, computeDiffBlastRadius, discoverExternalCallers, extractCrossTicketSeams, extractFileSymbolSpans, formatHydratedBuilderAppendix, hasCodegraphIndex, parseSymbolAnchor, sanitizeBoundarySnippet, verifySymbolScopeDiff |
 | lib/decision-engine.mjs | DECISION_PROVIDERS, DEFAULT_TIMEOUT_MS, DecisionEngine, MAX_DECISION_DIFF_CHARS, PRIMITIVES, gateReviewLenses, resolveDecisionConfig, scoreColdstartTickets, screenTicketFastShip, scrubSecrets, triageFindingsSystemOne, validateDecisionUrl |
 | lib/digest.mjs | computeDirectoryDigest |
+| lib/direct-llm.mjs | callDirectLlm, isDirectLlmAvailable, resolveDirectProvider, sanitizeGeminiSchema |
 | lib/distill.mjs | DEFAULT_MAX_RULE_BYTES, distillRunDefenses, isSafeRegexPattern, runLearnedChecks, validateLearnedChecksSpec |
 | lib/doctor-models.mjs | KNOWN_COMPAT_MODEL_SLUGS, agyModelsStdout, agyModelsStdoutSync, checkModelCatalog, compareModelCatalog, parseAgyModelRows, parseAgyModels |
 | lib/doctor-settings.mjs | checkCliSettings, checkHooksConfig, readSafeJsonConfigFile, stripJsonc |
@@ -29,8 +30,10 @@
 | lib/factory-ledger.mjs | FactoryLedger, MAX_FACTORY_LEDGER_ENTRIES, computeRunEconomics, defaultFactoryLedgerPath |
 | lib/gate-ticket.mjs | resolveNullHooksPath, runGateTicket, verifyWorkingTreeScope |
 | lib/gates.mjs | gateSandboxAvailable, gateSandboxEnabled, linuxBwrapArgs, runGate, runGates, sandboxProfile |
+| lib/git-isolation.mjs | GIT_MAX_BUFFER, NULL_HOOKS_PATH, assertBaselineGitlinksOnly, computeTicketResumeHash, currentHead, findNearestNodeModules, getGitCommonDir, getGitIndexPath, hostMediatedFetch, isCommitAncestorAndUnreverted, readLiveWorktreeDiff, restoreWorktreeCommittedState, safeWriteWorktreeFile, setupAttemptGitDatabase, snapshotRootGit, terminateProcessTree, verifyRootGitIntegrity, verifyTicketLandedOnBase, verifyWorktreeGitPointer |
 | lib/handoff.mjs | formatHandoffMarkdown, runTicketHandoff |
 | lib/holdout.mjs | buildHoldoutAuthorPrompt, cleanHoldoutScenarios, collectHoldoutMaskDirs, computeRepoHoldoutHash, extractHoldoutCodeBlock, extractStaticScenarioTitles, invokeHoldoutAuthor, listHoldoutScenarios, resolveHoldoutBaseRoot, resolveHoldoutDir, runHoldoutScenarios, runMaskedWorktreeGate, runMaskedWorktreeGates, sanitizeHoldoutFailureOutput, selectOppositeHoldoutPool, shouldRunHoldoutScenarios, stageHoldoutScenarios, stripHoldoutEnvVars, verifyHoldoutRedPhase |
+| lib/integrate.mjs | executeTransactionalMerge, formatIntegrateMarkdown, integrateTicket, reconcileIntegrationJournal, runConfiguredGatesForRepo |
 | lib/json.mjs | safeExtractJson |
 | lib/lock.mjs | acquireRepoLock |
 | lib/migrate.mjs | HANDOVER_TIMEOUT_MS, SNAPSHOT_SIZE_CAP_BYTES, breakLock, cleanupLegacyStatusLineSettings, finishUninstallCommand, isOwnedSkillLink, migrate, parseValidateOutput, scanSkillSymlinks, treeSize |
@@ -47,6 +50,7 @@
 | lib/role-settings.mjs | PERMISSION_RULE_RE, READONLY_ROLES, buildRoleSettingsProfile, compileRailsToDenyRules, isValidPermissionRule |
 | lib/run-integrity.mjs | ABSENT, diffRunIntegrity, enforcementGate, hooksDirFor, isWellFormedRail, sanitizedGitEnv, snapshotRunIntegrity, verifyRunIntegrity |
 | lib/sandbox-probe-helper.mjs | runSandboxProbe |
+| lib/scheduler-runtime.mjs | authorHoldoutForTicket, executePostGuardAutofix, isTransientProsecutorError, prosecuteBranch, runConsensusFixPipeline |
 | lib/scheduler-verify.mjs | BanditModelRouter, bisectFailedBatch, buildContextSlice, buildSandboxCommandWrapper, bwrapSupportsTmpOverlay, checkEnforcementAvailable, checkFlailDetector, checkRailsGuard, deriveImpactedTests, executePostGateDarkFactoryChecks, executeSpeculativeMergeBatch, partitionTddScopes, planSpeculativeMergeBatches, prepareTicketContextAndTdd, promoteTestsToBuilderRails, recordGate, resolveExternalWorktreeReadOnlyDirs, resolveTicketGateConfig, runConsensusFix, runDeterministicAutofixNode, runSymbolScopeVerification, sanitizeBuilderStreamOutputForFlail, selectPreLeaseProsecutor, selectRiskTieredProsecutor, shouldRunTddSplit, verifyRedPhaseTests, verifyScopeAndAntiNoOp, verifySymbolScopeDiff, wrapConsensusGateCommand |
 | lib/scheduler.mjs | BanditModelRouter, GIT_MAX_BUFFER, assertBaselineGitlinksOnly, buildSandboxCommandWrapper, checkEnforcementAvailable, checkFlailDetector, checkRailsGuard, deriveImpactedTests, executeSpeculativeMergeBatch, getGitCommonDir, getGitIndexPath, hostMediatedFetch, prepareTicketContextAndTdd, readLiveWorktreeDiff, reconcileIntegrationJournal, recordGate, resolveTicketGateConfig, runConsensusFix, runDeterministicAutofixNode, runPlan, runSymbolScopeVerification, safeWriteWorktreeFile, sanitizeBuilderStreamOutputForFlail, selectAlternateModel, selectPreLeaseProsecutor, selectRiskTieredProsecutor, setupAttemptGitDatabase, snapshotRootGit, terminateProcessTree, verifyRootGitIntegrity, verifyScopeAndAntiNoOp, verifyWorktreeGitPointer, warmRegenPrompt, wrapConsensusGateCommand |
 | lib/schemas.mjs | ARBITER_TRIAGE_SCHEMA, ARL_FINDING_SCHEMA, BRAIN_PLAN_SCHEMA, COLDSTART_FINDINGS_SCHEMA, COLDSTART_SCHEMA, COLDSTART_VERDICT_SCHEMA, PARALLAX_VERDICT_SCHEMA, PROSECUTION_VERDICT_SCHEMA, QUOTA_RESPONSE_SCHEMA, REVIEW_FINDINGS_SCHEMA, STREAM_EVENT_SCHEMA, validateJsonSchema |
