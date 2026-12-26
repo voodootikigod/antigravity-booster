@@ -1,5 +1,6 @@
 {
   "body": "1. Extract pure git/worktree isolation helpers and process-tree termination into lib/git-isolation.mjs.\n2. Extract reconcileIntegrationJournal, runConfiguredGatesForRepo, and executeTransactionalMerge into lib/integrate.mjs and add standalone zero-agy integrateTicket() + formatIntegrateMarkdown().\n3. Extract authorHoldoutForTicket, isTransientProsecutorError, prosecuteBranch, executePostGuardAutofix, and runConsensusFixPipeline into lib/scheduler-runtime.mjs.\n4. Re-export all legacy symbols from lib/scheduler.mjs and keep lib/scheduler.mjs strictly under 2000 LOC with its single builder runAgy({...}) call intact.\n5. Wire agb integrate in bin/agb.mjs with strict flag validation and 0/2/1 exit codes.\n6. Add test/integrate.test.mjs covering happy path, scope/rail rejection, Pass 1 regression vs allowBreakingTests, conflict quarantine, CLI exit codes, and scheduler LOC ceiling.",
+  "completed": true,
   "edges": [
     {
       "to": "t-v3-w3b-direct-llm-and-workflow-invert"
