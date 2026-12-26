@@ -6,10 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeDirectoryStore, ticketFilename } from '@adlc/tickets';
-import { integrateTicket, formatIntegrateMarkdown } from '../lib/integrate.mjs';
+import { integrateTicket, formatIntegrateMarkdown, reconcileIntegrationJournal } from '../lib/integrate.mjs';
+import { NULL_HOOKS_PATH } from '../lib/git-isolation.mjs';
+import { isTransientProsecutorError } from '../lib/scheduler-runtime.mjs';
+import { runPlan } from '../lib/scheduler.mjs';
 
 const AGB_BIN = fileURLToPath(new URL('../bin/agb.mjs', import.meta.url));
 const FAKE_ADLC = fileURLToPath(new URL('./fixtures/fake-adlc', import.meta.url));
+const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy', import.meta.url));
 const SCHEDULER_PATH = fileURLToPath(new URL('../lib/scheduler.mjs', import.meta.url));
 
 function git(cwd, args) {
@@ -343,7 +347,72 @@ test('agb integrate CLI: exits 1 on usage/invalid args, 2 on failure, and 0 on c
     assert.equal(payload.ok, true);
     assert.equal(payload.ticketId, 'T-INT-1');
     assert.equal(git(realRepo, ['rev-parse', 'main']), payload.mergeSha);
+
+    const helpRun = spawnSync(process.execPath, [AGB_BIN, '--help'], { env: baseEnv, encoding: 'utf8' });
+    assert.equal(helpRun.status, 0);
+    assert.ok(helpRun.stdout.includes('integrate <ticket-id> [repo]'));
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('extracted kernel contracts: NULL_HOOKS_PATH, isTransientProsecutorError, sanitized reconcileIntegrationJournal, and default BUILD_TIMEOUT', async () => {
+  assert.equal(NULL_HOOKS_PATH, process.platform === 'win32' ? 'NUL' : '/dev/null');
+
+  assert.equal(isTransientProsecutorError(null), false);
+  assert.equal(isTransientProsecutorError({ verdict: 'ship', rateLimited: true }), false);
+  assert.equal(isTransientProsecutorError({ verdict: 'error', rateLimited: true }), true);
+  assert.equal(isTransientProsecutorError({ verdict: 'error', kind: 'timeout' }), true);
+
+  const repo = makeRepo();
+  const realRepo = realpathSync(repo);
+  const sideDir = mkdtempSync(join(tmpdir(), 'agb-argv-'));
+  try {
+    const headSha = git(realRepo, ['rev-parse', 'refs/heads/main']);
+    git(realRepo, ['update-ref', 'refs/transactions/T-INT-1/tok-1', headSha]);
+    const recRes = await withEnv(
+      { GIT_DIR: join(sideDir, 'nonexistent-git-dir') },
+      () => reconcileIntegrationJournal(realRepo, 'main')
+    );
+    assert.equal(recRes.ok, true);
+    assert.equal(recRes.action, 'finalized_orphan_marker');
+
+    const wrapper = join(sideDir, 'fake-agy-wrap');
+    writeFileSync(
+      wrapper,
+      [
+        '#!/bin/sh',
+        'prev=""',
+        'for a in "$@"; do',
+        '  if [ "$prev" = "--print-timeout" ]; then printf "TIMEOUT=%s\\n" "$a" >&2; exit 1; fi',
+        '  case "$a" in --print-timeout=*) printf "TIMEOUT=%s\\n" "${a#--print-timeout=}" >&2; exit 1 ;; esac',
+        '  prev="$a"',
+        'done',
+        'case "$*" in *--print*) printf "TIMEOUT=MISSING\\n" >&2; exit 1 ;; esac',
+        `exec ${JSON.stringify(FAKE_AGY)} "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    const report = await withEnv(
+      {
+        AGB_AGY_BIN: wrapper,
+        AGB_BUILD_TIMEOUT: undefined,
+        AGB_SANDBOX_GATES: '0',
+        AGB_ADLC_BIN: FAKE_ADLC,
+        AGB_ALLOW_CUSTOM_ADLC_CLI: '1',
+        AGB_POOLS_DIR: join(sideDir, 'pools'),
+        NODE_TEST_CONTEXT: undefined,
+      },
+      () => runPlan({
+        repo: realRepo,
+        gate: { test: 'npm test' },
+        tickets: [{ id: 'T-INT-1', title: 'Timeout check', body: 'write src/widget.mjs', scope: ['src/widget.mjs'], rails: [], edges: [] }],
+      }, { log: () => {} })
+    );
+    assert.match(String(report.failed['T-INT-1'] ?? ''), /TIMEOUT=15m\b/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sideDir, { recursive: true, force: true });
   }
 });
