@@ -1,0 +1,31 @@
+{
+  "body": "1. Remove PreInvocation and PostInvocation from hooks.json and hooks/lifecycle.mjs (retain PostToolUse dirty-tracking and single-shot Stop).\n2. Narrow PostToolUse matcher in hooks.json to mutating file tools + run_command.\n3. Bundle hooks/lifecycle.mjs to dist/hooks/lifecycle.bundle.mjs in package.json build:hooks, point hooks.json at dist/hooks/lifecycle.bundle.mjs, and add it to scripts/check-bundle-externals.mjs.\n4. Add <1ms interactive pure-read fast-path in hooks/pre-tool-use.mjs for non-worker calls not referencing holdouts/settings/traversal/symlinks, falling through to evaluatePayload() otherwise.\n5. Trim BOOSTER_MCP_TOOLS in hooks/policy/constants.mjs to the 11 active v3.0.0 tools and clean dead READONLY_BOOSTER_CONTROL_ACTIONS in hooks/policy/evaluate.mjs.\n6. Update affected tests, website docs/partials, and dist/ bundles.",
+  "completed": true,
+  "edges": [
+    {
+      "to": "t-v3-w2b-ci-macos-slice"
+    }
+  ],
+  "id": "t-v3-w2a-hooks-zero-tax",
+  "rails": [
+    "lib/lock.mjs",
+    "lib/gates.mjs",
+    "vendor/cache/**",
+    "scripts/rails-guard-ci.mjs",
+    "bin/hook-runner.sh"
+  ],
+  "scope": [
+    "hooks.json",
+    "hooks/lifecycle.mjs",
+    "hooks/pre-tool-use.mjs",
+    "hooks/policy/constants.mjs",
+    "hooks/policy/evaluate.mjs",
+    "package.json",
+    "scripts/check-bundle-externals.mjs",
+    "dist/**",
+    "test/**",
+    "website/**",
+    "docs/specs/v3-subtract-and-invert.md"
+  ],
+  "title": "Remove Pre/PostInvocation, narrow PostToolUse, bundle lifecycle, <1ms read fast-path, trim BOOSTER_MCP_TOOLS"
+}

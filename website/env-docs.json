@@ -544,7 +544,7 @@
       "group": "sandbox-and-gates",
       "default": "1",
       "bundledIgnored": false,
-      "description": "Set to 0 to bypass the advisory in-session lifecycle hooks (PostToolUse, PreInvocation, PostInvocation, Stop) in hooks/lifecycle.mjs."
+      "description": "Set to 0 to bypass the advisory in-session lifecycle hooks (PostToolUse, Stop) in hooks/lifecycle.mjs."
     },
     {
       "name": "AGB_CODEGRAPH",

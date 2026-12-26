@@ -329,6 +329,214 @@ var require_brace_expansion = __commonJS({
   }
 });
 
+// hooks/policy/constants.mjs
+var PATHLESS_HARNESS_READ_TOOLS = /* @__PURE__ */ new Set([
+  "google_search",
+  "browse",
+  "google:browse",
+  "list_skills",
+  "lookup_skill",
+  "lookup_skills"
+]);
+var SKILL_RESOURCE_READ_TOOLS = /* @__PURE__ */ new Set(["get_skill_resources"]);
+var EXTERNAL_REPO_MUTATING_TOOLS = /* @__PURE__ */ new Set([
+  "create_github_repository",
+  "fork_github_repository",
+  "detach_github_repository"
+]);
+var SKILL_MUTATING_TOOLS = /* @__PURE__ */ new Set([
+  "save_skill",
+  "update_skill",
+  "delete_skill"
+]);
+var READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
+  "view_file",
+  "read_file",
+  "grep_search",
+  "code_search",
+  "file_search",
+  "list_directory",
+  "read_url_content",
+  "read_browser_page",
+  "search_web",
+  "list_resources",
+  "read_resource",
+  "ask_question",
+  "view_file_outline",
+  "read_terminal",
+  "read_notebook",
+  "command_status",
+  "find_by_name",
+  "list_dir",
+  "list_permissions",
+  "search_in_file",
+  "wait",
+  "wait_5_seconds",
+  ...PATHLESS_HARNESS_READ_TOOLS,
+  ...SKILL_RESOURCE_READ_TOOLS
+]);
+var CODEGRAPH_READ_TOOLS = /* @__PURE__ */ new Set([
+  "codegraph_explore",
+  "mcp_codegraph_codegraph_explore",
+  "mcp__codegraph__codegraph_explore"
+]);
+var ORCHESTRATION_TOOLS = /* @__PURE__ */ new Set([
+  "invoke_subagent",
+  "define_subagent",
+  "manage_subagents",
+  "schedule",
+  "send_message",
+  "manage_task",
+  "swarm"
+]);
+var WORKFLOW_TOOLS = /* @__PURE__ */ new Set(["run_workflow"]);
+var SWARM_PROSE_KEYS = /* @__PURE__ */ new Set(["brief", "title", "tasks", "toolAction", "toolSummary"]);
+var SWARM_META_KEYS = /* @__PURE__ */ new Set(["action", "workspace", "model", "name", "fork"]);
+var SWARM_WORKSPACE_MODES = /* @__PURE__ */ new Set(["inherit", "share", "branch"]);
+var WORKFLOW_PROSE_KEYS = /* @__PURE__ */ new Set(["Script", "Description", "toolAction", "toolSummary"]);
+var STDIN_TOOLS = /* @__PURE__ */ new Set(["send_command_input"]);
+var SUBAGENT_TOOLS = /* @__PURE__ */ new Set(["invoke_subagent", "define_subagent", "manage_subagents"]);
+var SUBAGENT_PROSE_KEYS = /* @__PURE__ */ new Set([
+  "Prompt",
+  "prompt",
+  "SystemPrompt",
+  "systemprompt",
+  "Description",
+  "description",
+  "Role",
+  "role",
+  "toolAction",
+  "toolaction",
+  "toolSummary",
+  "toolsummary"
+]);
+var AGY_CONTROL_TOOLS = /* @__PURE__ */ new Set(["finish"]);
+var BOOSTER_MCP_SERVER = "agb";
+var BOOSTER_MCP_SERVERS = /* @__PURE__ */ new Set(["agb", "antigravity-booster_agb"]);
+var BOOSTER_MCP_TOOLS = /* @__PURE__ */ new Set([
+  "agb_shape",
+  "agb_plan",
+  "agb_distill",
+  "agb_run",
+  "agb_preflight",
+  "agb_status",
+  "agb_doctor",
+  "agb_init",
+  "agb_review",
+  "agb_accept",
+  "agb_holdout"
+]);
+var BRAIN_APPS = ["antigravity", "antigravity-cli", "antigravity-ide", "jetski"];
+var PATH_MUTATING_TOOLS = /* @__PURE__ */ new Set([
+  "run_command",
+  "write_to_file",
+  "write_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "edit_file",
+  "create_file",
+  "save_file",
+  "delete_file",
+  "move",
+  "delete_directory",
+  "edit_notebook",
+  "notebook_edit",
+  "write_blob"
+]);
+var SED_ALLOWED_KEYS = /* @__PURE__ */ new Set([
+  "target_file",
+  "targetfile",
+  "expressions",
+  "file_content",
+  "filecontent",
+  "toolaction",
+  "toolsummary"
+]);
+var NOTEBOOK_EXEC_TOOLS = /* @__PURE__ */ new Set(["notebook_execution"]);
+var READ_TOOL_PATH_SCHEMAS = {
+  view_file: ["AbsolutePath", "filePath", "path"],
+  read_file: ["Path", "AbsolutePath", "filePath", "path"],
+  view_file_outline: ["AbsolutePath", "filePath", "path"],
+  read_notebook: ["AbsolutePath", "notebookPath", "path"],
+  read_resource: ["Uri", "uri"],
+  read_browser_page: ["Url", "url"],
+  read_url_content: ["Url", "url"],
+  list_directory: ["DirAbsolutePath", "DirectoryPath", "path", "dir"],
+  grep_search: ["SearchPath", "DirectoryPath", "path"],
+  code_search: ["SearchPath", "DirectoryPath", "path"],
+  file_search: ["SearchPath", "DirectoryPath", "path"],
+  find_by_name: ["SearchPath", "SearchDirectory", "DirectoryPath", "path", "dir"],
+  list_dir: ["DirectoryPath", "DirAbsolutePath", "AbsolutePath", "path", "dir"],
+  list_permissions: ["paths", "path"],
+  search_in_file: ["paths", "path", "DirectoryPath", "SearchPath"],
+  codegraph_explore: ["projectPath", "path", "DirectoryPath"],
+  mcp_codegraph_codegraph_explore: ["projectPath", "path", "DirectoryPath"],
+  mcp__codegraph__codegraph_explore: ["projectPath", "path", "DirectoryPath"]
+};
+var REQUIRED_READ_PATH_KEYS = {
+  view_file: ["absolutepath", "filepath", "path"],
+  view_file_outline: ["absolutepath", "filepath", "path"],
+  read_file: ["path", "absolutepath", "filepath"],
+  read_notebook: ["notebookpath", "absolutepath", "path"],
+  read_browser_page: ["url"],
+  read_url_content: ["url"],
+  list_dir: ["directorypath", "dirabsolutepath", "absolutepath", "path", "dir"],
+  list_directory: ["directorypath", "dirabsolutepath", "absolutepath", "path", "dir"],
+  search_in_file: ["paths", "path", "directorypath", "searchpath"]
+};
+var ASK_PERMISSION_ACTIONS = /* @__PURE__ */ new Set(["command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp"]);
+var ASK_PERMISSION_PROSE_KEYS = /* @__PURE__ */ new Set(["Reason", "reason", "toolAction", "toolaction", "toolSummary", "toolsummary"]);
+var GENERATE_IMAGE_PROSE_KEYS = /* @__PURE__ */ new Set(["Prompt", "prompt", "toolAction", "toolaction", "toolSummary", "toolsummary"]);
+var TOOL_PATH_SCHEMAS = {
+  write_to_file: { required: ["TargetFile"] },
+  write_file: { required: ["Path"] },
+  replace_file_content: { required: ["TargetFile"] },
+  multi_replace_file_content: { required: ["TargetFile"] },
+  edit_file: { required: ["TargetFile"], altRequired: ["Path"] },
+  create_file: { required: ["TargetFile"] },
+  save_file: { required: ["TargetFile"] },
+  delete_file: { required: ["TargetFile"] },
+  move: { required: ["source", "destination"] },
+  delete_directory: { required: ["directoryPath"] },
+  edit_notebook: { required: ["notebookPath"] },
+  notebook_edit: { required: ["NotebookPath"] },
+  write_blob: { required: ["targetPath"] }
+};
+var EXCLUDED_CONTENT_KEYS = /* @__PURE__ */ new Set([
+  "TargetContent",
+  "ReplacementContent",
+  "Target",
+  "Replacement",
+  "CodeContent",
+  "Content",
+  "Instruction",
+  "Description",
+  "ArtifactMetadata",
+  "Summary",
+  "summary",
+  "prompt",
+  "code",
+  "text",
+  "explanation",
+  "message",
+  "comment",
+  "CellContent",
+  "NewSource",
+  "Source",
+  "Cells",
+  "CellId",
+  "CellID",
+  "EditMode",
+  "CellType",
+  "toolAction",
+  "toolSummary",
+  "WaitMsBeforeAsync"
+]);
+var IMPLICIT_RAIL_DIRS = [".git", ".adlc/ticket-archive", ".adlc/ticket-transactions", ".adlc/leases"];
+var IMPLICIT_RAIL_FILES = [".adlc/config.json", ".adlc/manifest.jsonl", ".adlc/sessions.json", ".adlc/tickets.json", ".adlc/learned-checks.json"];
+var TICKET_STORE_DIR = ".adlc/tickets";
+var PURE_READERS = /* @__PURE__ */ new Set(["cat", "head", "tail", "grep", "ls", "wc"]);
+
 // hooks/policy/evaluate.mjs
 import { lstatSync as lstatSync9, readdirSync as readdirSync6, realpathSync as realpathSync2 } from "node:fs";
 import { homedir as homedir2, tmpdir as tmpdir2, userInfo } from "node:os";
@@ -2098,219 +2306,6 @@ function resolveTicket(repoRoot, id) {
   if (!ticket) return { ok: false, error: `ticket not found: ${id}` };
   return { ok: true, ticket };
 }
-
-// hooks/policy/constants.mjs
-var PATHLESS_HARNESS_READ_TOOLS = /* @__PURE__ */ new Set([
-  "google_search",
-  "browse",
-  "google:browse",
-  "list_skills",
-  "lookup_skill",
-  "lookup_skills"
-]);
-var SKILL_RESOURCE_READ_TOOLS = /* @__PURE__ */ new Set(["get_skill_resources"]);
-var EXTERNAL_REPO_MUTATING_TOOLS = /* @__PURE__ */ new Set([
-  "create_github_repository",
-  "fork_github_repository",
-  "detach_github_repository"
-]);
-var SKILL_MUTATING_TOOLS = /* @__PURE__ */ new Set([
-  "save_skill",
-  "update_skill",
-  "delete_skill"
-]);
-var READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
-  "view_file",
-  "read_file",
-  "grep_search",
-  "code_search",
-  "file_search",
-  "list_directory",
-  "read_url_content",
-  "read_browser_page",
-  "search_web",
-  "list_resources",
-  "read_resource",
-  "ask_question",
-  "view_file_outline",
-  "read_terminal",
-  "read_notebook",
-  "command_status",
-  "find_by_name",
-  "list_dir",
-  "list_permissions",
-  "search_in_file",
-  "wait",
-  "wait_5_seconds",
-  ...PATHLESS_HARNESS_READ_TOOLS,
-  ...SKILL_RESOURCE_READ_TOOLS
-]);
-var CODEGRAPH_READ_TOOLS = /* @__PURE__ */ new Set([
-  "codegraph_explore",
-  "mcp_codegraph_codegraph_explore",
-  "mcp__codegraph__codegraph_explore"
-]);
-var ORCHESTRATION_TOOLS = /* @__PURE__ */ new Set([
-  "invoke_subagent",
-  "define_subagent",
-  "manage_subagents",
-  "schedule",
-  "send_message",
-  "manage_task",
-  "swarm"
-]);
-var WORKFLOW_TOOLS = /* @__PURE__ */ new Set(["run_workflow"]);
-var SWARM_PROSE_KEYS = /* @__PURE__ */ new Set(["brief", "title", "tasks", "toolAction", "toolSummary"]);
-var SWARM_META_KEYS = /* @__PURE__ */ new Set(["action", "workspace", "model", "name", "fork"]);
-var SWARM_WORKSPACE_MODES = /* @__PURE__ */ new Set(["inherit", "share", "branch"]);
-var WORKFLOW_PROSE_KEYS = /* @__PURE__ */ new Set(["Script", "Description", "toolAction", "toolSummary"]);
-var STDIN_TOOLS = /* @__PURE__ */ new Set(["send_command_input"]);
-var SUBAGENT_TOOLS = /* @__PURE__ */ new Set(["invoke_subagent", "define_subagent", "manage_subagents"]);
-var SUBAGENT_PROSE_KEYS = /* @__PURE__ */ new Set([
-  "Prompt",
-  "prompt",
-  "SystemPrompt",
-  "systemprompt",
-  "Description",
-  "description",
-  "Role",
-  "role",
-  "toolAction",
-  "toolaction",
-  "toolSummary",
-  "toolsummary"
-]);
-var AGY_CONTROL_TOOLS = /* @__PURE__ */ new Set(["finish"]);
-var BOOSTER_MCP_SERVER = "agb";
-var BOOSTER_MCP_SERVERS = /* @__PURE__ */ new Set(["agb", "antigravity-booster_agb"]);
-var BOOSTER_MCP_TOOLS = /* @__PURE__ */ new Set([
-  "agb_shape",
-  "agb_plan",
-  "agb_run",
-  "agb_preflight",
-  "agb_status",
-  "agb_doctor",
-  "agb_init",
-  "agb_review",
-  "agb_distill",
-  "agb_flight_deck",
-  "agb_mission_control",
-  "agb_plan_viewer",
-  "agb_control",
-  "agb_accept",
-  "agb_holdout"
-]);
-var READONLY_BOOSTER_CONTROL_ACTIONS = /* @__PURE__ */ new Set(["snapshot", "diff", "stream"]);
-var BRAIN_APPS = ["antigravity", "antigravity-cli", "antigravity-ide", "jetski"];
-var PATH_MUTATING_TOOLS = /* @__PURE__ */ new Set([
-  "run_command",
-  "write_to_file",
-  "write_file",
-  "replace_file_content",
-  "multi_replace_file_content",
-  "edit_file",
-  "create_file",
-  "save_file",
-  "delete_file",
-  "move",
-  "delete_directory",
-  "edit_notebook",
-  "notebook_edit",
-  "write_blob"
-]);
-var SED_ALLOWED_KEYS = /* @__PURE__ */ new Set([
-  "target_file",
-  "targetfile",
-  "expressions",
-  "file_content",
-  "filecontent",
-  "toolaction",
-  "toolsummary"
-]);
-var NOTEBOOK_EXEC_TOOLS = /* @__PURE__ */ new Set(["notebook_execution"]);
-var READ_TOOL_PATH_SCHEMAS = {
-  view_file: ["AbsolutePath", "filePath", "path"],
-  read_file: ["Path", "AbsolutePath", "filePath", "path"],
-  view_file_outline: ["AbsolutePath", "filePath", "path"],
-  read_notebook: ["AbsolutePath", "notebookPath", "path"],
-  read_resource: ["Uri", "uri"],
-  read_browser_page: ["Url", "url"],
-  read_url_content: ["Url", "url"],
-  list_directory: ["DirAbsolutePath", "DirectoryPath", "path", "dir"],
-  grep_search: ["SearchPath", "DirectoryPath", "path"],
-  code_search: ["SearchPath", "DirectoryPath", "path"],
-  file_search: ["SearchPath", "DirectoryPath", "path"],
-  find_by_name: ["SearchPath", "SearchDirectory", "DirectoryPath", "path", "dir"],
-  list_dir: ["DirectoryPath", "DirAbsolutePath", "AbsolutePath", "path", "dir"],
-  list_permissions: ["paths", "path"],
-  search_in_file: ["paths", "path", "DirectoryPath", "SearchPath"],
-  codegraph_explore: ["projectPath", "path", "DirectoryPath"],
-  mcp_codegraph_codegraph_explore: ["projectPath", "path", "DirectoryPath"],
-  mcp__codegraph__codegraph_explore: ["projectPath", "path", "DirectoryPath"]
-};
-var REQUIRED_READ_PATH_KEYS = {
-  view_file: ["absolutepath", "filepath", "path"],
-  view_file_outline: ["absolutepath", "filepath", "path"],
-  read_file: ["path", "absolutepath", "filepath"],
-  read_notebook: ["notebookpath", "absolutepath", "path"],
-  read_browser_page: ["url"],
-  read_url_content: ["url"],
-  list_dir: ["directorypath", "dirabsolutepath", "absolutepath", "path", "dir"],
-  list_directory: ["directorypath", "dirabsolutepath", "absolutepath", "path", "dir"],
-  search_in_file: ["paths", "path", "directorypath", "searchpath"]
-};
-var ASK_PERMISSION_ACTIONS = /* @__PURE__ */ new Set(["command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp"]);
-var ASK_PERMISSION_PROSE_KEYS = /* @__PURE__ */ new Set(["Reason", "reason", "toolAction", "toolaction", "toolSummary", "toolsummary"]);
-var GENERATE_IMAGE_PROSE_KEYS = /* @__PURE__ */ new Set(["Prompt", "prompt", "toolAction", "toolaction", "toolSummary", "toolsummary"]);
-var TOOL_PATH_SCHEMAS = {
-  write_to_file: { required: ["TargetFile"] },
-  write_file: { required: ["Path"] },
-  replace_file_content: { required: ["TargetFile"] },
-  multi_replace_file_content: { required: ["TargetFile"] },
-  edit_file: { required: ["TargetFile"], altRequired: ["Path"] },
-  create_file: { required: ["TargetFile"] },
-  save_file: { required: ["TargetFile"] },
-  delete_file: { required: ["TargetFile"] },
-  move: { required: ["source", "destination"] },
-  delete_directory: { required: ["directoryPath"] },
-  edit_notebook: { required: ["notebookPath"] },
-  notebook_edit: { required: ["NotebookPath"] },
-  write_blob: { required: ["targetPath"] }
-};
-var EXCLUDED_CONTENT_KEYS = /* @__PURE__ */ new Set([
-  "TargetContent",
-  "ReplacementContent",
-  "Target",
-  "Replacement",
-  "CodeContent",
-  "Content",
-  "Instruction",
-  "Description",
-  "ArtifactMetadata",
-  "Summary",
-  "summary",
-  "prompt",
-  "code",
-  "text",
-  "explanation",
-  "message",
-  "comment",
-  "CellContent",
-  "NewSource",
-  "Source",
-  "Cells",
-  "CellId",
-  "CellID",
-  "EditMode",
-  "CellType",
-  "toolAction",
-  "toolSummary",
-  "WaitMsBeforeAsync"
-]);
-var IMPLICIT_RAIL_DIRS = [".git", ".adlc/ticket-archive", ".adlc/ticket-transactions", ".adlc/leases"];
-var IMPLICIT_RAIL_FILES = [".adlc/config.json", ".adlc/manifest.jsonl", ".adlc/sessions.json", ".adlc/tickets.json", ".adlc/learned-checks.json"];
-var TICKET_STORE_DIR = ".adlc/tickets";
-var PURE_READERS = /* @__PURE__ */ new Set(["cat", "head", "tail", "grep", "ls", "wc"]);
 
 // hooks/policy/paths.mjs
 import { existsSync as existsSync12, lstatSync as lstatSync7, readlinkSync, realpathSync } from "node:fs";
@@ -5469,8 +5464,7 @@ function evaluateMcpTool(name, args, ctx) {
     const rawMcpArgs = name === "call_mcp_tool" ? norm.folded.arguments ?? norm.folded.toolargs ?? {} : args ?? {};
     const mcpNorm = normalizeArgsCaseInsensitive(rawMcpArgs);
     if (!mcpNorm.ok) return deny(mcpNorm.reason);
-    const isMutatingControl = tool === "agb_control" && (typeof mcpNorm.folded.action !== "string" || !READONLY_BOOSTER_CONTROL_ACTIONS.has(goFoldKey(mcpNorm.folded.action)));
-    if (ctx.readonly && (tool === "agb_run" || tool === "agb_plan" || tool === "agb_init" || tool === "agb_distill" || isMutatingControl || tool === "agb_accept" && Boolean(mcpNorm.folded.saveverdicts) || tool === "agb_holdout" && goFoldKey(mcpNorm.folded.action ?? "") !== "list" || tool === "agb_doctor" && Boolean(mcpNorm.folded.fix) || tool === "agb_shape" && Boolean(mcpNorm.folded.syncbrain))) {
+    if (ctx.readonly && (tool === "agb_run" || tool === "agb_plan" || tool === "agb_init" || tool === "agb_distill" || tool === "agb_accept" && Boolean(mcpNorm.folded.saveverdicts) || tool === "agb_holdout" && goFoldKey(mcpNorm.folded.action ?? "") !== "list" || tool === "agb_doctor" && Boolean(mcpNorm.folded.fix) || tool === "agb_shape" && Boolean(mcpNorm.folded.syncbrain))) {
       return deny(`Read-only agb worker session cannot invoke mutating MCP tool: ${tool}`);
     }
     if (ctx.rescueTicket && (tool === "agb_holdout" && goFoldKey(mcpNorm.folded.action ?? "") !== "list" || tool === "agb_distill" && (Boolean(mcpNorm.folded.apply) || Boolean(mcpNorm.folded.compilechecks)))) {
@@ -6227,6 +6221,29 @@ function evaluatePayloadWithContext(name, args, ctx) {
 
 // hooks/pre-tool-use.mjs
 var CEILING_MS = 7e3;
+var PATHLESS_FASTPATH_TOOLS = /* @__PURE__ */ new Set([
+  ...AGY_CONTROL_TOOLS,
+  ...PATHLESS_HARNESS_READ_TOOLS,
+  "ask_question",
+  "wait",
+  "wait_5_seconds",
+  "read_terminal",
+  "command_status",
+  "list_resources"
+]);
+var SENSITIVE_FASTPATH_RE = /holdout|settings\.json|\.\.|file:|[/\\]\.gemini|\.adlc|\/etc\/|\/proc\/|\\u0000/i;
+function canFastPathRead(name, args, raw) {
+  if (process.env.AGB_WORKER_TICKET || process.env.AGB_WORKER_MODE || process.env.AGB_RESCUE_TICKET) {
+    return false;
+  }
+  if (args !== void 0 && (args === null || typeof args !== "object" || Array.isArray(args))) {
+    return false;
+  }
+  if (PATHLESS_FASTPATH_TOOLS.has(name)) {
+    return true;
+  }
+  return READ_ONLY_TOOLS.has(name) && !SENSITIVE_FASTPATH_RE.test(raw);
+}
 function readStdin() {
   return new Promise((resolveRead, rejectRead) => {
     let data = "";
@@ -6251,6 +6268,9 @@ async function main() {
   } catch {
     process.stdout.write(`${JSON.stringify({ decision: "deny", reason: "Malformed PreToolUse payload: invalid JSON" })}
 `);
+    return;
+  }
+  if (canFastPathRead(payload?.toolCall?.name, payload?.toolCall?.args, raw)) {
     return;
   }
   const verdict = evaluatePayload(payload);

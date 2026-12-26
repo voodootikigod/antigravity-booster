@@ -14,7 +14,7 @@ import { ticketFilename, validateTicket } from '@adlc/tickets';
 import { findAdlcRoot, resolveTicket, unionActiveRails } from '../../lib/active-rails.mjs';
 import {
   AGY_CONTROL_TOOLS, ASK_PERMISSION_ACTIONS, ASK_PERMISSION_PROSE_KEYS, GENERATE_IMAGE_PROSE_KEYS, BOOSTER_MCP_SERVER, BOOSTER_MCP_SERVERS, BOOSTER_MCP_TOOLS, CODEGRAPH_READ_TOOLS,
-  EXCLUDED_CONTENT_KEYS, EXTERNAL_REPO_MUTATING_TOOLS, NOTEBOOK_EXEC_TOOLS, ORCHESTRATION_TOOLS, PATHLESS_HARNESS_READ_TOOLS, PATH_MUTATING_TOOLS, PURE_READERS, READONLY_BOOSTER_CONTROL_ACTIONS,
+  EXCLUDED_CONTENT_KEYS, EXTERNAL_REPO_MUTATING_TOOLS, NOTEBOOK_EXEC_TOOLS, ORCHESTRATION_TOOLS, PATHLESS_HARNESS_READ_TOOLS, PATH_MUTATING_TOOLS, PURE_READERS,
   READ_ONLY_TOOLS, READ_TOOL_PATH_SCHEMAS, REQUIRED_READ_PATH_KEYS, SED_ALLOWED_KEYS, SKILL_MUTATING_TOOLS, SKILL_RESOURCE_READ_TOOLS, STDIN_TOOLS,
   SUBAGENT_PROSE_KEYS, SUBAGENT_TOOLS, SWARM_META_KEYS, SWARM_PROSE_KEYS, SWARM_WORKSPACE_MODES,
   TICKET_STORE_DIR, TOOL_PATH_SCHEMAS, WORKFLOW_PROSE_KEYS, WORKFLOW_TOOLS,
@@ -809,9 +809,6 @@ function evaluateMcpTool(name, args, ctx) {
     const rawMcpArgs = name === 'call_mcp_tool' ? (norm.folded.arguments ?? norm.folded.toolargs ?? {}) : (args ?? {});
     const mcpNorm = normalizeArgsCaseInsensitive(rawMcpArgs);
     if (!mcpNorm.ok) return deny(mcpNorm.reason);
-    const isMutatingControl =
-      tool === 'agb_control' &&
-      (typeof mcpNorm.folded.action !== 'string' || !READONLY_BOOSTER_CONTROL_ACTIONS.has(goFoldKey(mcpNorm.folded.action)));
     if (
       ctx.readonly &&
       (
@@ -819,7 +816,6 @@ function evaluateMcpTool(name, args, ctx) {
         tool === 'agb_plan' ||
         tool === 'agb_init' ||
         tool === 'agb_distill' ||
-        isMutatingControl ||
         (tool === 'agb_accept' && Boolean(mcpNorm.folded.saveverdicts)) ||
         (tool === 'agb_holdout' && goFoldKey(mcpNorm.folded.action ?? '') !== 'list') ||
         (tool === 'agb_doctor' && Boolean(mcpNorm.folded.fix)) ||

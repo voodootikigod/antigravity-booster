@@ -1,11 +1,9 @@
-// Zero-dependency 4-event In-Session Lifecycle Hook (`hooks/lifecycle.mjs`, v2.0 Wave 4 Proposal D3).
+// Zero-dependency 2-event In-Session Lifecycle Hook (`hooks/lifecycle.mjs`, v3.0.0).
 //
 // Pure Node built-ins only so clean clones without `node_modules` work out-of-the-box.
-// Handles `PostToolUse`, `PreInvocation`, `PostInvocation`, and `Stop` in `hooks.json`:
+// Handles `PostToolUse` (narrowed to mutating tools + run_command) and `Stop` in `hooks.json`:
 //   - Headless workers (`AGB_WORKER_TICKET` / `AGB_WORKER_MODE`) and opt-outs
 //     (`AGB_HOOK_DISABLE` / `AGB_LIFECYCLE_HOOKS=0`) exit `{}` in <2ms.
-//   - `PreInvocation` emits 0-model-token `metadata.user_markdown` (`systemMessage: ""`)
-//     readiness & context-rot badges on one-time transitions.
 //   - `PostToolUse` tracks `dirtySinceGate` on source mutations in active-ticket ADLC
 //     repos and clears it when test/gate commands exit 0.
 //   - `Stop` returns `{ decision: "continue", reason }` strictly when an active
@@ -65,7 +63,6 @@ export function sessionStateFilename(conversationId) {
 }
 
 const SAFE_TICKET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-const CONTEXT_ROT_TURN_THRESHOLD = 25;
 const MAX_TOTAL_STOP_CONTINUATIONS = 2;
 const STDIN_CEILING_MS = 3_000;
 const MAX_STDIN_BYTES = 2 * 1024 * 1024;
@@ -203,9 +200,6 @@ export function inspectActiveAdlcRepo(cwd, workspacePaths = [], homeDir = homedi
 function defaultSessionState(conversationId) {
   return {
     conversationId,
-    turnCount: 0,
-    readinessShown: false,
-    compactWarned: false,
     dirtySinceGate: false,
     editCount: 0,
     lastEditedPath: null,
@@ -351,45 +345,6 @@ function didToolCallFail(payload) {
   return false;
 }
 
-function buildFailureSignature(toolName, args, payload) {
-  const cmd = typeof args?.CommandLine === 'string'
-    ? args.CommandLine
-    : typeof args?.command === 'string'
-    ? args.command
-    : '';
-  const target = typeof args?.TargetFile === 'string'
-    ? args.TargetFile
-    : typeof args?.file_path === 'string'
-    ? args.file_path
-    : '';
-  const rawErr =
-    typeof payload?.error === 'string'
-      ? payload.error
-      : typeof payload?.toolResponse?.output === 'string'
-      ? payload.toolResponse.output
-      : typeof payload?.result?.output === 'string'
-      ? payload.result.output
-      : '';
-  const firstLine = rawErr.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
-  const key = (cmd || target || firstLine || 'error').replace(/\s+/g, ' ').trim().slice(0, 120);
-  return `${toolName || 'tool'}:${key}`;
-}
-
-function buildZeroTokenUserMarkdown(markdown) {
-  return {
-    injectSteps: [
-      {
-        systemMessage: {
-          systemMessage: '',
-          metadata: {
-            user_markdown: markdown,
-          },
-        },
-      },
-    ],
-  };
-}
-
 /**
  * Pure/testable lifecycle evaluator returning the exact JSON object to write to stdout.
  */
@@ -416,47 +371,15 @@ export function evaluateLifecycleEvent(
   const adlcInfo = inspectActiveAdlcRepo(payload.cwd, payload.workspacePaths, userHome);
   const state = conversationId ? loadSessionState(dataDir, conversationId) : null;
 
-  if (eventName === 'PostInvocation') {
-    if (!state) return {};
-    if (
-      (Number(state.consecutiveFailures) || 0) >= 2 &&
-      state.lastFailureSig &&
-      state.flailWarnedSig !== state.lastFailureSig
-    ) {
-      state.flailAlertPending = true;
-      saveSessionState(dataDir, state);
-    }
-    return {};
-  }
-
   if (eventName === 'PostToolUse') {
     if (!state) return {};
     const toolName = String(payload.toolCall?.name || '').trim().toLowerCase();
     const args = payload.toolCall?.args ?? {};
-    const hadError = didToolCallFail(payload);
-
-    if (hadError) {
-      const sig = buildFailureSignature(toolName, args, payload);
-      if (state.lastFailureSig === sig) {
-        state.consecutiveFailures = (Number(state.consecutiveFailures) || 0) + 1;
-      } else {
-        state.lastFailureSig = sig;
-        state.consecutiveFailures = 1;
-        state.flailAlertPending = false;
-      }
-      saveSessionState(dataDir, state);
+    if (didToolCallFail(payload)) {
       return {};
     }
 
     let stateDirty = false;
-    if (state.consecutiveFailures || state.lastFailureSig || state.flailAlertPending) {
-      state.consecutiveFailures = 0;
-      state.lastFailureSig = null;
-      state.flailAlertPending = false;
-      state.flailWarnedSig = null;
-      stateDirty = true;
-    }
-
     if (MUTATING_FILE_TOOLS.has(toolName) && adlcInfo.hasActiveTicket) {
       const targets = extractEditedTargets(args);
       const repoRelevant =
@@ -483,51 +406,6 @@ export function evaluateLifecycleEvent(
     if (stateDirty) {
       saveSessionState(dataDir, state);
     }
-    return {};
-  }
-
-  if (eventName === 'PreInvocation') {
-    if (!state) return {};
-    state.turnCount = (Number(state.turnCount) || 0) + 1;
-    if (payload.continuationActive !== true) {
-      state.totalStopContinuations = 0;
-    }
-
-    if (
-      state.flailAlertPending === true ||
-      ((Number(state.consecutiveFailures) || 0) >= 2 &&
-        state.lastFailureSig &&
-        state.flailWarnedSig !== state.lastFailureSig)
-    ) {
-      const count = Number(state.consecutiveFailures) || 2;
-      const sig = String(state.lastFailureSig || 'repeated failure');
-      state.flailAlertPending = false;
-      state.flailWarnedSig = state.lastFailureSig;
-      saveSessionState(dataDir, state);
-      return buildZeroTokenUserMarkdown(
-        `> **AGB ADLC P4 Flail Breaker:** ${count} consecutive identical failures detected (\`${sig}\`). Stop retrying the same edit — re-read ticket scope, inspect callers via \`codegraph impact\`, or run \`agb rescue\`.`
-      );
-    }
-
-    if (adlcInfo.hasActiveTicket && !state.readinessShown) {
-      state.readinessShown = true;
-      saveSessionState(dataDir, state);
-      const shownIds = adlcInfo.ticketIds.slice(0, 3).map((id) => `\`${id}\``).join(', ');
-      const extra = adlcInfo.ticketIds.length > 3 ? ` (+${adlcInfo.ticketIds.length - 3} more)` : '';
-      return buildZeroTokenUserMarkdown(
-        `> **AGB ADLC Guard Active:** ${adlcInfo.ticketIds.length} active ticket(s) (${shownIds}${extra}) · ${adlcInfo.railCount} declared rail glob(s) enforced.`
-      );
-    }
-
-    if (state.turnCount >= CONTEXT_ROT_TURN_THRESHOLD && !state.compactWarned) {
-      state.compactWarned = true;
-      saveSessionState(dataDir, state);
-      return buildZeroTokenUserMarkdown(
-        `> **AGB Context Hygiene:** Turn ${state.turnCount} reached — consider running \`/compact\` at the next clean checkpoint to preserve KV-cache efficiency and prevent context rot.`
-      );
-    }
-
-    saveSessionState(dataDir, state);
     return {};
   }
 

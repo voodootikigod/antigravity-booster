@@ -8,10 +8,39 @@
 // same (Appendix A.4 item 13). Evaluation is synchronous, so the ceiling can
 // only fire between I/O turns; a stalled synchronous filesystem read is
 // bounded by hook-runner.sh's 9 s watchdog instead.
+import { AGY_CONTROL_TOOLS, PATHLESS_HARNESS_READ_TOOLS, READ_ONLY_TOOLS } from './policy/constants.mjs';
 import { evaluatePayload } from './policy/evaluate.mjs';
 import { isInteractivePrompt } from './policy/verdict.mjs';
 
 const CEILING_MS = 7000;
+const PATHLESS_FASTPATH_TOOLS = new Set([
+  ...AGY_CONTROL_TOOLS,
+  ...PATHLESS_HARNESS_READ_TOOLS,
+  'ask_question',
+  'wait',
+  'wait_5_seconds',
+  'read_terminal',
+  'command_status',
+  'list_resources',
+]);
+const SENSITIVE_FASTPATH_RE = /holdout|settings\.json|\.\.|file:|[/\\]\.gemini|\.adlc|\/etc\/|\/proc\/|\\u0000/i;
+
+function canFastPathRead(name, args, raw) {
+  if (
+    process.env.AGB_WORKER_TICKET ||
+    process.env.AGB_WORKER_MODE ||
+    process.env.AGB_RESCUE_TICKET
+  ) {
+    return false;
+  }
+  if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
+    return false;
+  }
+  if (PATHLESS_FASTPATH_TOOLS.has(name)) {
+    return true;
+  }
+  return READ_ONLY_TOOLS.has(name) && !SENSITIVE_FASTPATH_RE.test(raw);
+}
 
 function readStdin() {
   return new Promise((resolveRead, rejectRead) => {
@@ -38,6 +67,9 @@ async function main() {
     payload = JSON.parse(raw);
   } catch {
     process.stdout.write(`${JSON.stringify({ decision: 'deny', reason: 'Malformed PreToolUse payload: invalid JSON' })}\n`);
+    return;
+  }
+  if (canFastPathRead(payload?.toolCall?.name, payload?.toolCall?.args, raw)) {
     return;
   }
   const verdict = evaluatePayload(payload);

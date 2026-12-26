@@ -14,11 +14,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "*",
+        "matcher": "run_command|write_to_file|write_file|replace_file_content|multi_replace_file_content|edit_file|create_file|save_file|delete_file|delete_directory|move|sed_file|edit_notebook|notebook_edit|write_blob",
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostToolUse",
+            "command": "/bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs PostToolUse",
             "timeout": 10
           }
         ]
@@ -31,24 +31,10 @@
         "timeout": 10
       }
     ],
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PreInvocation",
-        "timeout": 10
-      }
-    ],
-    "PostInvocation": [
-      {
-        "type": "command",
-        "command": "/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostInvocation",
-        "timeout": 10
-      }
-    ],
     "Stop": [
       {
         "type": "command",
-        "command": "/bin/sh bin/node-launcher.sh hooks/lifecycle.mjs Stop",
+        "command": "/bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs Stop",
         "timeout": 10
       }
     ]

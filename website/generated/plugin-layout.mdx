@@ -17,12 +17,10 @@
 
 | Hook group | Event | Matcher | Command | Timeout (s) |
 | --- | --- | --- | --- | --- |
-| agb-policy-guard | PostInvocation | — | /bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostInvocation | 10 |
-| agb-policy-guard | PostToolUse | * | /bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PostToolUse | 10 |
-| agb-policy-guard | PreInvocation | — | /bin/sh bin/node-launcher.sh hooks/lifecycle.mjs PreInvocation | 10 |
+| agb-policy-guard | PostToolUse | run_command&#124;write_to_file&#124;write_file&#124;replace_file_content&#124;multi_replace_file_content&#124;edit_file&#124;create_file&#124;save_file&#124;delete_file&#124;delete_directory&#124;move&#124;sed_file&#124;edit_notebook&#124;notebook_edit&#124;write_blob | /bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs PostToolUse | 10 |
 | agb-policy-guard | PreToolUse | * | /bin/sh bin/hook-runner.sh --timeout 9 dist/hooks/pre-tool-use.bundle.mjs | 15 |
 | agb-policy-guard | SessionStart | — | /bin/sh bin/node-launcher.sh hooks/session-start.mjs | 10 |
-| agb-policy-guard | Stop | — | /bin/sh bin/node-launcher.sh hooks/lifecycle.mjs Stop | 10 |
+| agb-policy-guard | Stop | — | /bin/sh bin/node-launcher.sh dist/hooks/lifecycle.bundle.mjs Stop | 10 |
 
 **mcp_config.json**
 
@@ -59,6 +57,7 @@
 | templates/specs/ | directory |
 | dist/agb.mjs | file |
 | dist/hooks/ | directory |
+| dist/hooks/lifecycle.bundle.mjs | file |
 | dist/hooks/pre-tool-use.bundle.mjs | file |
 | dist/mcp-server.mjs | file |
 | vendor/adlc/ | directory |

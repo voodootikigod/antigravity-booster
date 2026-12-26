@@ -1327,9 +1327,13 @@ test('T-NG-1: headless and readonly workers are denied on .booster IPC/rescue pa
   }
 });
 
-test('T-NG-1: BOOSTER_MCP_TOOLS enforces agb_flight_deck, agb_mission_control, agb_plan_viewer, and agb_control across interactive, readonly, and worker modes', () => {
-  const uiTools = ['agb_flight_deck', 'agb_mission_control', 'agb_plan_viewer'];
-  for (const tool of [...uiTools, 'agb_control']) {
+test('T-NG-1: BOOSTER_MCP_TOOLS enforces the 11 active v3.0.0 tools and excludes retired UI/control tools', () => {
+  for (const retired of ['agb_flight_deck', 'agb_mission_control', 'agb_plan_viewer', 'agb_control']) {
+    assert.equal(isBoosterMcpTool(`mcp__agb__${retired}`, {}), false, `retired ${retired} excluded`);
+    assert.equal(isBoosterMcpTool('call_mcp_tool', { ServerName: 'agb', ToolName: retired }), false, `retired call_mcp_tool ${retired} excluded`);
+  }
+
+  for (const tool of ['agb_shape', 'agb_plan', 'agb_distill', 'agb_run', 'agb_preflight', 'agb_status', 'agb_doctor', 'agb_init', 'agb_review', 'agb_accept', 'agb_holdout']) {
     assert.equal(isBoosterMcpTool(`mcp__agb__${tool}`, {}), true, `direct agb ${tool}`);
     assert.equal(isBoosterMcpTool(`mcp__antigravity-booster_agb__${tool}`, {}), true, `direct qualified ${tool}`);
     assert.equal(isBoosterMcpTool('call_mcp_tool', { ServerName: 'agb', ToolName: tool }), true, `call_mcp_tool ${tool}`);
@@ -1343,15 +1347,10 @@ test('T-NG-1: BOOSTER_MCP_TOOLS enforces agb_flight_deck, agb_mission_control, a
     );
   }
 
-  // UI view tools pass in interactive & readonly, unless referencing a frozen rail
-  for (const tool of uiTools) {
+  // Read-only tools pass in interactive & readonly, unless referencing a frozen rail
+  for (const tool of ['agb_status', 'agb_preflight', 'agb_review', 'agb_accept']) {
     assert.equal(run(`mcp__agb__${tool}`, { repo: fx.active }, fx.active, INTERACTIVE).decision, 'pass', `interactive ${tool}`);
     assert.equal(run(`mcp__agb__${tool}`, { repo: fx.active }, fx.active, READONLY).decision, 'pass', `readonly ${tool}`);
-    assert.equal(
-      run('call_mcp_tool', { ServerName: 'agb', ToolName: tool, Arguments: { repo: fx.active } }, fx.active, READONLY).decision,
-      'pass',
-      `readonly call_mcp_tool ${tool}`,
-    );
     assert.equal(
       run(`mcp__agb__${tool}`, { path: join(fx.active, 'lib', 'lock.mjs') }, fx.active, INTERACTIVE).decision,
       'deny',
@@ -1359,41 +1358,12 @@ test('T-NG-1: BOOSTER_MCP_TOOLS enforces agb_flight_deck, agb_mission_control, a
     );
   }
 
-  // agb_control: interactive allows both read and control actions
-  for (const action of ['snapshot', 'diff', 'stream', 'pause', 'resume', 'abort']) {
-    assert.equal(run('mcp__agb__agb_control', { action }, fx.active, INTERACTIVE).decision, 'pass', `interactive control ${action}`);
+  // Mutating tools are denied in readonly mode
+  for (const tool of ['agb_run', 'agb_plan', 'agb_init', 'agb_distill']) {
+    assert.equal(run(`mcp__agb__${tool}`, {}, fx.active, READONLY).decision, 'deny', `readonly ${tool}`);
   }
-
-  // agb_control in readonly: allows snapshot, diff, stream (case-folded key & value)
-  for (const action of ['snapshot', 'diff', 'stream', 'SNAPSHOT', 'Diff', 'Stream']) {
-    assert.equal(run('mcp__agb__agb_control', { action }, fx.active, READONLY).decision, 'pass', `readonly direct ${action}`);
-    assert.equal(run('mcp__agb__agb_control', { Action: action }, fx.active, READONLY).decision, 'pass', `readonly direct Action ${action}`);
-    assert.equal(
-      run('call_mcp_tool', { ServerName: 'agb', ToolName: 'agb_control', Arguments: { Action: action } }, fx.active, READONLY).decision,
-      'pass',
-      `readonly call_mcp_tool ${action}`,
-    );
-  }
-
-  // agb_control in readonly: denies pause, resume, abort, missing, empty, non-string, and unknown actions
-  for (const badArgs of [
-    { action: 'pause' },
-    { action: 'PAUSE' },
-    { Action: 'resume' },
-    { action: 'abort' },
-    { action: '' },
-    { action: 'unknown' },
-    { action: 123 },
-    {},
-  ]) {
-    const direct = run('mcp__agb__agb_control', badArgs, fx.active, READONLY);
-    assert.equal(direct.decision, 'deny', `readonly direct deny ${JSON.stringify(badArgs)}`);
-    assert.match(direct.reason, /mutating MCP tool: agb_control/);
-
-    const wrapped = run('call_mcp_tool', { ServerName: 'agb', ToolName: 'agb_control', Arguments: badArgs }, fx.active, READONLY);
-    assert.equal(wrapped.decision, 'deny', `readonly wrapped deny ${JSON.stringify(badArgs)}`);
-    assert.match(wrapped.reason, /mutating MCP tool: agb_control/);
-  }
+  assert.equal(run('mcp__agb__agb_holdout', { action: 'list' }, fx.active, READONLY).decision, 'pass');
+  assert.equal(run('mcp__agb__agb_holdout', { action: 'add' }, fx.active, READONLY).decision, 'deny');
 
   // Wave 3 agb_accept & accept-state.json / accept-dossier.md headless protection
   assert.equal(isBoosterMcpTool('mcp__agb__agb_accept', {}), true);
@@ -1715,5 +1685,43 @@ test('Orchestrator harness state tools (enter_plan_mode, exit_plan_mode, update_
   );
 });
 
+test('pre-tool-use.bundle.mjs: <1ms interactive read fast-path passes benign reads while still checking holdouts and worker reads', () => {
+  const bundlePath = new URL('../dist/hooks/pre-tool-use.bundle.mjs', import.meta.url).pathname;
+  const invoke = (payload, extraEnv = {}) => {
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.AGB_WORKER_TICKET;
+    delete cleanEnv.AGB_WORKER_MODE;
+    delete cleanEnv.AGB_RESCUE_TICKET;
+    return spawnSync(process.execPath, [bundlePath], {
+      input: JSON.stringify(payload),
+      env: { ...cleanEnv, ...extraEnv },
+      encoding: 'utf8',
+    });
+  };
 
+  const rRead = invoke({ toolCall: { name: 'view_file', args: { AbsolutePath: join(fx.active, 'README.md') } }, workspacePaths: [fx.active] });
+  assert.equal(rRead.status, 0, rRead.stderr);
+  assert.equal(rRead.stdout.trim(), '');
 
+  const rSearch = invoke({ toolCall: { name: 'google_search', args: { queries: ['adlc'] } }, workspacePaths: [fx.active] });
+  assert.equal(rSearch.status, 0, rSearch.stderr);
+  assert.equal(rSearch.stdout.trim(), '');
+
+  const rSensitiveInteractive = invoke({ toolCall: { name: 'view_file', args: { AbsolutePath: join(fx.home, '.gemini', 'antigravity-cli', 'settings.json') } }, workspacePaths: [fx.active] });
+  assert.equal(rSensitiveInteractive.status, 0, rSensitiveInteractive.stderr);
+  assert.equal(rSensitiveInteractive.stdout.trim(), '');
+
+  const rWorkerControl = invoke(
+    { toolCall: { name: 'view_file', args: { AbsolutePath: join(fx.active, '.booster', 'control.json') } }, workspacePaths: [fx.active] },
+    { AGB_WORKER_TICKET: 'T-1', AGB_WORKER_MODE: 'builder' }
+  );
+  assert.equal(rWorkerControl.status, 0, rWorkerControl.stderr);
+  assert.equal(JSON.parse(rWorkerControl.stdout.trim()).decision, 'deny');
+
+  const rInteractiveWriteRail = invoke({
+    toolCall: { name: 'write_to_file', args: { TargetFile: join(fx.active, 'lib', 'lock.mjs'), CodeContent: '// x' } },
+    workspacePaths: [fx.active],
+  });
+  assert.equal(rInteractiveWriteRail.status, 0, rInteractiveWriteRail.stderr);
+  assert.equal(JSON.parse(rInteractiveWriteRail.stdout.trim()).decision, 'deny');
+});

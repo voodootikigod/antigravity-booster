@@ -36,7 +36,7 @@ test('hooks/lifecycle.mjs contains zero decision: "allow" literals and fast-exit
   assert.deepEqual(outReadonly, {});
 });
 
-test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostToolUse dirty state, and enforces active-ticket-scoped Stop guard without infinite loops', () => {
+test('evaluateLifecycleEvent tracks PostToolUse dirty state and enforces active-ticket-scoped Stop guard without infinite loops', () => {
   const base = mkdtempSync(join(tmpdir(), 'agb-lifecycle-'));
   const dataDir = join(base, 'plugin-data');
   const adlcRepo = join(base, 'adlc-repo');
@@ -61,7 +61,7 @@ test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostTool
 
     const convId = '0c15c0be-72fa-4edb-998a-ef83a826e69c';
 
-    // 1. Non-ADLC plain repo: PreInvocation & Stop emit {} even after edits
+    // 1. Non-ADLC plain repo: Stop emits {} even after edits
     assert.deepEqual(
       evaluateLifecycleEvent(
         { hookEventName: 'PreInvocation', conversationId: 'conv-plain-123456', cwd: plainRepo },
@@ -94,20 +94,21 @@ test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostTool
       'plain non-ADLC repo must never block Stop'
     );
 
-    // 2. Active-ticket ADLC repo: first PreInvocation emits 0-token user_markdown readiness card once
-    const pre1 = evaluateLifecycleEvent(
-      { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
-      { pluginDataDir: dataDir, env: {} }
+    // 2. Retired PreInvocation / PostInvocation events return {} without emitting badges
+    assert.deepEqual(
+      evaluateLifecycleEvent(
+        { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
+        { pluginDataDir: dataDir, env: {} }
+      ),
+      {}
     );
-    assert.equal(pre1.injectSteps?.length, 1);
-    assert.equal(pre1.injectSteps[0].systemMessage.systemMessage, '');
-    assert.match(pre1.injectSteps[0].systemMessage.metadata.user_markdown, /T-401/);
-
-    const pre2 = evaluateLifecycleEvent(
-      { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
-      { pluginDataDir: dataDir, env: {} }
+    assert.deepEqual(
+      evaluateLifecycleEvent(
+        { hookEventName: 'PostInvocation', conversationId: convId, cwd: adlcRepo },
+        { pluginDataDir: dataDir, env: {} }
+      ),
+      {}
     );
-    assert.deepEqual(pre2, {}, 'second PreInvocation must be silent');
 
     // 3. PostToolUse on mutating edit marks dirtySinceGate
     const postEdit = evaluateLifecycleEvent(
@@ -252,25 +253,6 @@ test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostTool
       'passing npm test must clear dirtySinceGate'
     );
 
-    // 7b. Turn-25 context-rot badge fires once at turn 25 and is silent on turn 26
-    let turn25Out = null;
-    for (let t = 3; t <= 25; t++) {
-      turn25Out = evaluateLifecycleEvent(
-        { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
-        { pluginDataDir: dataDir, env: {} }
-      );
-    }
-    assert.equal(turn25Out.injectSteps?.length, 1);
-    assert.equal(turn25Out.injectSteps[0].systemMessage.systemMessage, '');
-    assert.match(turn25Out.injectSteps[0].systemMessage.metadata.user_markdown, /\/compact/);
-    assert.deepEqual(
-      evaluateLifecycleEvent(
-        { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
-        { pluginDataDir: dataDir, env: {} }
-      ),
-      {}
-    );
-
     // 7c. Read-only session-state directory on Stop fails open to {} instead of looping
     if (process.getuid?.() !== 0) {
       evaluateLifecycleEvent(
@@ -309,7 +291,12 @@ test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostTool
     symlinkSync(outside, symData);
     assert.deepEqual(
       evaluateLifecycleEvent(
-        { hookEventName: 'PreInvocation', conversationId: convId, cwd: adlcRepo },
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: convId,
+          cwd: adlcRepo,
+          toolCall: { name: 'edit_file', args: { Path: join(adlcRepo, 'lib', 'widget.mjs') } },
+        },
         { pluginDataDir: symData, env: {} }
       ),
       {}
@@ -350,15 +337,15 @@ test('evaluateLifecycleEvent emits 0-token PreInvocation badges, tracks PostTool
   }
 });
 
-test('node-launcher executes hooks/lifecycle.mjs over stdin/stdout and stageHooksOnlyBoosterPlugin stages hooks/lifecycle.mjs', () => {
+test('node-launcher executes dist/hooks/lifecycle.bundle.mjs over stdin/stdout and stageHooksOnlyBoosterPlugin stages hooks/lifecycle.mjs', () => {
   const base = mkdtempSync(join(tmpdir(), 'agb-lifecycle-cli-'));
   try {
     const res = spawnSync(
       '/bin/sh',
-      ['bin/node-launcher.sh', 'hooks/lifecycle.mjs', 'PostInvocation'],
+      ['bin/node-launcher.sh', 'dist/hooks/lifecycle.bundle.mjs', 'PostToolUse'],
       {
         cwd: REPO_ROOT,
-        input: JSON.stringify({ conversationId: 'conv-subprocess-123456', hookEventName: 'PostInvocation' }),
+        input: JSON.stringify({ conversationId: 'conv-subprocess-123456', hookEventName: 'PostToolUse' }),
         env: { ...process.env, PLUGIN_DATA: join(base, 'pdata') },
         encoding: 'utf8',
         timeout: 10_000,
