@@ -107,7 +107,7 @@ const COMMANDS = {
     args: '<id | spec.md> [repo]',
     desc: 'compile an Antigravity brain plan or spec file into plan.json',
     extended: 'convert → validate → overlap/coldstart/parallax gates with feedback loop → advisory premortem',
-    flags: '[--delta <prev-plan.json> (incrementally recompile modified/commented tickets)] [--estimate (forecast quota burn without writing files)] [--prompt-only (emit conversion/premortem/parallax prompts without agy)] [--json (emit JSON)] [--out <file> (output plan path)] [--emit-workflow <file.py> (emit native run_workflow script)] [--force (overwrite existing)] [--decompose (split wide tickets)] [--max-ticket-scope <n> (max files per ticket)] [--no-fast-path (force LLM conversion)] [--no-coldstart (skip coldstart)] [--no-parallax (skip parallax)] [--no-premortem (skip premortem)]'
+    flags: '[--delta <prev-plan.json> (incrementally recompile modified/commented tickets)] [--estimate (forecast quota burn without writing files)] [--prompt-only (emit conversion/premortem/parallax prompts without agy)] [--json (emit JSON)] [--out <file> (output plan path)] [--emit-workflow <file.py> (emit native run_workflow script)] [--workflow-harness (emit top-level await script for /run-workflow)] [--force (overwrite existing)] [--decompose (split wide tickets)] [--max-ticket-scope <n> (max files per ticket)] [--no-fast-path (force LLM conversion)] [--no-coldstart (skip coldstart)] [--no-parallax (skip parallax)] [--no-premortem (skip premortem)]'
   },
   distill: {
     args: '[repo]',
@@ -743,7 +743,7 @@ try {
     rejectUnknownFlags(
       'plan',
       rest,
-      new Set(['--estimate', '--prompt-only', '--json', '--force', '--decompose', '--no-fast-path', '--no-coldstart', '--no-parallax', '--no-premortem']),
+      new Set(['--estimate', '--prompt-only', '--json', '--force', '--decompose', '--workflow-harness', '--no-fast-path', '--no-coldstart', '--no-parallax', '--no-premortem']),
       planValueFlags
     );
     // The plan itself is authored in Antigravity (GUI plan mode or an agy
@@ -756,6 +756,7 @@ try {
     const promptOnly = rest.includes('--prompt-only');
     const jsonOut = rest.includes('--json');
     const decompose = rest.includes('--decompose');
+    const workflowHarness = rest.includes('--workflow-harness');
     const noFastPath = rest.includes('--no-fast-path');
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--out') {
@@ -793,7 +794,7 @@ try {
     const id = positional[0];
     const repo = positional[1] ?? '.';
     if (!id || !out) {
-      console.error('usage: agb plan <brain-id-or-prefix | spec.md> [repo-path] [--delta <prev-plan.json>] [--estimate] [--prompt-only] [--json] [--out plan.json] [--emit-workflow <file.py>] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]');
+      console.error('usage: agb plan <brain-id-or-prefix | spec.md> [repo-path] [--delta <prev-plan.json>] [--estimate] [--prompt-only] [--json] [--out plan.json] [--emit-workflow <file.py>] [--workflow-harness] [--force] [--decompose] [--max-ticket-scope <n>] [--no-fast-path] [--no-coldstart] [--no-parallax] [--no-premortem]');
       process.exit(1);
     }
     const force = rest.includes('--force');
@@ -907,7 +908,7 @@ try {
     }
     writeFileSync(out, JSON.stringify(result.plan, null, 2) + '\n');
     if (resolvedWorkflowPath) {
-      const wfRes = compilePlanToWorkflow(result.plan, { outPath: resolvedWorkflowPath });
+      const wfRes = compilePlanToWorkflow(result.plan, { outPath: resolvedWorkflowPath, topLevelAwait: workflowHarness });
       console.error(`plan: emitted workflow (${wfRes.waves.length} wave(s)) → ${wfRes.outPath}`);
     }
     if (result.brain.sourceType === 'local-spec') {
